@@ -88,6 +88,6 @@
     "access": "public"
   },
   "dependencies": {
-    "zod": "^3.25.0"
+    "zod": "catalog:"
   }
 }
