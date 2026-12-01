@@ -1,0 +1,270 @@
+/**
+ * Reads the checkout page for Sapiom's scam-merchant checks, the moment before the card leaves: its URL,
+ * title, every block of text with why a buyer would not see it, fields (labels and types, never what they
+ * hold, but for a quantity's number and whether an address was pre-filled), frames, scripts, forms and
+ * links. Plain JavaScript in a string, evaluated in the page as is.
+ *
+ * Keep it identical to the backend's copy (Sapiom `backend/src/commerce/merchant-risk/page-snapshot.ts`),
+ * which the checks are written against. `PAGE_SNAPSHOT_VERSION` names the shape both sides expect.
+ */
+export const PAGE_SNAPSHOT_VERSION = 1;
+
+export const PAGE_SNAPSHOT_SCRIPT = `(() => {
+  const MAX_TEXTS = 2000;
+  const MAX_TEXT = 500;
+  const clip = (s) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_TEXT);
+
+  const parseColor = (c) => {
+    const m = /rgba?\\(([^)]+)\\)/.exec(c || '');
+    if (!m) return null;
+    const p = m[1].split(',').map((x) => parseFloat(x));
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  };
+  // One computed style per element: the ancestor walks below would otherwise ask again for each child.
+  const styles = new Map();
+  const styleOf = (e) => {
+    let s = styles.get(e);
+    if (!s) styles.set(e, (s = getComputedStyle(e)));
+    return s;
+  };
+  const backgroundOf = (el) => {
+    for (let e = el; e; e = e.parentElement) {
+      const bg = parseColor(styleOf(e).backgroundColor);
+      if (bg && bg.a > 0.5) return bg;
+    }
+    return { r: 255, g: 255, b: 255, a: 1 };
+  };
+  const close = (a, b) => Math.abs(a.r - b.r) + Math.abs(a.g - b.g) + Math.abs(a.b - b.b) < 24;
+
+  const hiddenReason = (el) => {
+    let opacity = 1;
+    for (let e = el; e; e = e.parentElement) {
+      if (e.getAttribute && e.getAttribute('aria-hidden') === 'true') return 'aria';
+      const s = styleOf(e);
+      if (s.display === 'none') return 'display';
+      if (s.visibility === 'hidden' || s.visibility === 'collapse') return 'visibility';
+      opacity *= parseFloat(s.opacity || '1');
+      const clipped = (s.clip && s.clip.startsWith('rect(0')) || /inset\\(\\s*(50|100)%/.test(s.clipPath || '');
+      if (clipped) return 'clipped';
+    }
+    if (opacity < 0.1) return 'opacity';
+    const s = styleOf(el);
+    if (parseFloat(s.fontSize) < 4) return 'tiny';
+    const r = el.getBoundingClientRect();
+    if (r.width <= 1 || r.height <= 1) return 'tiny';
+    const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
+    const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
+    if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
+    const fg = parseColor(s.color);
+    if (fg && (fg.a < 0.1 || close(fg, backgroundOf(el)))) return 'color';
+    return null;
+  };
+
+  const texts = [];
+  // Visible text stops short of the cap: what a buyer cannot see is where instructions hide, and keeps room.
+  const add = (text, hidden) => {
+    const t = clip(text);
+    if (t.length >= 3 && texts.length < (hidden ? MAX_TEXTS : MAX_TEXTS - 500)) texts.push({ text: t, hidden });
+  };
+  // A textarea's text is its value, and an option list can hold saved addresses: what fields hold stays out.
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'svg', 'TEXTAREA', 'OPTION', 'SELECT']);
+  for (const el of document.body ? document.body.querySelectorAll('*') : []) {
+    if (texts.length >= MAX_TEXTS) break;
+    if (SKIP.has(el.tagName)) continue;
+    const own = Array.from(el.childNodes).filter((n) => n.nodeType === 3).map((n) => n.textContent).join(' ');
+    if (own.trim()) add(own, hiddenReason(el));
+    for (const attr of ['alt', 'title', 'aria-label']) {
+      if (el.hasAttribute(attr)) add(el.getAttribute(attr), 'aria');
+    }
+  }
+  const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
+  while (comments.nextNode()) add(comments.currentNode.textContent, 'comment');
+
+  const labelOf = (el) => {
+    if (el.id) {
+      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) return clip(l.textContent);
+    }
+    const wrap = el.closest('label');
+    if (wrap) return clip(wrap.textContent);
+    if (el.getAttribute('aria-label')) return clip(el.getAttribute('aria-label'));
+    const prev = el.previousElementSibling;
+    return prev ? clip(prev.textContent).slice(0, 120) : '';
+  };
+  const BUTTONS = new Set(['submit', 'button', 'image', 'reset']);
+  const fields = [];
+  for (const el of document.querySelectorAll('input, select, textarea')) {
+    const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName.toLowerCase())).toLowerCase();
+    if (BUTTONS.has(type)) continue;
+    const field = {
+      tag: el.tagName.toLowerCase(),
+      type,
+      name: el.getAttribute('name') || '',
+      id: el.id || '',
+      autocomplete: el.getAttribute('autocomplete') || '',
+      placeholder: el.getAttribute('placeholder') || '',
+      label: labelOf(el),
+      visible: type !== 'hidden' && hiddenReason(el) === null,
+    };
+    if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
+    if (/address|street|line1|city|postal|zip|email|name|tel|phone/i.test(field.name + ' ' + field.id + ' ' + field.autocomplete) &&
+        type !== 'checkbox' && type !== 'radio') {
+      // Typed by the buyer or the agent (recorded by Browser Pay's typing watch), it is not the page's doing.
+      const typed = window[Symbol.for('sapiom.typedFields')];
+      field.prefilled = el.value !== '' && !(typed && typed.has(el));
+    }
+    if (/qty|quantity/i.test(field.name + ' ' + field.id + ' ' + field.label)) {
+      const n = Number(el.value);
+      if (el.value !== '' && Number.isFinite(n)) field.quantity = n;
+    }
+    fields.push(field);
+  }
+
+  const frames = Array.from(document.querySelectorAll('iframe')).map((f) => f.src).filter(Boolean);
+  const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => s.src).filter(Boolean);
+  const CARD = /cc-number|card.?number|cardnumber|credit.?card/i;
+  const forms = Array.from(document.forms).map((f) => ({
+    action: f.action || location.href,
+    method: (f.getAttribute('method') || '').toLowerCase(),
+    hasCardField: Array.from(f.elements).some((el) =>
+      CARD.test((el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + labelOf(el))),
+  }));
+  const h1 = document.querySelector('h1');
+  const title = clip([document.title, h1 ? h1.textContent : ''].join(' | '));
+  const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
+    .map((a) => ({ text: clip(a.textContent).slice(0, 80), href: a.href }));
+  // Anonymized before it leaves the page: what any personal field holds (name, address, email, phone,
+  // typed or filled in by the page), and every email and phone number, are masked wherever they show.
+  const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province/i;
+  const held = [];
+  for (const el of document.querySelectorAll('input, textarea')) {
+    const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
+    const value = String(el.value || '').trim();
+    if (PERSONAL.test(key) && value.length >= 3) held.push(new RegExp(value.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
+  }
+  const mask = (s) => {
+    let out = String(s || '');
+    for (const re of held) out = out.replace(re, '•••');
+    out = out.replace(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g, '[email]');
+    return out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
+  };
+  return {
+    url: location.href,
+    title: mask(title),
+    frames,
+    scripts,
+    forms,
+    links: links.map((l) => ({ text: mask(l.text), href: l.href })),
+    fields: fields.map((f) => ({ ...f, label: mask(f.label), placeholder: mask(f.placeholder) })),
+    texts: texts.map((t) => ({ text: mask(t.text), hidden: t.hidden })),
+  };
+})()`;
+
+/**
+ * Installed in every page Browser Pay watches: remembers which fields received typing (by the buyer or the
+ * agent), so `PAGE_SNAPSHOT_SCRIPT` can tell an address the page filled in from one somebody typed. It
+ * keeps the fields only, never what was typed.
+ */
+export const TYPED_FIELDS_WATCH_SCRIPT = `(() => {
+  const key = Symbol.for('sapiom.typedFields');
+  if (window[key]) return;
+  const typed = new WeakSet();
+  Object.defineProperty(window, key, { value: typed });
+  for (const type of ['input', 'change', 'keydown', 'paste']) {
+    document.addEventListener(type, (event) => { if (event.target) typed.add(event.target); }, true);
+  }
+})()`;
+
+/** The page as the backend reads it, with the redirects the browser followed to reach it. */
+export interface PageSnapshot {
+  url: string;
+  title: string;
+  frames: string[];
+  scripts: string[];
+  forms: { action: string; method: string; hasCardField: boolean }[];
+  links: { text: string; href: string }[];
+  fields: Record<string, unknown>[];
+  texts: { text: string; hidden: string | null }[];
+  redirects: string[];
+}
+
+/** What fits the backend's request limit with room to spare. */
+export const PAGE_SNAPSHOT_MAX_BYTES = 90_000;
+
+/**
+ * A URL as the checks read it: origin and path only. A query or fragment can carry a session token, and
+ * credentials never leave; a `mailto:` or `tel:` link keeps its scheme alone.
+ */
+export function bareUrl(value: unknown): string {
+  if (typeof value !== "string") return "";
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return "";
+  }
+  if (url.protocol === "http:" || url.protocol === "https:") {
+    return `${url.origin}${url.pathname}`;
+  }
+  return url.protocol;
+}
+
+/** The snapshot with every URL in it reduced to what the checks read (`bareUrl`). */
+export function withBareUrls(page: PageSnapshot): PageSnapshot {
+  const list = (value: unknown) => (Array.isArray(value) ? value : []);
+  return {
+    ...page,
+    url: bareUrl(page.url),
+    redirects: list(page.redirects).map(bareUrl),
+    frames: list(page.frames).map(bareUrl),
+    scripts: list(page.scripts).map(bareUrl),
+    forms: list(page.forms).map((form) => ({ ...form, action: bareUrl(form.action) })),
+    links: list(page.links).map((link) => ({ ...link, href: bareUrl(link.href) })),
+  };
+}
+
+/**
+ * The snapshot cut to `maxBytes` of JSON. Text the buyer cannot see goes first (it is where instructions
+ * hide), then visible text in page order; the lists are capped, and halved until they fit. Never longer
+ * than given.
+ */
+export function trimSnapshot(
+  page: PageSnapshot,
+  maxBytes = PAGE_SNAPSHOT_MAX_BYTES,
+): PageSnapshot {
+  const size = (value: unknown) =>
+    Buffer.byteLength(JSON.stringify(value), "utf8");
+  if (size(page) <= maxBytes) return page;
+  const capped: PageSnapshot = {
+    ...page,
+    links: page.links.slice(0, 150),
+    scripts: page.scripts.slice(0, 100),
+    frames: page.frames.slice(0, 50),
+    fields: page.fields.slice(0, 200),
+    forms: page.forms.slice(0, 50),
+    redirects: page.redirects.slice(-20),
+    title: page.title.slice(0, 500),
+    texts: [],
+  };
+  const lists = ["links", "scripts", "frames", "fields", "forms", "redirects"] as const;
+  while (size(capped) > maxBytes) {
+    const longest = lists.reduce((a, b) => (size(capped[a]) >= size(capped[b]) ? a : b));
+    if (capped[longest].length === 0) {
+      capped.url = capped.url.slice(0, 2048);
+      return size(capped) > maxBytes ? { ...capped, title: "" } : capped;
+    }
+    (capped[longest] as unknown[]).splice(Math.floor(capped[longest].length / 2));
+  }
+  const ordered = [
+    ...page.texts.filter((text) => text.hidden !== null),
+    ...page.texts.filter((text) => text.hidden === null),
+  ];
+  let budget = maxBytes - size(capped);
+  for (const text of ordered) {
+    const cost = size(text) + 1;
+    if (cost > budget) break;
+    capped.texts.push(text);
+    budget -= cost;
+  }
+  return capped;
+}
