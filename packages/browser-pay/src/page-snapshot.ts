@@ -68,8 +68,10 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       let box = el;
       while (box.parentElement && styleOf(box).display === 'contents') box = box.parentElement;
       const r = box.getBoundingClientRect();
-      // Only an element's own box says it is tiny: text in a display: contents element may overflow its parent's.
-      if (box === el && (r.width <= 1 || r.height <= 1)) return 'tiny';
+      // Only an element's own box says it is tiny, or a parent that clips what overflows it: text in a display:
+      // contents element may overflow a parent that lets it show.
+      const clipsOverflow = box !== el && /hidden|clip/.test(styleOf(box).overflow);
+      if ((box === el || clipsOverflow) && (r.width <= 1 || r.height <= 1)) return 'tiny';
       const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
       const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
       if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
@@ -179,7 +181,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // masked wherever they show.
   // Hidden fields named as personal included: a saved address kept in one is masked if the page shows it.
   const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
-  const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province|country|state/i;
+  const PERSONAL = /address|addr|street|line[12]|city|town|postal|zip|email|name|tel|phone|mobile|given|family|company|region|province|country|state|shipping|billing|ship_?to|bill_?to|recipient|customer|buyer|delivery|contact|saved/i;
   const held = [];
   // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
   // may show a multi-line address on one line, or its lines run together.
