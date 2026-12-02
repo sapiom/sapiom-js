@@ -27,6 +27,19 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     if (!s) styles.set(e, (s = getComputedStyle(e)));
     return s;
   };
+  // A clip that removes the whole element: all of it (inset(50%)), or one side's full height or width.
+  const clipsAll = (s) => {
+    const rect = /^rect\\(([^)]*)\\)$/.exec(s.clip || '');
+    if (rect) {
+      const [top, right, bottom, left] = rect[1].split(/[\\s,]+/).map((x) => parseFloat(x) || 0);
+      if (right - left <= 1 || bottom - top <= 1) return true;
+    }
+    const m = /inset\\(([^)]*)\\)/.exec(s.clipPath || '');
+    if (!m) return false;
+    const v = m[1].split(/\\s+round\\s+/)[0].trim().split(/\\s+/).map((x) => (x.endsWith('%') ? parseFloat(x) : 0));
+    const [top, right = top, bottom = top, left = right] = v;
+    return top + bottom >= 100 || left + right >= 100;
+  };
   const backgroundOf = (el) => {
     for (let e = el; e; e = e.parentElement) {
       const bg = parseColor(styleOf(e).backgroundColor);
@@ -44,15 +57,16 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       if (s.display === 'none') return 'display';
       if (s.visibility === 'hidden' || s.visibility === 'collapse') return 'visibility';
       opacity *= parseFloat(s.opacity || '1');
-      const clipped = (s.clip && s.clip.startsWith('rect(0')) || /inset\\(\\s*(50|100)%/.test(s.clipPath || '');
-      if (clipped) return 'clipped';
+      if (clipsAll(s)) return 'clipped';
     }
     if (opacity < 0.1) return 'opacity';
     const s = styleOf(el);
     if (parseFloat(s.fontSize) < 4) return 'tiny';
-    // A display: contents element has no box of its own: its text is laid out by its parent.
-    if (s.display !== 'contents') {
-      const r = el.getBoundingClientRect();
+    // A display: contents element has no box of its own: its text is laid out, and placed, by its parent.
+    {
+      let box = el;
+      while (box.parentElement && styleOf(box).display === 'contents') box = box.parentElement;
+      const r = box.getBoundingClientRect();
       if (r.width <= 1 || r.height <= 1) return 'tiny';
       const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
       const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
@@ -138,7 +152,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const actionOf = (f) => {
     const a = f.getAttribute('action');
     try {
-      return new URL(a === null || a === '' ? location.href : a, location.href).href;
+      // Against the page's base, as the browser submits it (<base href> included).
+      return new URL(a === null || a === '' ? location.href : a, document.baseURI).href;
     } catch (e) {
       return location.href;
     }
@@ -156,12 +171,14 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
   // quantity aside), the address a saved-address list has selected, and every email and phone number, are
   // masked wherever they show.
-  const NOT_TEXT = new Set(['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
+  // Hidden fields included: a saved address the page keeps in one is masked if the page shows it too.
+  const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
   const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province|country|state/i;
   const held = [];
   const hold = (value) => {
     const v = String(value || '').trim();
-    if (v.length >= 3) held.push(new RegExp(v.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
+    // A token runs to hundreds of characters and never shows as text: only what a page could show.
+    if (v.length >= 3 && v.length <= 200 && held.length < 500) held.push(new RegExp(v.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
   };
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
@@ -192,7 +209,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     for (let e = f; e && e !== document.documentElement; e = e.parentElement) {
       const es = styleOf(e);
       opacity *= parseFloat(es.opacity || '1');
-      if ((es.clip && es.clip.startsWith('rect(0')) || /inset\\(\\s*(50|100)%/.test(es.clipPath || '')) return true;
+      if (clipsAll(es)) return true;
     }
     if (opacity <= 0.01) return true;
     // The size CSS gives it, not the width attribute, which CSS may override.
