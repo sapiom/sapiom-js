@@ -55,6 +55,9 @@ describe("withBareUrls", () => {
       "mailto:@shop.example",
     );
     expect(bareUrl("tel:+14155550134")).toBe("tel:");
+    expect(bareUrl("mailto:help@shop.example,ada@gmail.com")).toBe(
+      "mailto:@shop.example",
+    );
     expect(bareUrl("not a url")).toBe("");
     const bare = withBareUrls({
       ...page([]),

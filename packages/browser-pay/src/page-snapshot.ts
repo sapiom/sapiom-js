@@ -149,23 +149,45 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     out = out.replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']');
     return out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
   };
-  // Frames the buyer cannot see, and what the page's own code does (never the code itself).
+  // Frames the buyer cannot see: hidden by their own style, sized to a pixel, or placed off the page.
+  // A frame inside a collapsed section (a closed payment-method accordion) is not hidden by itself.
+  const tinyPx = (v) => /^\\s*\\d+(\\.\\d+)?(px)?\\s*$/.test(v || '') && parseFloat(v) <= 1;
+  const frameHidden = (f) => {
+    const s = styleOf(f);
+    if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) <= 0.01) return true;
+    if (tinyPx(f.getAttribute('width')) || tinyPx(f.getAttribute('height')) || tinyPx(s.width) || tinyPx(s.height)) return true;
+    const r = f.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return false;
+    return r.width <= 2 || r.height <= 2 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0;
+  };
   const hiddenFrames = Array.from(document.querySelectorAll('iframe'))
-    .filter((f) => f.src && hiddenReason(f) !== null)
+    .filter((f) => /^https?:/i.test(f.src) && frameHidden(f))
     .map((f) => f.src)
     .slice(0, 50);
+  // What the page's own code does, never the code itself: whether it reaches into a card field, sends
+  // data, and is obfuscated, and the sites it sends to. Only the first 100 KB of each script is read.
+  const CARD_ACCESS = /(querySelector(?:All)?|getElementById|getElementsByName|jQuery|\\$)\\s*\\(\\s*['"][^'"]{0,80}(cc[-_]?num|card[-_ ]?num|cvv|cvc|cc[-_]?csc|cc[-_]?exp|security[-_ ]?code)/i;
+  const SENDS = /sendBeacon|XMLHttpRequest|\\bfetch\\s*\\(|new\\s+Image\\b|WebSocket/;
+  const SEND_TARGET = /(?:fetch|sendBeacon|open|WebSocket|src\\s*=|action\\s*=)\\s*\\(?[^;]{0,40}?['"](?:https?:)?\\/\\/([a-z0-9.-]+)/gi;
+  const EVALS = /\\beval\\s*\\(|new\\s+Function\\s*\\(/;
+  const DECODES = /\\batob\\s*\\(|fromCharCode/;
+  const LONG_BASE64 = /[A-Za-z0-9+\\/=]{400,}/;
   const JS = /^(|text\\/javascript|application\\/javascript|module)$/i;
   const inlineScripts = Array.from(document.querySelectorAll('script:not([src])'))
     .filter((s) => JS.test(s.getAttribute('type') || ''))
     .slice(0, 50)
     .map((s) => {
-      const code = s.textContent || '';
+      const full = s.textContent || '';
+      const code = full.slice(0, 100000);
+      const hosts = new Set();
+      for (const m of code.matchAll(SEND_TARGET)) if (hosts.size < 20) hosts.add(m[1].toLowerCase());
       return {
-        length: code.length,
-        obfuscated: /\\beval\\s*\\(|new\\s+Function\\s*\\(|\\batob\\s*\\(|fromCharCode|(\\\\x[0-9a-f]{2}){20}|[A-Za-z0-9+\\/=]{400,}/i.test(code),
-        readsCard: /cc-?number|card.?number|cardnumber|\\bcvv\\b|\\bcvc\\b|security.?code|exp(iry|iration).?(date|month|year)/i.test(code),
-        sends: /sendBeacon|XMLHttpRequest|\\bfetch\\s*\\(|new\\s+Image\\b|WebSocket/.test(code),
-        hosts: Array.from(new Set((code.match(/https?:\\/\\/[a-z0-9.-]+/gi) || []).map((u) => u.replace(/^https?:\\/\\//i, '').toLowerCase()))).slice(0, 20),
+        length: full.length,
+        // A decoder hides where data goes; a long base64 run alone is often an inline image or font.
+        obfuscated: /(\\\\x[0-9a-f]{2}){20}/i.test(code) || DECODES.test(code) || (EVALS.test(code) && LONG_BASE64.test(code)),
+        readsCard: CARD_ACCESS.test(code),
+        sends: SENDS.test(code),
+        hosts: Array.from(hosts),
       };
     });
   return {
@@ -225,7 +247,7 @@ export const PAGE_SNAPSHOT_MAX_BYTES = 90_000;
 
 /**
  * A URL as the checks read it: origin and path only. A query or fragment can carry a session token, and
- * credentials never leave; a `mailto:` or `tel:` link keeps its scheme alone.
+ * credentials never leave; a `tel:` link keeps its scheme alone, a `mailto:` its first domain (`mailto:@shop.example`).
  */
 export function bareUrl(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -241,7 +263,7 @@ export function bareUrl(value: unknown): string {
   // A seller's contact keeps its domain (a store on free webmail is a sign), never the name.
   const domain =
     url.protocol === "mailto:"
-      ? /@([^?&\s]+)/.exec(url.pathname)?.[1]
+      ? /@([^?&\s,;]+)/.exec(url.pathname)?.[1]
       : undefined;
   return domain ? `mailto:@${domain.toLowerCase()}` : url.protocol;
 }
