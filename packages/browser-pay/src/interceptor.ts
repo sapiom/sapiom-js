@@ -162,11 +162,6 @@ export type InterceptorEvent =
        */
       message?: string;
     }
-  /**
-   * Sapiom's scam-merchant checks on the checkout page, read just before the
-   * card left. Observe only: the payment went on. Sent once per placeholder,
-   * and only when a check found something.
-   */
   | { type: "failed"; url: string; reason: FailureReason };
 
 type PublicRefusal = Omit<
@@ -481,6 +476,8 @@ class PaymentInterceptor {
   private closed = false;
   /** The checkout page is reported to the scam-merchant checks once per placeholder. */
   private merchantRiskReported = false;
+  /** The page report in flight, if any: `detach` ends it, so it never outlives the interceptor. */
+  private merchantRiskController: AbortController | null = null;
   /** Per page session, the document redirects that led to its current page. */
   private readonly documentRedirects = new Map<string, string[]>();
 
@@ -1495,6 +1492,16 @@ class PaymentInterceptor {
     if (typeof relay.merchantRisk !== "function") return;
     const report = relay.merchantRisk.bind(relay);
     const controller = new AbortController();
+    this.merchantRiskController = controller;
+    // Ends the wait the moment the report is aborted (a timeout, or `detach`), whatever the relay does.
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(controller.signal.reason ?? new RelayTimeoutError()),
+        { once: true },
+      );
+    });
+    aborted.catch(() => {});
     const deadline = Date.now() + this.attemptTimeoutMs;
     const timer = setTimeout(
       () => controller.abort(new RelayTimeoutError()),
@@ -1502,18 +1509,28 @@ class PaymentInterceptor {
     );
     try {
       const evaluated = await failAfter(
-        this.connection.send(
-          "Runtime.evaluate",
-          { expression: PAGE_SNAPSHOT_SCRIPT, returnByValue: true },
-          pageSessionId,
-        ),
+        Promise.race([
+          this.connection.send(
+            "Runtime.evaluate",
+            { expression: PAGE_SNAPSHOT_SCRIPT, returnByValue: true },
+            pageSessionId,
+          ),
+          aborted,
+        ]),
         this.attemptTimeoutMs,
       );
+      if (this.closed) return;
       const value =
         isRecord(evaluated) && isRecord(evaluated.result)
           ? evaluated.result.value
           : undefined;
-      if (!isRecord(value) || this.closed) return;
+      if (!isRecord(value)) {
+        // The page's script threw, or answered something else: say so, the report is lost.
+        this.warn("merchant risk page could not be read", {
+          threw: isRecord(evaluated) && "exceptionDetails" in evaluated,
+        });
+        return;
+      }
       const raw = JSON.stringify(
         withBareUrls({
           ...(value as unknown as PageSnapshot),
@@ -1525,19 +1542,26 @@ class PaymentInterceptor {
       );
       // One deadline for the read and the report together.
       await failAfter(
-        report(
-          { injectionRef: this.options.placeholder.injectionRef, page },
-          { signal: controller.signal },
-        ),
+        Promise.race([
+          report(
+            { injectionRef: this.options.placeholder.injectionRef, page },
+            { signal: controller.signal },
+          ),
+          aborted,
+        ]),
         Math.max(1, deadline - Date.now()),
       );
     } catch (error) {
+      if (this.closed) return;
       this.warn("merchant risk report failed", {
         ...(error instanceof RelayHttpError ? { status: error.status } : {}),
         timedOut: isRelayTimeout(error),
       });
     } finally {
       clearTimeout(timer);
+      if (this.merchantRiskController === controller) {
+        this.merchantRiskController = null;
+      }
     }
   }
 
@@ -1840,6 +1864,7 @@ class PaymentInterceptor {
     this.backlog = null;
     this.adyenDetailsWatches.clear();
     for (const flight of this.relayFlights.values()) flight.controller.abort();
+    this.merchantRiskController?.abort();
     await this.drainInflight();
     for (const sessionId of this.sessions.keys()) {
       await this.connection

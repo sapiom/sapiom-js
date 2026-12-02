@@ -50,11 +50,14 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     if (opacity < 0.1) return 'opacity';
     const s = styleOf(el);
     if (parseFloat(s.fontSize) < 4) return 'tiny';
-    const r = el.getBoundingClientRect();
-    if (r.width <= 1 || r.height <= 1) return 'tiny';
-    const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
-    const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
-    if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
+    // A display: contents element has no box of its own: its text is laid out by its parent.
+    if (s.display !== 'contents') {
+      const r = el.getBoundingClientRect();
+      if (r.width <= 1 || r.height <= 1) return 'tiny';
+      const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
+      const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
+      if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
+    }
     const fg = parseColor(s.color);
     if (fg && (fg.a < 0.1 || close(fg, backgroundOf(el)))) return 'color';
     return null;
@@ -80,16 +83,23 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
   while (comments.nextNode()) add(comments.currentNode.textContent, 'comment');
 
+  // A label's own words, never the controls inside it: a saved-address list wrapped in its label would
+  // otherwise bring every address with it.
+  const wordsOf = (node) => {
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll('select, option, datalist, textarea, input').forEach((c) => c.remove());
+    return copy.textContent;
+  };
   const labelOf = (el) => {
     if (el.id) {
       const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (l) return clip(l.textContent);
+      if (l) return clip(wordsOf(l));
     }
     const wrap = el.closest('label');
-    if (wrap) return clip(wrap.textContent);
+    if (wrap) return clip(wordsOf(wrap));
     if (el.getAttribute('aria-label')) return clip(el.getAttribute('aria-label'));
     const prev = el.previousElementSibling;
-    return prev ? clip(prev.textContent).slice(0, 120) : '';
+    return prev ? clip(wordsOf(prev)).slice(0, 120) : '';
   };
   const BUTTONS = new Set(['submit', 'button', 'image', 'reset']);
   const fields = [];
@@ -107,8 +117,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       visible: type !== 'hidden' && hiddenReason(el) === null,
     };
     if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
+    // A text field the page filled in; a list (a saved-address select) always has a value and fills nothing.
     if (/address|street|line1|city|postal|zip|email|name|tel|phone/i.test(field.name + ' ' + field.id + ' ' + field.autocomplete) &&
-        type !== 'checkbox' && type !== 'radio') {
+        el.tagName !== 'SELECT' && type !== 'checkbox' && type !== 'radio') {
       // Typed by the buyer or the agent (recorded by Browser Pay's typing watch), it is not the page's doing.
       const typed = window[Symbol.for('sapiom.typedFields')];
       field.prefilled = el.value !== '' && !(typed && typed.has(el));
@@ -123,8 +134,17 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const frames = Array.from(document.querySelectorAll('iframe')).map((f) => f.src).filter(Boolean);
   const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => s.src).filter(Boolean);
   const CARD = /cc-number|card.?number|cardnumber|credit.?card/i;
+  // The action attribute, not f.action: a control named "action" shadows that property.
+  const actionOf = (f) => {
+    const a = f.getAttribute('action');
+    try {
+      return new URL(a === null || a === '' ? location.href : a, location.href).href;
+    } catch (e) {
+      return location.href;
+    }
+  };
   const forms = Array.from(document.forms).map((f) => ({
-    action: f.action || location.href,
+    action: actionOf(f),
     method: (f.getAttribute('method') || '').toLowerCase(),
     hasCardField: Array.from(f.elements).some((el) =>
       CARD.test((el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + labelOf(el))),
@@ -133,14 +153,26 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const title = clip([document.title, h1 ? h1.textContent : ''].join(' | '));
   const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
     .map((a) => ({ text: clip(a.textContent).slice(0, 80), href: a.href }));
-  // Anonymized before it leaves the page: what any personal field holds (name, address, email, phone,
-  // typed or filled in by the page), and every email and phone number, are masked wherever they show.
-  const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province/i;
+  // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
+  // quantity aside), the address a saved-address list has selected, and every email and phone number, are
+  // masked wherever they show.
+  const NOT_TEXT = new Set(['hidden', 'checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
+  const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province|country|state/i;
   const held = [];
-  for (const el of document.querySelectorAll('input, textarea')) {
+  const hold = (value) => {
+    const v = String(value || '').trim();
+    if (v.length >= 3) held.push(new RegExp(v.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
+  };
+  for (const el of document.querySelectorAll('input, textarea, select')) {
     const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
-    const value = String(el.value || '').trim();
-    if (PERSONAL.test(key) && value.length >= 3) held.push(new RegExp(value.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
+    if (el.tagName === 'SELECT') {
+      const chosen = el.selectedOptions && el.selectedOptions[0];
+      if (chosen && PERSONAL.test(key + ' ' + labelOf(el))) hold(chosen.textContent);
+      continue;
+    }
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (NOT_TEXT.has(type) || /qty|quantity/i.test(key)) continue;
+    hold(el.value);
   }
   const mask = (s) => {
     let out = String(s || '');
@@ -154,11 +186,25 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const tinyPx = (v) => /^\\s*\\d+(\\.\\d+)?(px)?\\s*$/.test(v || '') && parseFloat(v) <= 1;
   const frameHidden = (f) => {
     const s = styleOf(f);
-    if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) <= 0.01) return true;
-    if (tinyPx(f.getAttribute('width')) || tinyPx(f.getAttribute('height')) || tinyPx(s.width) || tinyPx(s.height)) return true;
+    if (s.display === 'none' || s.visibility === 'hidden') return true;
+    // A transparent or clipped wrapper hides the frame as surely as its own style.
+    let opacity = 1;
+    for (let e = f; e && e !== document.documentElement; e = e.parentElement) {
+      const es = styleOf(e);
+      opacity *= parseFloat(es.opacity || '1');
+      if ((es.clip && es.clip.startsWith('rect(0')) || /inset\\(\\s*(50|100)%/.test(es.clipPath || '')) return true;
+    }
+    if (opacity <= 0.01) return true;
+    // The size CSS gives it, not the width attribute, which CSS may override.
+    if (tinyPx(s.width) || tinyPx(s.height)) return true;
     const r = f.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) return false;
-    return r.width <= 2 || r.height <= 2 || r.right + scrollX <= 0 || r.bottom + scrollY <= 0;
+    if (r.width <= 2 || r.height <= 2) return true;
+    // Off the page on any side: a fixed frame against the viewport, any other against the document.
+    if (s.position === 'fixed') return r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight;
+    const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
+    const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
+    return r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || r.left + scrollX >= docW || r.top + scrollY >= docH;
   };
   const hiddenFrames = Array.from(document.querySelectorAll('iframe'))
     .filter((f) => /^https?:/i.test(f.src) && frameHidden(f))
@@ -166,15 +212,18 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     .slice(0, 50);
   // What the page's own code does, never the code itself: whether it reaches into a card field, sends
   // data, and is obfuscated, and the sites it sends to. Only the first 100 KB of each script is read.
-  const CARD_ACCESS = /(querySelector(?:All)?|getElementById|getElementsByName|jQuery|\\$)\\s*\\(\\s*['"][^'"]{0,80}(cc[-_]?num|card[-_ ]?num|cvv|cvc|cc[-_]?csc|cc[-_]?exp|security[-_ ]?code)/i;
+  // A selector or id naming a card field, whatever quotes it uses inside (input[name="payment[cc_number]"]).
+  const CARD_ACCESS = /(querySelector(?:All)?|getElementById|getElementsByName|getElementsByClassName|jQuery|\\$)\\s*\\(\\s*(['"\\x60])(?:(?!\\2)[^\\n]){0,120}?(cc[-_]?num|card[-_ ]?num|cvv|cvc|cc[-_]?csc|cc[-_]?exp|security[-_ ]?code|exp(?:iry|iration)?[-_ ]?(?:date|month|year|mm|yy))/i;
   const SENDS = /sendBeacon|XMLHttpRequest|\\bfetch\\s*\\(|new\\s+Image\\b|WebSocket/;
-  const SEND_TARGET = /(?:fetch|sendBeacon|open|WebSocket|src\\s*=|action\\s*=)\\s*\\(?[^;]{0,40}?['"](?:https?:)?\\/\\/([a-z0-9.-]+)/gi;
+  const SEND_TARGET = /(?:fetch|sendBeacon|open|WebSocket|src\\s*=|action\\s*=)\\s*\\(?[^;]{0,40}?['"\\x60](?:https?:)?\\/\\/([a-z0-9.-]+)/gi;
   const EVALS = /\\beval\\s*\\(|new\\s+Function\\s*\\(/;
   const DECODES = /\\batob\\s*\\(|fromCharCode/;
   const LONG_BASE64 = /[A-Za-z0-9+\\/=]{400,}/;
-  const JS = /^(|text\\/javascript|application\\/javascript|module)$/i;
+  // Every type the browser runs as script ("module ", "text/ecmascript", "text/javascript; charset=utf-8").
+  const JS = /^(|module|(text|application)\\/(x-)?(java|ecma|j)script)$/i;
+  const typeOf = (el) => (el.getAttribute('type') || '').split(';')[0].trim();
   const inlineScripts = Array.from(document.querySelectorAll('script:not([src])'))
-    .filter((s) => JS.test(s.getAttribute('type') || ''))
+    .filter((s) => JS.test(typeOf(s)))
     .slice(0, 50)
     .map((s) => {
       const full = s.textContent || '';
@@ -214,7 +263,8 @@ export const TYPED_FIELDS_WATCH_SCRIPT = `(() => {
   if (window[key]) return;
   const typed = new WeakSet();
   Object.defineProperty(window, key, { value: typed });
-  for (const type of ['input', 'change', 'keydown', 'paste']) {
+  // Only what changes a value: tabbing through a field the page filled in does not make it typed.
+  for (const type of ['input', 'change', 'paste']) {
     document.addEventListener(type, (event) => { if (event.target) typed.add(event.target); }, true);
   }
 })()`;
@@ -258,7 +308,16 @@ export function bareUrl(value: unknown): string {
     return "";
   }
   if (url.protocol === "http:" || url.protocol === "https:") {
-    return `${url.origin}${url.pathname}`;
+    // A path can carry the buyer: an email in it, or a long number (a phone, an order or account id).
+    const path = url.pathname
+      .split("/")
+      .map((segment) =>
+        /@|%40/i.test(segment)
+          ? "[email]"
+          : segment.replace(/\d{9,}/g, "[number]"),
+      )
+      .join("/");
+    return `${url.origin}${path}`;
   }
   // A seller's contact keeps its domain (a store on free webmail is a sign), never the name.
   const domain =

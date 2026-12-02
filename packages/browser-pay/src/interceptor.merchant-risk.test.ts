@@ -44,7 +44,10 @@ describe("the checkout page reported to the scam-merchant checks", () => {
   });
 
   async function payOn(
-    merchantRisk: (request: MerchantRiskRequest) => Promise<void>,
+    merchantRisk: (
+      request: MerchantRiskRequest,
+      call?: { signal?: AbortSignal },
+    ) => Promise<void>,
     pauses = 1,
   ): Promise<{ relayed: RelayRequest[]; events: InterceptorEvent[] }> {
     const relayed: RelayRequest[] = [];
@@ -137,6 +140,8 @@ describe("the checkout page reported to the scam-merchant checks", () => {
       reports.push(request);
     }, 2);
     await waitFor(() => reports.length === 1, "merchant risk report");
+    // Both card requests were relayed: give a second report, had one started, time to arrive.
+    await new Promise((resolve) => setTimeout(resolve, 100));
 
     expect(reports).toHaveLength(1);
     const [report] = reports;
@@ -150,10 +155,20 @@ describe("the checkout page reported to the scam-merchant checks", () => {
   });
 
   it("never holds the card back: a report that never answers does not delay the relay", async () => {
-    const { relayed } = await payOn(
-      () => new Promise<void>(() => {}),
-    );
+    const { relayed } = await payOn(() => new Promise<void>(() => {}));
     expect(relayed).toHaveLength(1);
+  });
+
+  it("ends a report still in flight when the interceptor detaches", async () => {
+    let signal: AbortSignal | undefined;
+    await payOn((_request, call) => {
+      signal = call?.signal;
+      return new Promise<void>(() => {});
+    });
+    await waitFor(() => signal !== undefined, "merchant risk report");
+    expect(signal!.aborted).toBe(false);
+    await handle!.detach();
+    expect(signal!.aborted).toBe(true);
   });
 
   it("changes nothing when the report fails", async () => {

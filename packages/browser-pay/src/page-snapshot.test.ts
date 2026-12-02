@@ -58,6 +58,18 @@ describe("withBareUrls", () => {
     expect(bareUrl("mailto:help@shop.example,ada@gmail.com")).toBe(
       "mailto:@shop.example",
     );
+    expect(
+      bareUrl("https://shop.example/orders/ada@gmail.com/confirm?x=1"),
+    ).toBe("https://shop.example/orders/[email]/confirm");
+    expect(bareUrl("https://shop.example/u/ada%40gmail.com")).toBe(
+      "https://shop.example/u/[email]",
+    );
+    expect(bareUrl("https://shop.example/track/14155550134")).toBe(
+      "https://shop.example/track/[number]",
+    );
+    expect(bareUrl("https://shop.example/cart/2")).toBe(
+      "https://shop.example/cart/2",
+    );
     expect(bareUrl("not a url")).toBe("");
     const bare = withBareUrls({
       ...page([]),
