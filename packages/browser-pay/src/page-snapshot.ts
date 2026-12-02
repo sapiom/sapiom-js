@@ -145,9 +145,29 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const mask = (s) => {
     let out = String(s || '');
     for (const re of held) out = out.replace(re, '•••');
-    out = out.replace(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g, '[email]');
+    // An email keeps its domain only: a store's contact on free webmail is a sign, the name is not needed.
+    out = out.replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']');
     return out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
   };
+  // Frames the buyer cannot see, and what the page's own code does (never the code itself).
+  const hiddenFrames = Array.from(document.querySelectorAll('iframe'))
+    .filter((f) => f.src && hiddenReason(f) !== null)
+    .map((f) => f.src)
+    .slice(0, 50);
+  const JS = /^(|text\\/javascript|application\\/javascript|module)$/i;
+  const inlineScripts = Array.from(document.querySelectorAll('script:not([src])'))
+    .filter((s) => JS.test(s.getAttribute('type') || ''))
+    .slice(0, 50)
+    .map((s) => {
+      const code = s.textContent || '';
+      return {
+        length: code.length,
+        obfuscated: /\\beval\\s*\\(|new\\s+Function\\s*\\(|\\batob\\s*\\(|fromCharCode|(\\\\x[0-9a-f]{2}){20}|[A-Za-z0-9+\\/=]{400,}/i.test(code),
+        readsCard: /cc-?number|card.?number|cardnumber|\\bcvv\\b|\\bcvc\\b|security.?code|exp(iry|iration).?(date|month|year)/i.test(code),
+        sends: /sendBeacon|XMLHttpRequest|\\bfetch\\s*\\(|new\\s+Image\\b|WebSocket/.test(code),
+        hosts: Array.from(new Set((code.match(/https?:\\/\\/[a-z0-9.-]+/gi) || []).map((u) => u.replace(/^https?:\\/\\//i, '').toLowerCase()))).slice(0, 20),
+      };
+    });
   return {
     url: location.href,
     title: mask(title),
@@ -157,6 +177,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     links: links.map((l) => ({ text: mask(l.text), href: l.href })),
     fields: fields.map((f) => ({ ...f, label: mask(f.label), placeholder: mask(f.placeholder) })),
     texts: texts.map((t) => ({ text: mask(t.text), hidden: t.hidden })),
+    hiddenFrames,
+    inlineScripts,
   };
 })()`;
 
@@ -186,6 +208,16 @@ export interface PageSnapshot {
   fields: Record<string, unknown>[];
   texts: { text: string; hidden: string | null }[];
   redirects: string[];
+  /** The `src` of every iframe the buyer cannot see. */
+  hiddenFrames?: string[];
+  /** What each inline script does, never its code. */
+  inlineScripts?: {
+    length: number;
+    obfuscated: boolean;
+    readsCard: boolean;
+    sends: boolean;
+    hosts: string[];
+  }[];
 }
 
 /** What fits the backend's request limit with room to spare. */
@@ -206,7 +238,12 @@ export function bareUrl(value: unknown): string {
   if (url.protocol === "http:" || url.protocol === "https:") {
     return `${url.origin}${url.pathname}`;
   }
-  return url.protocol;
+  // A seller's contact keeps its domain (a store on free webmail is a sign), never the name.
+  const domain =
+    url.protocol === "mailto:"
+      ? /@([^?&\s]+)/.exec(url.pathname)?.[1]
+      : undefined;
+  return domain ? `mailto:@${domain.toLowerCase()}` : url.protocol;
 }
 
 /** The snapshot with every URL in it reduced to what the checks read (`bareUrl`). */
@@ -218,8 +255,15 @@ export function withBareUrls(page: PageSnapshot): PageSnapshot {
     redirects: list(page.redirects).map(bareUrl),
     frames: list(page.frames).map(bareUrl),
     scripts: list(page.scripts).map(bareUrl),
-    forms: list(page.forms).map((form) => ({ ...form, action: bareUrl(form.action) })),
-    links: list(page.links).map((link) => ({ ...link, href: bareUrl(link.href) })),
+    forms: list(page.forms).map((form) => ({
+      ...form,
+      action: bareUrl(form.action),
+    })),
+    links: list(page.links).map((link) => ({
+      ...link,
+      href: bareUrl(link.href),
+    })),
+    hiddenFrames: list(page.hiddenFrames).map(bareUrl),
   };
 }
 
@@ -235,7 +279,8 @@ export function trimSnapshot(
   const size = (value: unknown) =>
     Buffer.byteLength(JSON.stringify(value), "utf8");
   if (size(page) <= maxBytes) return page;
-  const capped: PageSnapshot = {
+  const capped: PageSnapshot &
+    Required<Pick<PageSnapshot, "hiddenFrames" | "inlineScripts">> = {
     ...page,
     links: page.links.slice(0, 150),
     scripts: page.scripts.slice(0, 100),
@@ -243,17 +288,32 @@ export function trimSnapshot(
     fields: page.fields.slice(0, 200),
     forms: page.forms.slice(0, 50),
     redirects: page.redirects.slice(-20),
+    hiddenFrames: (page.hiddenFrames ?? []).slice(0, 50),
+    inlineScripts: (page.inlineScripts ?? []).slice(0, 50),
     title: page.title.slice(0, 500),
     texts: [],
   };
-  const lists = ["links", "scripts", "frames", "fields", "forms", "redirects"] as const;
+  const lists = [
+    "links",
+    "scripts",
+    "frames",
+    "fields",
+    "forms",
+    "redirects",
+    "hiddenFrames",
+    "inlineScripts",
+  ] as const;
   while (size(capped) > maxBytes) {
-    const longest = lists.reduce((a, b) => (size(capped[a]) >= size(capped[b]) ? a : b));
+    const longest = lists.reduce((a, b) =>
+      size(capped[a]) >= size(capped[b]) ? a : b,
+    );
     if (capped[longest].length === 0) {
       capped.url = capped.url.slice(0, 2048);
       return size(capped) > maxBytes ? { ...capped, title: "" } : capped;
     }
-    (capped[longest] as unknown[]).splice(Math.floor(capped[longest].length / 2));
+    (capped[longest] as unknown[]).splice(
+      Math.floor(capped[longest].length / 2),
+    );
   }
   const ordered = [
     ...page.texts.filter((text) => text.hidden !== null),
