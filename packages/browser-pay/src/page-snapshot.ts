@@ -31,7 +31,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const clipsAll = (s) => {
     const rect = /^rect\\(([^)]*)\\)$/.exec(s.clip || '');
     if (rect) {
-      const [top, right, bottom, left] = rect[1].split(/[\\s,]+/).map((x) => parseFloat(x) || 0);
+      // auto: the box's own edge (none of it removed on that side).
+      const [top, right, bottom, left] = rect[1].split(/[\\s,]+/).map((x, i) => (x === 'auto' ? (i === 1 || i === 2 ? Infinity : 0) : parseFloat(x) || 0));
       if (right - left <= 1 || bottom - top <= 1) return true;
     }
     const m = /inset\\(([^)]*)\\)/.exec(s.clipPath || '');
@@ -67,7 +68,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       let box = el;
       while (box.parentElement && styleOf(box).display === 'contents') box = box.parentElement;
       const r = box.getBoundingClientRect();
-      if (r.width <= 1 || r.height <= 1) return 'tiny';
+      // Only an element's own box says it is tiny: text in a display: contents element may overflow its parent's.
+      if (box === el && (r.width <= 1 || r.height <= 1)) return 'tiny';
       const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
       const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
       if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
@@ -99,10 +101,14 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
 
   // A label's own words, never the controls inside it: a saved-address list wrapped in its label would
   // otherwise bring every address with it.
+  // Its text pieces joined by spaces, as the page shows them: textContent would glue lines a <br> splits.
   const wordsOf = (node) => {
     const copy = node.cloneNode(true);
     copy.querySelectorAll('select, option, datalist, textarea, input').forEach((c) => c.remove());
-    return copy.textContent;
+    const parts = [];
+    const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) parts.push(walk.currentNode.textContent);
+    return parts.join(' ');
   };
   const labelOf = (el) => {
     if (el.id) {
@@ -171,14 +177,16 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
   // quantity aside), the address a saved-address list has selected, and every email and phone number, are
   // masked wherever they show.
-  // Hidden fields included: a saved address the page keeps in one is masked if the page shows it too.
+  // Hidden fields named as personal included: a saved address kept in one is masked if the page shows it.
   const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
   const PERSONAL = /address|street|line[12]|city|postal|zip|email|name|tel|phone|given|family|company|region|province|country|state/i;
   const held = [];
+  // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
+  // may show a multi-line address on one line, or its lines run together.
+  const holding = [];
   const hold = (value) => {
-    const v = String(value || '').trim();
-    // A token runs to hundreds of characters and never shows as text: only what a page could show.
-    if (v.length >= 3 && v.length <= 200 && held.length < 500) held.push(new RegExp(v.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&'), 'gi'));
+    const v = String(value || '').replace(/\\s+/g, ' ').trim();
+    if (v.length >= 3) holding.push(v);
   };
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
@@ -189,7 +197,13 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     }
     const type = (el.getAttribute('type') || 'text').toLowerCase();
     if (NOT_TEXT.has(type) || /qty|quantity/i.test(key)) continue;
+    // A hidden field also holds the page's own values (a currency, a flag): only one named as personal.
+    if (type === 'hidden' && !PERSONAL.test(key)) continue;
     hold(el.value);
+  }
+  // Longest first: a city masked before its full address would leave the street readable.
+  for (const v of holding.sort((a, b) => b.length - a.length)) {
+    held.push(new RegExp(v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*'), 'gi'));
   }
   const mask = (s) => {
     let out = String(s || '');
