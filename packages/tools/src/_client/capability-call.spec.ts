@@ -152,6 +152,25 @@ describe("capabilityCall()", () => {
     });
   });
 
+  it("passes a caller's abort signal to the routed request", async () => {
+    const { transport, calls } = makeTransport(() => jsonResponse({}));
+    const controller = new AbortController();
+
+    await capabilityCall(
+      "browser.session.create",
+      { idempotencyKey: "create-key", recording: false },
+      { transport, makeError, errorPrefix: "x", signal: controller.signal },
+    );
+    await capabilityCall(
+      "web.scrape",
+      {},
+      { transport, makeError, errorPrefix: "x" },
+    );
+
+    expect(calls[0]!.init.signal).toBe(controller.signal);
+    expect(calls[1]!.init.signal).toBeUndefined();
+  });
+
   it("falls back to the raw text body when the error response isn't JSON", async () => {
     const { transport } = makeTransport(
       () => new Response("upstream exploded", { status: 502 }),
