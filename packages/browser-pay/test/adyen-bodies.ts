@@ -1,3 +1,21 @@
+export function hmBody(blobs: Record<string, string>) {
+  return JSON.stringify({
+    cartId: "synthetic-cart",
+    billingAddress: { street: "1 Test St", city: "Testville", country: "US" },
+    adyenCreditCardValues: {
+      encryptedAdyenForm: Object.fromEntries(
+        Object.entries(blobs).map(([field, blob]) => [
+          field.replace("encrypted", "encryptedAdyen"),
+          blob,
+        ]),
+      ),
+    },
+    browserInfo: { userAgent: "Synthetic" },
+    riskData: { clientData: "synthetic-risk" },
+    csrf: "synthetic-csrf",
+  });
+}
+
 /** Merchant formats inferred from checkout JavaScript; synthetic JWE values only. */
 export function adyenBodies(blobs: Record<string, string>) {
   const returnUrl = "https://checkout.shop.example.co.uk/complete";

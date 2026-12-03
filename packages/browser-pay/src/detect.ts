@@ -323,6 +323,8 @@ const SECURED_FIELD = new RegExp(
  * ciphertext the page's Adyen fields produced, or gives a secured field a
  * value. A name only mentioned, as in a validation message, doesn't count. A
  * body too deeply encoded to read counts, so it is refused, not sent on.
+ * Once the page has produced secured-field ciphertexts (`observedHashes` is
+ * not empty), a body carrying any other compact JWE counts too.
  */
 export function adyenPayCandidate(
   body: string,
@@ -331,9 +333,11 @@ export function adyenPayCandidate(
   const scan = scanBody(body);
   if (!scan.settled) return true;
   const seen = new Set(observedHashes);
-  if ([...scan.raw, ...scan.unescaped].some((hash) => seen.has(hash))) {
-    return true;
-  }
+  const ciphertexts = [...scan.raw, ...scan.unescaped];
+  if (ciphertexts.some((hash) => seen.has(hash))) return true;
+  // Blobs were captured on this page, so a ciphertext none of them match is
+  // an Adyen Pay with a stale or unknown blob: refuse it, never continue it.
+  if (seen.size > 0 && ciphertexts.length > 0) return true;
   return SECURED_FIELD.test(scan.text);
 }
 

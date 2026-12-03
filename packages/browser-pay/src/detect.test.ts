@@ -194,6 +194,21 @@ describe("Adyen secured-fields payment bodies", () => {
     expect(encodeURIComponent(blob)).toBe(blob);
     expect(JSON.stringify(JSON.stringify(blob))).toContain(blob);
   });
+  it("refuses a ciphertext no observed blob matches once blobs were observed", () => {
+    const other = blob.replace("KEY_-1", "OTHER_-1");
+    const nested = JSON.stringify({
+      adyenCreditCardValues: { encryptedAdyenForm: { opaque: other } },
+    });
+    expect(adyenPayCandidate(nested, [hash])).toBe(true);
+    expect(adyenPayCandidate(`opaque=${other}`, [hash])).toBe(true);
+    // Before any blob was observed there is nothing to compare with.
+    expect(adyenPayCandidate(nested, [])).toBe(false);
+    // Ordinary traffic carries no compact JWE.
+    expect(
+      adyenPayCandidate(JSON.stringify({ q: "shoes", jwt: "a.b.c" }), [hash]),
+    ).toBe(false);
+    expect(adyenPayCandidate("a=b&c=1.2.3.4.5", [hash])).toBe(false);
+  });
   it("recognises case-insensitive names through nested percent escapes", () => {
     expect(
       adyenPayCandidate(`%22%45ncryptedCardNumber%22:%22${blob}%22`, []),

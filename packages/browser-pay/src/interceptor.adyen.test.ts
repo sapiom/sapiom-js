@@ -1,4 +1,4 @@
-import { adyenBodies } from "../test/adyen-bodies";
+import { adyenBodies, hmBody } from "../test/adyen-bodies";
 import { createHash } from "node:crypto";
 
 import { ADYEN_BLOB_BINDING, ADYEN_WATCH_WORLD } from "./adyen-blobs";
@@ -422,6 +422,94 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     await harness?.detach();
     await harness?.stub.close();
     harness = undefined;
+  });
+
+  it("relays H&M's same-origin proceed body with exactly four observed hashes", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const body = hmBody(PLACEHOLDER_BLOBS);
+    pause(harness.stub, "hm", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: body,
+    });
+    expect((await settle(harness.stub, "hm")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(1);
+    expect(harness.relayCalls[0]).toMatchObject({
+      profileId: "adyen-checkout",
+      request: { body, url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed` },
+      adyen: { placeholderBlobHashes: HASHES },
+    });
+    expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(HASHES);
+  });
+
+  it("refuses H&M's body with one unobserved ciphertext before asking relay", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-unobserved", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody({
+        ...PLACEHOLDER_BLOBS,
+        encryptedSecurityCode:
+          "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.other.aXY.Y2lwaGVy.dGFn",
+      }),
+    });
+    expect((await settle(harness.stub, "hm-unobserved")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("continues proceed without ciphertexts or recognized names despite prior observations", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-no-match", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: JSON.stringify({
+        cartId: "synthetic-cart",
+        opaque: "synthetic-opaque-payment",
+      }),
+    });
+    expect((await settle(harness.stub, "hm-no-match")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("refuses proceed when blobs were observed but every ciphertext differs", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-stale", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody(
+        Object.fromEntries(
+          Object.entries(PLACEHOLDER_BLOBS).map(([field, blob]) => [
+            field,
+            blob.replace("PLACEHOLDER", "UNOBSERVED"),
+          ]),
+        ),
+      ),
+    });
+    expect((await settle(harness.stub, "hm-stale")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("continues a body with an unobserved ciphertext when no blob was ever observed", async () => {
+    harness = await arm({ frames: KEY_FRAME, observed: {} });
+    pause(harness.stub, "hm-unwatched", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody(PLACEHOLDER_BLOBS),
+    });
+    expect((await settle(harness.stub, "hm-unwatched")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
   });
 
   it.each(adyenBodies(PLACEHOLDER_BLOBS))(
