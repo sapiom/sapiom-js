@@ -219,6 +219,15 @@ describe("Adyen secured-fields payment bodies", () => {
     const sessions =
       "https://checkoutshopper-test.adyen.com/checkoutshopper/v1/sessions/CS1/payments";
     expect(adyenPayCandidate(bin, [hash], sessions)).toBe(true);
+    expect(adyenPayCandidate(bin, [hash], `${sessions}/`)).toBe(true);
+    expect(adyenPayCandidate(bin, [hash], sessions.toUpperCase())).toBe(true);
+    expect(
+      adyenPayCandidate(
+        bin,
+        [hash],
+        "https://checkoutshopper-test.adyen.com/checkoutshopper/v1/sessions/CS1/paymentDetails",
+      ),
+    ).toBe(true);
   });
   it("recognises case-insensitive names through nested percent escapes", () => {
     expect(

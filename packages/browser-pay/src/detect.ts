@@ -319,7 +319,7 @@ const SECURED_FIELD = new RegExp(
 );
 
 /**
- * A call to Adyen's own hosts other than a sessions Pay. Adyen's bin lookup
+ * A call to Adyen's own hosts outside any sessions or payments path. Adyen's bin lookup
  * carries an `encryptedBin` ciphertext that no secured-field message announced,
  * and it never carries a card.
  */
@@ -332,7 +332,7 @@ function isAdyenHelperCall(url: string | undefined): boolean {
     return (
       parsed.protocol === "https:" &&
       adyen &&
-      !/\/sessions\/[^/]+\/payments$/.test(parsed.pathname)
+      !/\/(?:sessions|payments)(?:\/|$)/i.test(parsed.pathname)
     );
   } catch {
     return false;
