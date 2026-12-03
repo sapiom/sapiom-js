@@ -513,14 +513,19 @@ describe("capability.call analytics (e2e, mock collector)", () => {
         throw new TypeError(`fetch failed: ${url}`);
       return jsonResponse({ data: { status: "success" } });
     });
-    const api = managedBrowserApi("https://browser.test", transport);
+    const api = managedBrowserApi(
+      { automation: "https://browser.test", sessions: "https://sessions.test" },
+      transport,
+    );
 
     await api.tasks.pause({ taskId: "SECRET-TASK", idempotencyKey: "key-1" });
+    // Recovery asks both hosts: a creation key doesn't name the browser.
     await api.sessions.recover("SECRET-CREATE-KEY");
     await api.recordings.delete({
       sessionId: "SECRET-SESSION",
       recordingId: "SECRET-RECORDING",
     });
+    await api.sessions.get("kb_SECRET-SESSION");
     // The caller still receives the original error.
     await expect(api.profiles.get("SECRET-PROFILE")).rejects.toThrow(
       "fetch failed: https://browser.test/v1/browser/profiles/SECRET-PROFILE",
@@ -534,14 +539,23 @@ describe("capability.call analytics (e2e, mock collector)", () => {
     expect(events.map((event) => event.data.capability)).toEqual([
       "/v1/browser/tasks/:taskId/pause",
       "/v1/browser/sessions/recovery/:idempotencyKey",
+      "/v1/browser/sessions/recovery/:idempotencyKey",
       "/v1/browser/sessions/:sessionId/recordings/:recordingId",
+      "/v1/browser/sessions/:sessionId",
       "/v1/browser/profiles/:profileId",
     ]);
     expect(events[0]!.data.url).toBe(
       "https://browser.test/v1/browser/tasks/:taskId/pause",
     );
-    expect(events[3]!.data.error).toBe("TypeError");
-    expect(events[3]!.data.error_message).toBe("Request failed");
+    expect(events.slice(1, 3).map((event) => event.data.url)).toEqual([
+      "https://browser.test/v1/browser/sessions/recovery/:idempotencyKey",
+      "https://sessions.test/v1/browser/sessions/recovery/:idempotencyKey",
+    ]);
+    expect(events[4]!.data.url).toBe(
+      "https://sessions.test/v1/browser/sessions/:sessionId",
+    );
+    expect(events[5]!.data.error).toBe("TypeError");
+    expect(events[5]!.data.error_message).toBe("Request failed");
     expect(JSON.stringify(events)).not.toContain("SECRET");
   });
 
