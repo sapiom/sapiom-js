@@ -230,6 +230,8 @@ describe("Adyen secured-fields payment bodies", () => {
       "pay%256Dents",
       "sessions%3B",
       "%EF%BD%90ayments",
+      "pay%00ments",
+      "pay%E2%80%8Bments",
       "paymentsbad%",
       "bad%ZZ/payments",
     ]) {

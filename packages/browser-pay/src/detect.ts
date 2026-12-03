@@ -337,9 +337,9 @@ function decodedPath(pathname: string): string | undefined {
 /**
  * A call to Adyen's own hosts whose decoded path names neither sessions nor
  * payments anywhere, in any case or form (`pay%6Dents`, `payments;x`,
- * `payments.json`). A path that can't be decoded is not a helper call. Adyen's
- * bin lookup carries an `encryptedBin` ciphertext that no secured-field message
- * announced, and it never carries a card.
+ * `payments.json`, `pay%00ments`). A path that can't be decoded is not a helper
+ * call. Adyen's bin lookup carries an `encryptedBin` ciphertext that no
+ * secured-field message announced, and it never carries a card.
  */
 function isAdyenHelperCall(url: string | undefined): boolean {
   if (url === undefined) return false;
@@ -352,7 +352,12 @@ function isAdyenHelperCall(url: string | undefined): boolean {
       parsed.protocol === "https:" &&
       adyen &&
       path !== undefined &&
-      !/payments|sessions/.test(path.normalize("NFKC").toLowerCase())
+      !/payments|sessions/.test(
+        path
+          .replace(/[\p{Cc}\p{Cf}]/gu, "")
+          .normalize("NFKC")
+          .toLowerCase(),
+      )
     );
   } catch {
     return false;
