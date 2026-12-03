@@ -103,6 +103,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     const wrap = el.closest('label');
     if (wrap) return wordsOf(wrap);
     if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\\s+/).map((id) => id && document.getElementById(id)).filter(Boolean);
+    if (by.length) return by.map(wordsOf).join(' ');
     const prev = el.previousElementSibling;
     if (!prev) return '';
     // A neighbouring paragraph is a label only by position: its first words, as a label would be short.
@@ -143,7 +145,11 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       // Its own label only: a neighbouring paragraph (a postal-code line) does not make a list an address.
       const label = labelOf(el);
       const named = key + ' ' + (shortLabels.has(el) ? '' : label);
-      if (chosen && ADDRESS_LIST.test(named)) hold(chosen.textContent, named);
+      // Masked when named as an address, or when what is chosen reads as words rather than a price: a saved
+      // address is masked whatever its list is called, a "Standard $9.00" rate is not.
+      const text = chosen ? chosen.textContent : '';
+      const priced = /[$€£]\\s?\\d|\\d[.,]\\d{2}\\b|\\b(usd|eur|gbp)\\b/i.test(text);
+      if (chosen && (ADDRESS_LIST.test(named) || (/\\p{L}/u.test(text) && !priced))) hold(text, named);
       continue;
     }
     const type = (el.getAttribute('type') || 'text').toLowerCase();
@@ -211,8 +217,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       const typed = window[Symbol.for('sapiom.typedFields')];
       field.prefilled = el.value !== '' && !(typed && typed.has(el));
     }
-    // The whole label: its 120-character cap must not cut the word that makes it a quantity.
-    if (/qty|quantity/i.test(field.name + ' ' + field.id + ' ' + rawLabel)) {
+    // The field's own name or label, whole (its 120-character cap must not cut the word): never a
+    // neighbouring paragraph, which would turn a postcode next to "Quantity: 2" into a quantity sent as is.
+    if (/qty|quantity/i.test(field.name + ' ' + field.id + ' ' + (shortLabels.has(el) ? '' : rawLabel))) {
       const n = Number(el.value);
       if (el.value !== '' && Number.isFinite(n)) field.quantity = n;
     }
