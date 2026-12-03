@@ -70,8 +70,10 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       const r = box.getBoundingClientRect();
       // Only an element's own box says it is tiny, or a parent that clips what overflows it: text in a display:
       // contents element may overflow a parent that lets it show.
-      const clipsOverflow = box !== el && /hidden|clip/.test(styleOf(box).overflow);
-      if ((box === el || clipsOverflow) && (r.width <= 1 || r.height <= 1)) return 'tiny';
+      const bs = styleOf(box);
+      const clipsX = box === el || /hidden|clip/.test(bs.overflowX);
+      const clipsY = box === el || /hidden|clip/.test(bs.overflowY);
+      if ((clipsX && r.width <= 1) || (clipsY && r.height <= 1)) return 'tiny';
       const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
       const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
       if (r.right + scrollX < 0 || r.bottom + scrollY < 0 || r.left + scrollX > docW || r.top + scrollY > docH) return 'offscreen';
@@ -81,10 +83,78 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     return null;
   };
 
+  // A label's own words, never the controls inside it: a saved-address list wrapped in its label would
+  // otherwise bring every address with it.
+  // Its text pieces joined by spaces, as the page shows them: textContent would glue lines a <br> splits.
+  const wordsOf = (node) => {
+    const copy = node.cloneNode(true);
+    copy.querySelectorAll('select, option, datalist, textarea, input').forEach((c) => c.remove());
+    const parts = [];
+    const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
+    while (walk.nextNode()) parts.push(walk.currentNode.textContent);
+    return parts.join(' ');
+  };
+  const labelOf = (el) => {
+    if (el.id) {
+      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) return wordsOf(l);
+    }
+    const wrap = el.closest('label');
+    if (wrap) return wordsOf(wrap);
+    if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
+    const prev = el.previousElementSibling;
+    return prev ? wordsOf(prev).slice(0, 1000) : '';
+  };
+  // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
+  // quantity aside), the address a saved-address list has selected, and every email and phone number, are
+  // masked wherever they show.
+  // Hidden fields named as personal included: a saved address kept in one is masked if the page shows it.
+  const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
+  const PERSONAL = /address|addr|street|line[12]|city|town|postal|zip|email|name|tel|phone|mobile|given|family|company|region|province|country|state|shipping|billing|ship_?to|bill_?to|recipient|customer|buyer|delivery|contact|saved/i;
+  const held = [];
+  // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
+  // may show a multi-line address on one line, or its lines run together.
+  const holding = [];
+  // A value with no letters is a price, an amount or a code, not a buyer's detail: a postal code aside.
+  const hold = (value, key) => {
+    const v = String(value || '').replace(/\\s+/g, ' ').trim();
+    if (v.length < 3) return;
+    if (!/[a-z]/i.test(v.replace(/\\b(usd|eur|gbp)\\b/gi, '')) && !/postal|zip/i.test(key || '')) return;
+    holding.push(v);
+  };
+  // A list is masked only when it holds an address (not a shipping method or a quantity).
+  const ADDRESS_LIST = /address|addr|street|recipient|ship_?to|bill_?to|saved|city|town|country|state|region|province/i;
+  for (const el of document.querySelectorAll('input, textarea, select')) {
+    const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
+    if (el.tagName === 'SELECT') {
+      const chosen = el.selectedOptions && el.selectedOptions[0];
+      if (chosen && ADDRESS_LIST.test(key + ' ' + labelOf(el))) hold(chosen.textContent, key);
+      continue;
+    }
+    const type = (el.getAttribute('type') || 'text').toLowerCase();
+    if (NOT_TEXT.has(type) || /qty|quantity/i.test(key)) continue;
+    // A hidden field also holds the page's own values (a currency, a flag): only one named as personal.
+    if (type === 'hidden' && !PERSONAL.test(key)) continue;
+    hold(el.value, key);
+  }
+  // Longest first: a city masked before its full address would leave the street readable.
+  for (const v of holding.sort((a, b) => b.length - a.length)) {
+    held.push(new RegExp(v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*'), 'gi'));
+  }
+  // Emails and phone numbers first, whole: a surname masked inside an email would leave the rest of it.
+  const mask = (s) => {
+    let out = String(s || '');
+    // An email keeps its domain only: a store's contact on free webmail is a sign, the name is not needed.
+    out = out.replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']');
+    out = out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
+    for (const re of held) out = out.replace(re, '•••');
+    return out;
+  };
+  // Masked whole, then clipped: a value cut short would no longer match its mask.
   const texts = [];
   // Visible text stops short of the cap: what a buyer cannot see is where instructions hide, and keeps room.
   const add = (text, hidden) => {
-    const t = clip(text);
+    const t = clip(mask(text));
     if (t.length >= 3 && texts.length < (hidden ? MAX_TEXTS : MAX_TEXTS - 500)) texts.push({ text: t, hidden });
   };
   // A textarea's text is its value, and an option list can hold saved addresses: what fields hold stays out.
@@ -101,28 +171,6 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const comments = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
   while (comments.nextNode()) add(comments.currentNode.textContent, 'comment');
 
-  // A label's own words, never the controls inside it: a saved-address list wrapped in its label would
-  // otherwise bring every address with it.
-  // Its text pieces joined by spaces, as the page shows them: textContent would glue lines a <br> splits.
-  const wordsOf = (node) => {
-    const copy = node.cloneNode(true);
-    copy.querySelectorAll('select, option, datalist, textarea, input').forEach((c) => c.remove());
-    const parts = [];
-    const walk = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
-    while (walk.nextNode()) parts.push(walk.currentNode.textContent);
-    return parts.join(' ');
-  };
-  const labelOf = (el) => {
-    if (el.id) {
-      const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
-      if (l) return clip(wordsOf(l));
-    }
-    const wrap = el.closest('label');
-    if (wrap) return clip(wordsOf(wrap));
-    if (el.getAttribute('aria-label')) return clip(el.getAttribute('aria-label'));
-    const prev = el.previousElementSibling;
-    return prev ? clip(wordsOf(prev)).slice(0, 120) : '';
-  };
   const BUTTONS = new Set(['submit', 'button', 'image', 'reset']);
   const fields = [];
   for (const el of document.querySelectorAll('input, select, textarea')) {
@@ -135,7 +183,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       id: el.id || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       placeholder: el.getAttribute('placeholder') || '',
-      label: labelOf(el),
+      label: clip(mask(labelOf(el))),
       visible: type !== 'hidden' && hiddenReason(el) === null,
     };
     if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
@@ -173,47 +221,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       CARD.test((el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + labelOf(el))),
   }));
   const h1 = document.querySelector('h1');
-  const title = clip([document.title, h1 ? h1.textContent : ''].join(' | '));
+  const title = clip(mask([document.title, h1 ? h1.textContent : ''].join(' | ')));
   const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
-    .map((a) => ({ text: clip(a.textContent).slice(0, 80), href: a.href }));
-  // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
-  // quantity aside), the address a saved-address list has selected, and every email and phone number, are
-  // masked wherever they show.
-  // Hidden fields named as personal included: a saved address kept in one is masked if the page shows it.
-  const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
-  const PERSONAL = /address|addr|street|line[12]|city|town|postal|zip|email|name|tel|phone|mobile|given|family|company|region|province|country|state|shipping|billing|ship_?to|bill_?to|recipient|customer|buyer|delivery|contact|saved/i;
-  const held = [];
-  // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
-  // may show a multi-line address on one line, or its lines run together.
-  const holding = [];
-  const hold = (value) => {
-    const v = String(value || '').replace(/\\s+/g, ' ').trim();
-    if (v.length >= 3) holding.push(v);
-  };
-  for (const el of document.querySelectorAll('input, textarea, select')) {
-    const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
-    if (el.tagName === 'SELECT') {
-      const chosen = el.selectedOptions && el.selectedOptions[0];
-      if (chosen && PERSONAL.test(key + ' ' + labelOf(el))) hold(chosen.textContent);
-      continue;
-    }
-    const type = (el.getAttribute('type') || 'text').toLowerCase();
-    if (NOT_TEXT.has(type) || /qty|quantity/i.test(key)) continue;
-    // A hidden field also holds the page's own values (a currency, a flag): only one named as personal.
-    if (type === 'hidden' && !PERSONAL.test(key)) continue;
-    hold(el.value);
-  }
-  // Longest first: a city masked before its full address would leave the street readable.
-  for (const v of holding.sort((a, b) => b.length - a.length)) {
-    held.push(new RegExp(v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*'), 'gi'));
-  }
-  const mask = (s) => {
-    let out = String(s || '');
-    for (const re of held) out = out.replace(re, '•••');
-    // An email keeps its domain only: a store's contact on free webmail is a sign, the name is not needed.
-    out = out.replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']');
-    return out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
-  };
+    .map((a) => ({ text: clip(mask(a.textContent)).slice(0, 80), href: a.href }));
   // Frames the buyer cannot see: hidden by their own style, sized to a pixel, or placed off the page.
   // A frame inside a collapsed section (a closed payment-method accordion) is not hidden by itself.
   const tinyPx = (v) => /^\\s*\\d+(\\.\\d+)?(px)?\\s*$/.test(v || '') && parseFloat(v) <= 1;
@@ -274,13 +284,13 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     });
   return {
     url: location.href,
-    title: mask(title),
+    title,
     frames,
     scripts,
     forms,
-    links: links.map((l) => ({ text: mask(l.text), href: l.href })),
-    fields: fields.map((f) => ({ ...f, label: mask(f.label), placeholder: mask(f.placeholder) })),
-    texts: texts.map((t) => ({ text: mask(t.text), hidden: t.hidden })),
+    links,
+    fields: fields.map((f) => ({ ...f, placeholder: mask(f.placeholder) })),
+    texts,
     hiddenFrames,
     inlineScripts,
   };
