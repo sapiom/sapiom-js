@@ -13,47 +13,15 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
-## Filling the card form
+## Typing the card
 
-`fillCard(page, card)` types the placeholder into the checkout's card form, so the agent does not have to find and type into card fields itself. `page` is a Playwright page connected to the same browser with `chromium.connectOverCDP(cdpUrl)`; `card` is the placeholder's `number`, `expMonth`, `expYear` and `cvc`, plus an optional cardholder `name`.
-
-```typescript
-import {
-  attachInterceptor,
-  fillCard,
-  httpPaymentRelay,
-} from "@sapiom/browser-pay";
-
-const handle = await attachInterceptor(cdpUrl, {
-  relay,
-  placeholder: { number, injectionRef },
-});
-// … the agent reaches the payment step …
-const filled = await fillCard(page, { number, expMonth, expYear, cvc });
-if (filled.ok) {
-  await page
-    .getByRole("button", { name: /pay now|place order|complete order/i })
-    .click();
-} else {
-  // `filled.missing` names the fields it could not fill. Read the purchase before retrying or cancelling.
-}
-```
-
-It looks in every frame, including one cross-origin iframe per field (Shopify's card vault, Braintree hosted fields, Adyen secured fields) and one iframe for all fields (Stripe Elements), and classifies inputs and selects by `autocomplete` (`cc-number`, `cc-exp`, `cc-exp-month`, `cc-exp-year`, `cc-csc`, `cc-name`), name, id, placeholder, label and provider attributes. Without `autocomplete`, a field whose name or id names an address or contact part (`street`, `cardholder_phone`) is never a card field; one that names only a form section (`billing_number`) is a card field only when its name or id also names a card field (`billing_card_number`); and a field named only `number` or `name` counts only inside a card iframe on another origin; on the page itself such a field is reported missing rather than guessed at. A card vault puts a copy of every card input in each field's iframe for autofill; `fillCard` types only into the copy a person could click (its centre is in the frame's viewport and nothing covers it). For a combined expiry it tries `MM/YY` and `MM/YYYY` (four digits first when the placeholder spells YYYY), then `MMYY`, and keeps the first one the field reads back without marking itself invalid (constraint validation, including the field's `pattern`, or `aria-invalid` after blur). It fills split month and year inputs or selects (numbers or month names) only when both exist, and reads a select back after its change handlers run. It waits up to `timeoutMs` (default 15 seconds) for card iframes that load after the page, types with a short delay so input masks keep up, and reads each field back.
-
-It types only into frames on the page's own origin (including a `srcdoc` or `about:blank` frame the browser lets read its parent's document), on a built-in card-vault host over https (Shopify, Stripe, Braintree, Adyen, PayPal, Square, Checkout.com, Recurly, Chargebee, Spreedly, Authorize.net), or on an origin listed in `frameOrigins`. A frame on any other origin that holds card fields is not typed into and is named in `untrusted`, so an unrelated embedded iframe advertising card fields never receives the placeholder.
-
-The result is `{ ok, filled, missing, unconfirmed, origins, untrusted }`. `ok` is true when the number, the security code and the expiry were each typed and read back. `missing` lists `number`, `expiry` or `cvc` when one was not found or did not read back; `unconfirmed` lists fields found whose read-back differed; `origins` names the frame origin each field was filled in. The result never contains a card value, and `fillCard` never logs one.
-
-`fillCard` does not press Pay; the caller keeps that step. A checkout's own field scripts can still send card data while it types, so `ok: false` does not prove nothing was sent: read the purchase (`payment_submitted` means the card may have reached the merchant) before retrying the fill or cancelling the purchase.
-
-It throws a `TypeError`, whose message carries no card values, before touching any field when the number, security code or expiry is not usable. Before typing into a frame it checks the frame is still on the origin it was found on, and after the last field it reads every field back once more, so a field a later handler reset is reported in `unconfirmed`. A field whose click is blocked (covered or detached) passes to the next matching field.
+The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
 
 ## Adyen secured fields
 
 Encrypted payments require an iframe/target URL or network request to an exact HTTPS Adyen checkoutshopper host observed during the same attach, even if it carries no client key. Without that signal, a request with `paymentMethod.encryptedCardNumber` fails locally with `unsupported_encrypted_checkout` and the relay is not asked; plain card requests keep their existing flow.
 
-Adyen secured fields encrypt the typed card inside Adyen's iframes, so the payment request carries only ciphertext of the placeholder. `fillCard` types the placeholder into them like any other card form. The interceptor pauses any request whose JSON body has a string `paymentMethod.encryptedCardNumber` (the merchant's own `/payments` call, or Adyen's `/sessions/{id}/payments`) and sends it to the relay with `profileId: "adyen-checkout"` and `adyen: { clientKey }`, whatever `profileId` the attach names. The body goes verbatim. Only POSTs to the current page origin or the relay's allowed Adyen sessions destinations are relayed; other destinations fail locally with `destination_not_allowed`. A request to the page's own origin (the merchant's endpoint) forwards headers like a request without a profile, so its session `Cookie` and any CSRF header go too; a request to any other origin (Adyen's) forwards only `accept`, `content-type` and `origin`. Both send the page origin as `origin` when the request carries none. The relay encrypts the real card to that client key, swaps the four `paymentMethod.encrypted*` fields and the brand, sends the request, and its status, body and `Set-Cookie` values fulfil the page's request, so the page sees Adyen's own answer (authorised, refused, or a 3-D Secure action). A refusal fails the page's request: the placeholder's ciphertext is never sent on. A body whose `paymentMethod` is nested deeper than the top level is not recognised and goes on unchanged, so the payment is declined.
+Adyen secured fields encrypt the typed card inside Adyen's iframes, so the payment request carries only ciphertext of the placeholder. The interceptor pauses any request whose JSON body has a string `paymentMethod.encryptedCardNumber` (the merchant's own `/payments` call, or Adyen's `/sessions/{id}/payments`) and sends it to the relay with `profileId: "adyen-checkout"` and `adyen: { clientKey }`, whatever `profileId` the attach names. The body goes verbatim. Only POSTs to the current page origin or the relay's allowed Adyen sessions destinations are relayed; other destinations fail locally with `destination_not_allowed`. A request to the page's own origin (the merchant's endpoint) forwards headers like a request without a profile, so its session `Cookie` and any CSRF header go too; a request to any other origin (Adyen's) forwards only `accept`, `content-type` and `origin`. Both send the page origin as `origin` when the request carries none. The relay encrypts the real card to that client key, swaps the four `paymentMethod.encrypted*` fields and the brand, sends the request, and its status, body and `Set-Cookie` values fulfil the page's request, so the page sees Adyen's own answer (authorised, refused, or a 3-D Secure action). A refusal fails the page's request: the placeholder's ciphertext is never sent on. A body whose `paymentMethod` is nested deeper than the top level is not recognised and goes on unchanged, so the payment is declined.
 
 The client key comes only from the browser's own requests to Adyen, never from the page's DOM: an https request to exactly `checkoutshopper-test.adyen.com` or a live host (`checkoutshopper-live.adyen.com`, `-live-us`, `-live-au`, `-live-apse`, `-live-in`), including a secured-field iframe's URL, that names it in a `clientKey` query parameter, a `/securedfields/{clientKey}/` or `/clientKeys/{clientKey}` path, or an `x-client-key` header. The key must be `test_` or `live_` and up to 64 letters and digits, `test_` only from the test host and `live_` only from a live one. When no key, or two different keys, were seen in one attach, the payment fails with `adyen_client_key` and the relay is not asked.
 
