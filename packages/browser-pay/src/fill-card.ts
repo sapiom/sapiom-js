@@ -96,6 +96,7 @@ export interface FieldElement {
   validity?: { valid: boolean };
   getAttribute(name: string): string | null;
   blur?(): void;
+  focus?(): void;
   options?: ArrayLike<{ value: string; text: string }>;
 }
 
@@ -159,10 +160,14 @@ const DESCRIBE_FIELDS = `(() => {
   const startX = window.scrollX, startY = window.scrollY;
   const skip = new Set(["hidden","checkbox","radio","submit","button","image","file","reset"]);
   const out = [];
+  // A frame with no viewport (Shopify's hidden issue-date frame) shows nothing a person can type
+  // in, but its autofill copies would otherwise all count, none of them being covered by a real field.
+  if (window.innerWidth < 2 || window.innerHeight < 2) return { title: (document.title || "").toLowerCase(), fields: out };
   Array.from(document.querySelectorAll("input, select")).forEach((el, index) => {
     const tag = el.tagName.toLowerCase();
     const type = tag === "input" ? (el.type || "text").toLowerCase() : "select";
     if (skip.has(type) || el.disabled || (tag === "input" && el.readOnly)) return;
+    if (el.hasAttribute("data-honeypot-field")) return;
     const rect = el.getBoundingClientRect();
     const style = window.getComputedStyle(el);
     if (rect.width < 2 || rect.height < 2 || style.visibility === "hidden" || style.display === "none" || Number(style.opacity) === 0) return;
@@ -651,7 +656,13 @@ async function typeInto(
   if (!sameDocumentOrigin(m)) return false;
   const el = fieldOf(m);
   const want = expectDigits ? digits(text) : text.trim();
-  await el.click({ timeout: 5000 });
+  // The page can lay a transparent element over a card iframe (Shopify's `data-protected-input`
+  // wrapper) that takes the pointer. Focusing instead is safe only for a field its own frame shows
+  // uncovered; any other field stays untouched when the click fails.
+  await el.click({ timeout: 5000 }).catch(async (error: unknown) => {
+    if (!(m.candidate.hit || m.candidate.reachable)) throw error;
+    await el.evaluate((e) => e.focus?.());
+  });
   await el.fill("", { timeout: 5000 }).catch(() => undefined);
   await el.pressSequentially(text, { delay, timeout: 15000 });
   if ((await readBack(m, expectDigits).catch(() => "")) === want) return true;

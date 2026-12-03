@@ -49,6 +49,27 @@ const FRAMES: Record<string, string> = {
 <input name="expiry" autocomplete="cc-exp" style="position:absolute;left:-9999px;width:200px;height:30px">
 <input name="verification_value" autocomplete="cc-csc" style="position:absolute;left:-9999px;width:200px;height:30px">
 <input id="real" name="number" autocomplete="cc-number" placeholder="Card number" style="width:200px;height:30px">`,
+  // Shopify's checkout today: each field's frame holds aria-hidden honeypot copies of the others.
+  // The number frame's expiry honeypot sits in view and uncovered, so only its marker rules it out.
+  "/pci/number": `<!doctype html><title>Field container for: Card number</title>${MASKS}
+<input id="number" name="number" autocomplete="cc-number" placeholder="Card number" style="width:200px;height:30px">
+<input id="expiry" name="expiry" autocomplete="cc-exp" class="visually-hidden" aria-hidden="true" data-honeypot-field tabindex="-1" style="position:absolute;left:250px;top:0;width:2px;height:2px">
+<input id="verification_value" name="verification_value" autocomplete="cc-csc" class="visually-hidden" aria-hidden="true" data-honeypot-field tabindex="-1" style="position:absolute;left:260px;top:0;width:2px;height:2px">
+<script>maskCard(document.getElementById('number'))</script>`,
+  "/pci/expiry": `<!doctype html><title>Field container for: Expiration date (MM / YY)</title>${MASKS}
+<input id="number" name="number" autocomplete="cc-number" class="visually-hidden" aria-hidden="true" data-honeypot-field tabindex="-1" style="position:absolute;left:-2px;top:-2px;width:2px;height:2px">
+<input id="expiry" name="expiry" autocomplete="cc-exp" placeholder="Expiration date (MM / YY)" style="width:200px;height:30px">
+<script>maskExpiry(document.getElementById('expiry'))</script>`,
+  "/pci/cvc": field(
+    'id="verification_value" name="verification_value" autocomplete="cc-csc" placeholder="Security code"',
+    "Field container for: Security code",
+  ),
+  // The issue-date frame, which Shopify collapses to no viewport: copies without the honeypot
+  // marker, sized like Shopify's clipped 2px inputs so they pass the size filter.
+  "/pci/issue_date": `<!doctype html><title>Field container for: Issue date (MM / YY)</title>
+<input name="expiry_month" autocomplete="cc-exp-month" style="position:absolute;left:0;top:0;width:2px;height:2px;clip:rect(0 0 0 0)">
+<input name="expiry_year" autocomplete="cc-exp-year" style="position:absolute;left:4px;top:0;width:2px;height:2px;clip:rect(0 0 0 0)">
+<input name="verification_value" autocomplete="cc-csc" style="position:absolute;left:8px;top:0;width:2px;height:2px;clip:rect(0 0 0 0)">`,
   // A copy parked to the right, where scrolling sideways could reach it, before the real input.
   "/vault/right": `<!doctype html><title>Field container for: Card number</title>
 <input id="copy" name="number" autocomplete="cc-number" style="position:absolute;left:9999px;top:0;width:200px;height:30px">
@@ -149,6 +170,13 @@ const frame = (path: string) =>
 const PAGES: Record<string, string> = {
   "/shopify": `<!doctype html><title>Checkout - Example Store</title>${DECOYS}
 ${frame("/shopify/number")}${frame("/shopify/expiry")}${frame("/shopify/cvc")}${frame("/shopify/name")}`,
+  // Each card frame sits in a `data-protected-input` wrapper; the expiry's carries a transparent
+  // layer over the frame that takes the pointer.
+  "/shopify-protected": `<!doctype html><title>Checkout - Example Store</title>${DECOYS}
+<div data-protected-input="true">${frame("/pci/number")}</div>
+<div data-protected-input="true" style="position:relative;display:inline-block">${frame("/pci/expiry")}<div id="overlay" style="position:absolute;inset:0"></div></div>
+<div data-protected-input="true">${frame("/pci/cvc")}</div>
+<div data-protected-input="true"><iframe src="FRAME_ORIGIN/pci/issue_date" style="width:0;height:0;border:0"></iframe></div>`,
   "/stripe": `<!doctype html><title>Checkout</title>${DECOYS}<iframe src="FRAME_ORIGIN/stripe/card" style="width:600px;height:80px"></iframe>`,
   "/braintree": `<!doctype html><title>Checkout</title>${DECOYS}
 ${frame("/braintree/number")}${frame("/braintree/month")}${frame("/braintree/year")}${frame("/braintree/cvv")}`,
@@ -439,6 +467,32 @@ function serve(
       expect(await page.locator('[name="phone"]').inputValue()).toBe("");
       expect(await page.locator('[name="email"]').inputValue()).toBe("");
       expect(result.origins.number).toBe(frameOrigin);
+      await page.close();
+    });
+
+    it("fills Shopify's combined expiry under a pointer-taking overlay and never types into honeypots or a hidden frame", async () => {
+      const page = await open("/shopify-protected");
+      const result = await fill(page);
+      expect(result).toMatchObject({
+        ok: true,
+        filled: ["number", "expiry", "cvc"],
+        missing: [],
+        unconfirmed: [],
+      });
+      expect(await valueIn(page, "/pci/number", "#number")).toBe(
+        "4000 0000 0000 0002",
+      );
+      expect(await valueIn(page, "/pci/expiry", "#expiry")).toBe("03 / 29");
+      expect(await valueIn(page, "/pci/cvc")).toBe("321");
+      for (const [path, selector] of [
+        ["/pci/number", "#expiry"],
+        ["/pci/number", "#verification_value"],
+        ["/pci/expiry", "#number"],
+        ["/pci/issue_date", "[name=expiry_month]"],
+        ["/pci/issue_date", "[name=expiry_year]"],
+        ["/pci/issue_date", "[name=verification_value]"],
+      ])
+        expect(await valueIn(page, path, selector)).toBe("");
       await page.close();
     });
 
