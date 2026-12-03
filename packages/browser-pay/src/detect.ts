@@ -357,8 +357,6 @@ export function adyenPayCandidate(
   const seen = new Set(observedHashes);
   const ciphertexts = [...scan.raw, ...scan.unescaped];
   if (ciphertexts.some((hash) => seen.has(hash))) return true;
-  // Blobs were captured on this page, so a ciphertext none of them match is
-  // an Adyen Pay with a stale or unknown blob: refuse it, never continue it.
   if (seen.size > 0 && ciphertexts.length > 0 && !isAdyenHelperCall(url)) {
     return true;
   }
