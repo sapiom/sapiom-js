@@ -33,17 +33,13 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // kept ("Hi, Xxx" still reads as a greeting).
   // Only this script's own marks pass whole: a page's own [bracketed text] is filtered like any other. A
   // word is replaced letter for letter ("Ada" → "Xxx"), so every distance a check measures stays the page's.
-  // A word that names a charge only beside a price: "Tourism levy $5.00" keeps it, "Hi, Ms Levy" does not.
-  const PRICED = new Set(['levy', 'levies']);
-  const PRICE = /[$€£¥]\\s*\\d|\\d[.,]\\d\\d\\b|\\b(usd|eur|gbp|cad|aud)\\s*\\d/i;
   // "3DS", "3-DS", "3D Secure" are one token: the letters alone ("DS") would be masked.
   const onlyWords = (s) =>
     String(s || '').replace(/\\[(?:email@[^\\]\\s]*|phone)\\]|\\b3[- ]?[dD] ?[sS](?:ecure|ECURE)?\\b|\\p{L}+/gu, (w) =>
       w[0] === '[' ||
       w[0] === '3' ||
       /^[a-z]$/i.test(w) ||
-      known(w) ||
-      (PRICED.has(w.toLowerCase()) && PRICE.test(String(s)))
+      known(w)
         ? w
         : (w[0] !== w[0].toLowerCase() ? 'X' : 'x') + 'x'.repeat(Array.from(w).length - 1),
     );
