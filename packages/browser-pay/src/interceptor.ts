@@ -458,8 +458,11 @@ class PaymentInterceptor {
   private readonly answers = new Set<Promise<void>>();
   private adyenSeen = false;
   private unsupportedEncryptedCheckoutWarned = false;
-  /** Latest sha256 hex per field the page's secured fields encrypted. Never the blob. */
-  private readonly adyenBlobHashes = new Map<AdyenEncryptedField, string>();
+  /** Per tab, the latest sha256 hex per field its secured fields encrypted. Never the blob. */
+  private readonly adyenBlobHashes = new Map<
+    string,
+    Map<AdyenEncryptedField, string>
+  >();
   private readonly watchedSessions = new Map<string, Promise<void>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
@@ -573,6 +576,7 @@ class PaymentInterceptor {
     this.enabledSessions.delete(sessionId);
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
+    this.adyenBlobHashes.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
     }
@@ -782,7 +786,12 @@ class PaymentInterceptor {
     if (typeof contextId !== "number") return;
     if (!this.watchContexts.get(event.sessionId ?? "")?.has(contextId)) return;
     const observed = hashObservedBlob(event.params.payload);
-    if (observed) this.adyenBlobHashes.set(observed.field, observed.hash);
+    if (!observed) return;
+    const page = this.pageOf(event.sessionId ?? "");
+    const hashes =
+      this.adyenBlobHashes.get(page) ?? new Map<AdyenEncryptedField, string>();
+    hashes.set(observed.field, observed.hash);
+    this.adyenBlobHashes.set(page, hashes);
   }
 
   private async armOrClose(session: Session): Promise<boolean> {
@@ -1046,9 +1055,12 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    const blobHashes =
+      this.adyenBlobHashes.get(this.pageOf(entry.sessionId)) ??
+      new Map<AdyenEncryptedField, string>();
     const adyen =
       read.kind === "miss" &&
-      adyenPayCandidate(read.body, this.adyenBlobHashes.values(), request.url);
+      adyenPayCandidate(read.body, blobHashes.values(), request.url);
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" && !adyen && !redirectWatch
@@ -1149,7 +1161,7 @@ class PaymentInterceptor {
         ) {
           return { action: "fail", reason: "destination_not_allowed" };
         }
-        const blobs = placeholderBlobHashes(this.adyenBlobHashes);
+        const blobs = placeholderBlobHashes(blobHashes);
         // The body's ciphertexts must be exactly the four observed ones, each
         // in raw bytes the relay can swap without re-encoding the body.
         const { raw, swappable } = bodyJweHashes(read.body);

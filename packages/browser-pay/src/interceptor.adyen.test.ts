@@ -530,6 +530,81 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     expect(harness.events).toEqual([]);
   });
 
+  it("keeps one tab's observed blobs from refusing another tab's ciphertext", async () => {
+    harness = await arm({
+      existingPages: 2,
+      recoveredFrames: [
+        {
+          sessionId: "frame-key",
+          url: frameUrl(CLIENT_KEY),
+          pageSessionId: "page-1",
+        },
+        {
+          sessionId: "frame-other",
+          url: `${PAGE_ORIGIN}/other`,
+          pageSessionId: "page-2",
+        },
+      ],
+    });
+    pause(
+      harness.stub,
+      "other-tab",
+      {
+        url: `${PAGE_ORIGIN}/api/session`,
+        rawBody: JSON.stringify({
+          token: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+            "PLACEHOLDER",
+            "OTHERTAB",
+          ),
+        }),
+      },
+      "frame-other",
+    );
+    expect((await settle(harness.stub, "other-tab")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("still refuses an unobserved ciphertext in the tab that observed blobs", async () => {
+    harness = await arm({
+      existingPages: 2,
+      recoveredFrames: [
+        {
+          sessionId: "frame-key",
+          url: frameUrl(CLIENT_KEY),
+          pageSessionId: "page-1",
+        },
+        {
+          sessionId: "frame-other",
+          url: `${PAGE_ORIGIN}/other`,
+          pageSessionId: "page-2",
+        },
+      ],
+    });
+    pause(
+      harness.stub,
+      "same-tab",
+      {
+        url: `${PAGE_ORIGIN}/api/session`,
+        rawBody: JSON.stringify({
+          token: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+            "PLACEHOLDER",
+            "SAMETAB",
+          ),
+        }),
+      },
+      "frame-key",
+    );
+    expect((await settle(harness.stub, "same-tab")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+  });
+
   it.each(adyenBodies(PLACEHOLDER_BLOBS))(
     "relays $name byte-for-byte with the four observed hashes and merchant headers",
     async ({ body, contentType }) => {
