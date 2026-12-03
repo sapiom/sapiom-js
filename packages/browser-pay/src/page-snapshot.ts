@@ -94,6 +94,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     while (walk.nextNode()) parts.push(walk.currentNode.textContent);
     return parts.join(' ');
   };
+  const shortLabels = new WeakSet();
   const labelOf = (el) => {
     if (el.id) {
       const l = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
@@ -103,32 +104,44 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     if (wrap) return wordsOf(wrap);
     if (el.getAttribute('aria-label')) return el.getAttribute('aria-label');
     const prev = el.previousElementSibling;
-    return prev ? wordsOf(prev).slice(0, 1000) : '';
+    if (!prev) return '';
+    // A neighbouring paragraph is a label only by position: its first words, as a label would be short.
+    shortLabels.add(el);
+    return wordsOf(prev).slice(0, 1000);
   };
   // Anonymized before it leaves the page: what any text field holds (typed or filled in by the page, a
   // quantity aside), the address a saved-address list has selected, and every email and phone number, are
   // masked wherever they show.
   // Hidden fields named as personal included: a saved address kept in one is masked if the page shows it.
   const NOT_TEXT = new Set(['checkbox', 'radio', 'submit', 'button', 'image', 'reset', 'file', 'range', 'color']);
-  const PERSONAL = /address|addr|street|line[12]|city|town|postal|zip|email|name|tel|phone|mobile|given|family|company|region|province|country|state|shipping|billing|ship_?to|bill_?to|recipient|customer|buyer|delivery|contact|saved/i;
+  const PERSONAL = /address|addr|street|line[12]|city|town|postal|post_?code|postcode|zip|email|name|tel|phone|mobile|given|family|company|region|province|country|state|shipping|billing|ship_?to|bill_?to|recipient|customer|buyer|delivery|contact|saved/i;
   const held = [];
   // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
   // may show a multi-line address on one line, or its lines run together.
   const holding = [];
-  // A value with no letters is a price, an amount or a code, not a buyer's detail: a postal code aside.
+  // An email keeps its domain only (a store's contact on free webmail is a sign, the name is not needed);
+  // a long number is a phone. Applied to the page's text and, alike, to the values masked in it.
+  const contactsOut = (s) =>
+    s
+      .replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']')
+      .replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
+  const POSTAL = /postal|post_?code|postcode|zip|pin_?code|plz|cep/i;
+  // A value with no letters (in any script) is a price, an amount or a code, not a buyer's detail: a
+  // postal code aside. Held as the text will read once its contacts are replaced.
   const hold = (value, key) => {
-    const v = String(value || '').replace(/\\s+/g, ' ').trim();
-    if (v.length < 3) return;
-    if (!/[a-z]/i.test(v.replace(/\\b(usd|eur|gbp)\\b/gi, '')) && !/postal|zip/i.test(key || '')) return;
+    const v = contactsOut(String(value || '').replace(/\\s+/g, ' ').trim());
+    if (v.length < 3 || /^(\\[(email@[^\\]]*|phone)\\]\\s*)+$/.test(v)) return;
+    if (!/\\p{L}/u.test(v.replace(/\\b(usd|eur|gbp)\\b/gi, '')) && !POSTAL.test(key || '')) return;
     holding.push(v);
   };
   // A list is masked only when it holds an address (not a shipping method or a quantity).
-  const ADDRESS_LIST = /address|addr|street|recipient|ship_?to|bill_?to|saved|city|town|country|state|region|province/i;
+  const ADDRESS_LIST = /address|addr|street|recipient|ship_?to|bill_?to|saved|city|town|country|state|region|province|postal|post_?code|postcode|zip/i;
   for (const el of document.querySelectorAll('input, textarea, select')) {
     const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
     if (el.tagName === 'SELECT') {
       const chosen = el.selectedOptions && el.selectedOptions[0];
-      if (chosen && ADDRESS_LIST.test(key + ' ' + labelOf(el))) hold(chosen.textContent, key);
+      const named = key + ' ' + labelOf(el);
+      if (chosen && ADDRESS_LIST.test(named)) hold(chosen.textContent, named);
       continue;
     }
     const type = (el.getAttribute('type') || 'text').toLowerCase();
@@ -143,10 +156,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   }
   // Emails and phone numbers first, whole: a surname masked inside an email would leave the rest of it.
   const mask = (s) => {
-    let out = String(s || '');
-    // An email keeps its domain only: a store's contact on free webmail is a sign, the name is not needed.
-    out = out.replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']');
-    out = out.replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
+    let out = contactsOut(String(s || ''));
     for (const re of held) out = out.replace(re, '•••');
     return out;
   };
@@ -183,7 +193,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       id: el.id || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       placeholder: el.getAttribute('placeholder') || '',
-      label: clip(mask(labelOf(el))),
+      label: clip(mask(labelOf(el))).slice(0, shortLabels.has(el) ? 120 : MAX_TEXT),
       visible: type !== 'hidden' && hiddenReason(el) === null,
     };
     if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
