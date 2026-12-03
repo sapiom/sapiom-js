@@ -140,7 +140,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     const key = (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('autocomplete') || '');
     if (el.tagName === 'SELECT') {
       const chosen = el.selectedOptions && el.selectedOptions[0];
-      const named = key + ' ' + labelOf(el);
+      // Its own label only: a neighbouring paragraph (a postal-code line) does not make a list an address.
+      const label = labelOf(el);
+      const named = key + ' ' + (shortLabels.has(el) ? '' : label);
       if (chosen && ADDRESS_LIST.test(named)) hold(chosen.textContent, named);
       continue;
     }
@@ -152,7 +154,11 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   }
   // Longest first: a city masked before its full address would leave the street readable.
   for (const v of holding.sort((a, b) => b.length - a.length)) {
-    held.push(new RegExp(v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*'), 'gi'));
+    const words = v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*');
+    // A number (a postcode) only whole: its digits inside a price are not it. Words match anywhere, as some
+    // scripts write a name with no space around it.
+    const numeric = /^[\\d\\s-]+$/.test(v);
+    held.push(new RegExp(numeric ? '(?<!\\\\d)' + words + '(?!\\\\d)' : words, 'giu'));
   }
   // Emails and phone numbers first, whole: a surname masked inside an email would leave the rest of it.
   const mask = (s) => {
@@ -186,6 +192,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   for (const el of document.querySelectorAll('input, select, textarea')) {
     const type = (el.getAttribute('type') || (el.tagName === 'INPUT' ? 'text' : el.tagName.toLowerCase())).toLowerCase();
     if (BUTTONS.has(type)) continue;
+    const rawLabel = labelOf(el);
     const field = {
       tag: el.tagName.toLowerCase(),
       type,
@@ -193,7 +200,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       id: el.id || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       placeholder: el.getAttribute('placeholder') || '',
-      label: clip(mask(labelOf(el))).slice(0, shortLabels.has(el) ? 120 : MAX_TEXT),
+      label: clip(mask(rawLabel)).slice(0, shortLabels.has(el) ? 120 : MAX_TEXT),
       visible: type !== 'hidden' && hiddenReason(el) === null,
     };
     if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
@@ -204,7 +211,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       const typed = window[Symbol.for('sapiom.typedFields')];
       field.prefilled = el.value !== '' && !(typed && typed.has(el));
     }
-    if (/qty|quantity/i.test(field.name + ' ' + field.id + ' ' + field.label)) {
+    // The whole label: its 120-character cap must not cut the word that makes it a quantity.
+    if (/qty|quantity/i.test(field.name + ' ' + field.id + ' ' + rawLabel)) {
       const n = Number(el.value);
       if (el.value !== '' && Number.isFinite(n)) field.quantity = n;
     }
