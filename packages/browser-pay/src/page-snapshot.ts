@@ -87,6 +87,8 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // otherwise bring every address with it.
   // Its text pieces joined by spaces, as the page shows them: textContent would glue lines a <br> splits.
   const wordsOf = (node) => {
+    // A control is never a label, even when one points at it (aria-labelledby on an option).
+    if (/^(SELECT|OPTION|DATALIST|TEXTAREA|INPUT)$/.test(node.tagName || '')) return '';
     const copy = node.cloneNode(true);
     copy.querySelectorAll('select, option, datalist, textarea, input').forEach((c) => c.remove());
     const parts = [];
@@ -145,11 +147,12 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       // Its own label only: a neighbouring paragraph (a postal-code line) does not make a list an address.
       const label = labelOf(el);
       const named = key + ' ' + (shortLabels.has(el) ? '' : label);
-      // Masked when named as an address, or when what is chosen reads as words rather than a price: a saved
-      // address is masked whatever its list is called, a "Standard $9.00" rate is not.
+      // Masked when named as an address, or when what is chosen reads like one (words and a number, not a
+      // price): a saved address is masked whatever its list is called; "Free", "Standard $9.00" are not.
       const text = chosen ? chosen.textContent : '';
       const priced = /[$€£]\\s?\\d|\\d[.,]\\d{2}\\b|\\b(usd|eur|gbp)\\b/i.test(text);
-      if (chosen && (ADDRESS_LIST.test(named) || (/\\p{L}/u.test(text) && !priced))) hold(text, named);
+      const addressLike = /\\p{L}/u.test(text) && /\\d/.test(text) && !priced;
+      if (chosen && (ADDRESS_LIST.test(named) || addressLike)) hold(text, named);
       continue;
     }
     const type = (el.getAttribute('type') || 'text').toLowerCase();
