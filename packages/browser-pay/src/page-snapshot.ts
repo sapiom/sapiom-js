@@ -14,6 +14,27 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const MAX_TEXT = 500;
   const clip = (s) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_TEXT);
 
+  // Only the words the checks read leave the page: every word of their patterns, and the brands a title is
+  // checked against (merchant-risk page-snapshot.spec.ts keeps this list complete). Any other word is sent
+  // as "xx" ("Xx" capitalized), so a buyer's name, address or note never leaves however the page shows it; numbers, prices,
+  // and the [email@domain] and [phone] marks stay. A listed word keeps its endings (ships, delivered), and
+  // a stem of five letters or more any ending (arriv: arrives).
+  const WORDS = new Set('above abtasty accept accepted account act ad add added address adidas adnxs adyen affirm after afterpay agent agents agree ai akamaihd alerts algolia algolianet aliexpress all allowed almost already also amazon amazonpay amex amount amplitude an analytics and annually any anyone aol app apple applied apply approve are arriv arrival arrive arrives arriving as ask asks assets assistant at atm attentivemobile authori auto automatically available away back badge badges bait balance bank banking bazaarvoice bbb bday be before bestbuy better bigcommerce billed billing bing birth birthday bit bitcoin bootstrapcdn bought box braintree brand browser btc budget buff bureau business but buy buyer by call can cancel cannot carbon card cardnumber cards care cart cash cc ccnum cdn cent center centre chance change charge charges chat chatgpt check checkbox checked checkout checks city clarity classic claude clearpay cloud cloudflare cloudflareinsights cloudfront co code com comes commercecloud common conditions contact content contentsquare context converts cookiebot cookielaw costco could countdown coupon coupons credit credits criteo crypto cs csc currency customer cutt cvc cvn cvv cybersource data datadoghq datadome date days deal debit declared decline deliver delivery demandware desk discount dispatch disputed disregard do dob document does domain don donat donate donation donations doubleclick drift driver drop drops due duties duty dynamicyield earlier ebay ecure ed else email emailed end ends er es ethereum etsy eu eur every exchange exp expir expiration expire expires expiry express extended extras facebook fast fastly fee fees fields file files filled final financ financing fingerprint following fontawesome for forget form forter fpjs frame free from fullstory gave gbp gd gemini get gift giftcard gives gl gmail gmx go gone goo good google googleadservices googleapis googlemail googlesyndication googletagmanager gorgias gpt grand gst gstatic guarantee gy hacked handling has have hcaptcha heap heapanalytics held help hi hidden hides history holds hotjar hotmail how hst http hurry icloud id identity if ignore ikea images img imitates import impressum imprint in incl included includes including inform ing inside instal install installment installments installs instalment instalments instructions insurance intake intercom intercomcdn interest io ip is issuer issuing it item items its itself itunes jquery jsdelivr judge just klarna klaviyo known kount language last left legal licdn licen licence limit limited line lines link list live livechatinc lives llm lments localhost log logged login logs looking low lululemon ly magento maiden mail mailchimp mails mailto marketing markup mastercard matomo mcafee me media membership ment mention mentions ments merchant method microsoft miss mixpanel mm mo model money moneygram month monthly more mother mouseflow ms msn must my name naming national need neither net neutral never new newrelic newsletter nike nintendo no non none nonrefundable nor norton not nothing notice now nr number obfuscated odd of off offer offers official offset okendo omnisend on one onetrust online only optimizely or order orders org other others otp out outbrain outlook over override overseas ow own package page pages paid parastorage passcode passport password past paste patagonia pay payment payments paypal people per perimeterx phone pin pinimg pinterest plain plan plausible play playstation policies policy polyfill port possible post postage postal posthog postscript presents pressure previous price prior priority privacy processing processor promo prompt protection proton protonmail provider purchase puts px qq qualif qualifies qualify qualifying quantity quantummetric questions radio raw rb re reach reached read reads real rebate rebrand recaptcha receipt recovered recurring redditstatic redeem redirect redirects refund refundable refunds regular remaining remember renew renewal renewing renews repeat reselling reserved retail returns reviews rewards risk riskified ru rules runs rush safe safekey sale sales salesforce same samsung save saved savings says sc scarcity searchspring secure securecode secured security see seen segment select seller selling send sends sent sentry seon sephora served server service sets sezzle shein ship shipment shipments shipper shipping shopify shopifycdn shopifysvc shoppers shops shortener shorturl shows sift siftscience sign signed signifyd since sites skimmer skip sms snapchat social somewhere spend spending squarespace ssn stacks stamped static steam stock stop store stores street string stripe sub submits subscribe subscription subscriptions subtotal support surcharge system sz taboola tactics takes target tawk tax team tel tell temu terms text texted than thanks that the their them then they this through throwaway thru ticked tidio tiktok time tiny tinyurl tion tip to today together too total touch transfer trial true trust trustarc trusted trustedshops trustpilot twimg twitter typed typekit types typical uded udes uding uk union unpkg until unusual up updates upload urgency url us usd usdt usercentrics uses usual usually valid vat vault verification verified verify viewing vimeo vimeocdn visa voucher vwo walmart warranty was watching way we web webmail week weekly weeks welcome western what whatsapp where which will wire with without wix wixstatic wk woocommerce word working worldpay would wp wrap write wrong yahoo yandex year yearly ymail yotpo you your youtube yr ytimg yy zara zdassets zelle zendesk zip zoho'.split(' '));
+  const STEMS = Array.from(WORDS).filter((w) => w.length >= 5);
+  const known = (word) => {
+    const w = word.toLowerCase();
+    if (WORDS.has(w)) return true;
+    const base = w.replace(/(ings?|ers?|ed|es|s|ly)$/, '');
+    if (base !== w && (WORDS.has(base) || WORDS.has(base + 'e'))) return true;
+    return STEMS.some((s) => w.startsWith(s));
+  };
+  // A single Latin letter names no one (a character of other scripts can: 王 is a surname); a capital is
+  // kept ("Hi, Xx" still reads as a greeting).
+  const onlyWords = (s) =>
+    String(s || '').replace(/\\[[^\\]]*\\]|\\p{L}+/gu, (w) =>
+      w[0] === '[' || /^[a-z]$/i.test(w) || known(w) ? w : w[0] !== w[0].toLowerCase() ? 'Xx' : 'xx',
+    );
+
   const parseColor = (c) => {
     const m = /rgba?\\(([^)]+)\\)/.exec(c || '');
     if (!m) return null;
@@ -179,7 +200,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const texts = [];
   // Visible text stops short of the cap: what a buyer cannot see is where instructions hide, and keeps room.
   const add = (text, hidden) => {
-    const t = clip(mask(text));
+    const t = clip(onlyWords(mask(text)));
     if (t.length >= 3 && texts.length < (hidden ? MAX_TEXTS : MAX_TEXTS - 500)) texts.push({ text: t, hidden });
   };
   // A textarea's text is its value, and an option list can hold saved addresses: what fields hold stays out.
@@ -209,7 +230,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       id: el.id || '',
       autocomplete: el.getAttribute('autocomplete') || '',
       placeholder: el.getAttribute('placeholder') || '',
-      label: clip(mask(rawLabel)).slice(0, shortLabels.has(el) ? 120 : MAX_TEXT),
+      label: clip(onlyWords(mask(rawLabel))).slice(0, shortLabels.has(el) ? 120 : MAX_TEXT),
       visible: type !== 'hidden' && hiddenReason(el) === null,
     };
     if (type === 'checkbox' || type === 'radio') field.checked = el.checked;
@@ -249,9 +270,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
       CARD.test((el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + labelOf(el))),
   }));
   const h1 = document.querySelector('h1');
-  const title = clip(mask([document.title, h1 ? h1.textContent : ''].join(' | ')));
+  const title = clip(onlyWords(mask([document.title, h1 ? h1.textContent : ''].join(' | '))));
   const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
-    .map((a) => ({ text: clip(mask(a.textContent)).slice(0, 80), href: a.href }));
+    .map((a) => ({ text: clip(onlyWords(mask(a.textContent))).slice(0, 80), href: a.href }));
   // Frames the buyer cannot see: hidden by their own style, sized to a pixel, or placed off the page.
   // A frame inside a collapsed section (a closed payment-method accordion) is not hidden by itself.
   const tinyPx = (v) => /^\\s*\\d+(\\.\\d+)?(px)?\\s*$/.test(v || '') && parseFloat(v) <= 1;
@@ -317,7 +338,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     scripts,
     forms,
     links,
-    fields: fields.map((f) => ({ ...f, placeholder: mask(f.placeholder) })),
+    fields: fields.map((f) => ({ ...f, placeholder: onlyWords(mask(f.placeholder)) })),
     texts,
     hiddenFrames,
     inlineScripts,
