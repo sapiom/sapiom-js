@@ -318,21 +318,41 @@ const SECURED_FIELD = new RegExp(
   "im",
 );
 
+/** The path with every percent escape undone, or `undefined` when it can't be. */
+function decodedPath(pathname: string): string | undefined {
+  let path = pathname;
+  for (let round = 0; round < 4; round++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(path);
+    } catch {
+      return undefined;
+    }
+    if (next === path) return path;
+    path = next;
+  }
+  return undefined;
+}
+
 /**
- * A call to Adyen's own hosts outside any sessions or payments path. Adyen's bin lookup
- * carries an `encryptedBin` ciphertext that no secured-field message announced,
- * and it never carries a card.
+ * A call to Adyen's own hosts whose decoded path names neither sessions nor
+ * payments anywhere, in any case or form (`pay%6Dents`, `payments;x`,
+ * `payments.json`). A path that can't be decoded is not a helper call. Adyen's
+ * bin lookup carries an `encryptedBin` ciphertext that no secured-field message
+ * announced, and it never carries a card.
  */
 function isAdyenHelperCall(url: string | undefined): boolean {
   if (url === undefined) return false;
   try {
     const parsed = new URL(url);
+    const path = decodedPath(parsed.pathname);
     const adyen =
       parsed.hostname === "adyen.com" || parsed.hostname.endsWith(".adyen.com");
     return (
       parsed.protocol === "https:" &&
       adyen &&
-      !/\/(?:sessions|payments)(?:\/|$)/i.test(parsed.pathname)
+      path !== undefined &&
+      !/payments|sessions/.test(path.normalize("NFKC").toLowerCase())
     );
   } catch {
     return false;

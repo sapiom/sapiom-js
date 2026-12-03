@@ -220,6 +220,25 @@ describe("Adyen secured-fields payment bodies", () => {
       "https://checkoutshopper-test.adyen.com/checkoutshopper/v1/sessions/CS1/payments";
     expect(adyenPayCandidate(bin, [hash], sessions)).toBe(true);
     expect(adyenPayCandidate(bin, [hash], `${sessions}/`)).toBe(true);
+    const host = "https://checkout-test.adyen.com/v71";
+    for (const path of [
+      "pay%6Dents",
+      "payments%2F",
+      "payments;x=1",
+      "payments.json",
+      "%70ayments",
+      "pay%256Dents",
+      "sessions%3B",
+      "%EF%BD%90ayments",
+      "paymentsbad%",
+      "bad%ZZ/payments",
+    ]) {
+      expect(adyenPayCandidate(bin, [hash], `${host}/${path}`)).toBe(true);
+    }
+    expect(adyenPayCandidate(bin, [hash], `${host}/paymentMethods`)).toBe(
+      false,
+    );
+    expect(adyenPayCandidate(bin, [hash], `${host}/pay%4Dethods`)).toBe(false);
     expect(adyenPayCandidate(bin, [hash], sessions.toUpperCase())).toBe(true);
     expect(
       adyenPayCandidate(
