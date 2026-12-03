@@ -1048,7 +1048,7 @@ class PaymentInterceptor {
     }
     const adyen =
       read.kind === "miss" &&
-      adyenPayCandidate(read.body, this.adyenBlobHashes.values());
+      adyenPayCandidate(read.body, this.adyenBlobHashes.values(), request.url);
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" && !adyen && !redirectWatch

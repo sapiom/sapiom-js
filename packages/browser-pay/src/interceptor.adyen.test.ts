@@ -512,6 +512,24 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     expect(harness.relayCalls).toHaveLength(0);
   });
 
+  it("continues Adyen's own bin lookup although its encryptedBin matches no observed blob", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "bin-lookup", {
+      url: "https://checkoutshopper-test.adyen.com/checkoutshopper/v3/bin/binLookup",
+      rawBody: JSON.stringify({
+        encryptedBin: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+          "PLACEHOLDER",
+          "BINLOOKUP",
+        ),
+      }),
+    });
+    expect((await settle(harness.stub, "bin-lookup")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
   it.each(adyenBodies(PLACEHOLDER_BLOBS))(
     "relays $name byte-for-byte with the four observed hashes and merchant headers",
     async ({ body, contentType }) => {

@@ -319,6 +319,27 @@ const SECURED_FIELD = new RegExp(
 );
 
 /**
+ * A call to Adyen's own hosts other than a sessions Pay. Adyen's bin lookup
+ * carries an `encryptedBin` ciphertext that no secured-field message announced,
+ * and it never carries a card.
+ */
+function isAdyenHelperCall(url: string | undefined): boolean {
+  if (url === undefined) return false;
+  try {
+    const parsed = new URL(url);
+    const adyen =
+      parsed.hostname === "adyen.com" || parsed.hostname.endsWith(".adyen.com");
+    return (
+      parsed.protocol === "https:" &&
+      adyen &&
+      !/\/sessions\/[^/]+\/payments$/.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether a body is an Adyen secured-fields Pay, in any format: it carries a
  * ciphertext the page's Adyen fields produced, or gives a secured field a
  * value. A name only mentioned, as in a validation message, doesn't count. A
@@ -329,6 +350,7 @@ const SECURED_FIELD = new RegExp(
 export function adyenPayCandidate(
   body: string,
   observedHashes: Iterable<string>,
+  url?: string,
 ): boolean {
   const scan = scanBody(body);
   if (!scan.settled) return true;
@@ -337,7 +359,9 @@ export function adyenPayCandidate(
   if (ciphertexts.some((hash) => seen.has(hash))) return true;
   // Blobs were captured on this page, so a ciphertext none of them match is
   // an Adyen Pay with a stale or unknown blob: refuse it, never continue it.
-  if (seen.size > 0 && ciphertexts.length > 0) return true;
+  if (seen.size > 0 && ciphertexts.length > 0 && !isAdyenHelperCall(url)) {
+    return true;
+  }
   return SECURED_FIELD.test(scan.text);
 }
 

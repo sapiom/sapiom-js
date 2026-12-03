@@ -208,6 +208,17 @@ describe("Adyen secured-fields payment bodies", () => {
       adyenPayCandidate(JSON.stringify({ q: "shoes", jwt: "a.b.c" }), [hash]),
     ).toBe(false);
     expect(adyenPayCandidate("a=b&c=1.2.3.4.5", [hash])).toBe(false);
+    // Adyen's own bin lookup carries an encryptedBin ciphertext, never a card.
+    const bin = JSON.stringify({ encryptedBin: other });
+    const lookup =
+      "https://checkoutshopper-test.adyen.com/checkoutshopper/v3/bin/binLookup";
+    expect(adyenPayCandidate(bin, [hash], lookup)).toBe(false);
+    expect(adyenPayCandidate(bin, [hash], "https://shop.example/bin")).toBe(
+      true,
+    );
+    const sessions =
+      "https://checkoutshopper-test.adyen.com/checkoutshopper/v1/sessions/CS1/payments";
+    expect(adyenPayCandidate(bin, [hash], sessions)).toBe(true);
   });
   it("recognises case-insensitive names through nested percent escapes", () => {
     expect(
