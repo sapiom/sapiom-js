@@ -179,6 +179,49 @@ async function readElements(
           }) &&
           bounds.width > 0 &&
           bounds.height > 0;
+        const textPaintsInk = (text: Node): boolean => {
+          // Finite conservative exclusions, including flat-tree ancestors:
+          // transparent text fill (or currentcolor), zero-opacity filters,
+          // zero font size, nonzero text indent, clips and masks. Geometry/CDP
+          // checks still apply. Unreadable styles cannot approve evidence.
+          // Warning reads deliberately skip this test so no warning is lost.
+          try {
+            for (let node: Node | null = text; node; node = parent(node)) {
+              if (!(node instanceof Element)) continue;
+              const style = getComputedStyle(node);
+              const fill = style.webkitTextFillColor;
+              const color =
+                fill && fill.toLowerCase() !== "currentcolor"
+                  ? fill
+                  : style.color;
+              if (!color || !style.fontSize || !style.filter) return false;
+              const alpha = color.includes("/")
+                ? color.slice(color.lastIndexOf("/") + 1)
+                : /^rgba\(/i.test(color)
+                  ? color.slice(color.lastIndexOf(",") + 1)
+                  : "1";
+              const opacity = Number.parseFloat(alpha);
+              if (
+                color === "transparent" ||
+                !Number.isFinite(opacity) ||
+                opacity === 0 ||
+                !Number.isFinite(Number.parseFloat(style.fontSize)) ||
+                Number.parseFloat(style.fontSize) === 0 ||
+                [...style.filter.matchAll(/opacity\(\s*([^)]*)\)/gi)].some(
+                  (match) => Number.parseFloat(match[1]) === 0,
+                ) ||
+                !/^0(?:px|%)?$/.test(style.textIndent) ||
+                style.clip !== "auto" ||
+                style.clipPath !== "none" ||
+                style.maskImage !== "none"
+              )
+                return false;
+            }
+            return true;
+          } catch {
+            return false;
+          }
+        };
         const receivesHit = (element: Element): boolean => {
           const bounds = element.getBoundingClientRect();
           const x = bounds.x + bounds.width / 2;
@@ -207,7 +250,11 @@ async function readElements(
             bounds = node.getBoundingClientRect(),
             textNode?: Node,
           ): boolean => {
-            if (!rendered(node, bounds)) return false;
+            if (
+              !rendered(node, bounds) ||
+              (requirePaint && !textPaintsInk(node))
+            )
+              return false;
             if (requirePaint) {
               checks.push({
                 index: probes.length,
@@ -223,6 +270,7 @@ async function readElements(
               .filter((node) => node.nodeType === Node.TEXT_NODE)
               .map((node) => {
                 if (!node.textContent?.trim()) return "";
+                if (requirePaint && !textPaintsInk(node)) return "";
                 const range = document.createRange();
                 range.selectNodeContents(node);
                 let owner: Node | null = parent(node);
