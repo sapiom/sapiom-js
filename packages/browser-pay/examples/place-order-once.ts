@@ -24,6 +24,7 @@ export type PlaceOrderOnceResult =
       kind: "stopped_for_human";
       reason: "previous_attempt" | "ambiguous" | "failed";
       orders: RecentOrder[];
+      historyUnavailable?: true;
     };
 
 function alreadyExists(error: unknown): boolean {
@@ -43,11 +44,22 @@ export async function placeOrderOnce(
   const lock = join(journalDir, `${key}.lock`);
   const stop = async (
     reason: "previous_attempt" | "ambiguous" | "failed",
-  ): Promise<PlaceOrderOnceResult> => ({
-    kind: "stopped_for_human",
-    reason,
-    orders: await input.recentOrders(),
-  });
+  ): Promise<PlaceOrderOnceResult> => {
+    try {
+      return {
+        kind: "stopped_for_human",
+        reason,
+        orders: await input.recentOrders(),
+      };
+    } catch {
+      return {
+        kind: "stopped_for_human",
+        reason,
+        orders: [],
+        historyUnavailable: true,
+      };
+    }
+  };
   try {
     await mkdir(lock, { mode: 0o700 });
   } catch (error) {

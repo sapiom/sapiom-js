@@ -6,6 +6,7 @@
  * APPROVED_LAST4 may name the saved card's approved suffix instead of the placeholder.
  * Without PLACE_ORDER=1 this stops at review. Only a human may set
  * HUMAN_CONFIRMED_RETRY=<transactionId> after inspecting the previous attempt.
+ * A 3-D Secure challenge pauses driving for up to two minutes; timeout stops.
  */
 import { resolve } from "node:path";
 import { chromium, type Locator, type Page } from "playwright";
@@ -43,21 +44,46 @@ const AMAZON_FR = {
     currencyChoice: /\b(?:EUR|USD|GBP|currency|devise)\b|€/i,
   },
   text: {
-    thankYou:
-      /thank you.*order|order.*placed|merci.*commande|commande.*effectu[ée]e/i,
     antiBot: /cs_503|automated access|validateCaptcha/i,
-    error:
-      /something went wrong|sorry.*problem|une erreur|un probl[èe]me est survenu/i,
-    declined:
-      /payment.*declined|card.*declined|paiement.*refus[ée]|carte.*refus[ée]/i,
     signIn:
       /sign in to your account|connexion [àa] votre compte|one.time password|code [àa] usage unique/i,
     orderRef: /\b\d{3}-\d{7}-\d{7}\b/g,
   },
+  outcomes: [
+    {
+      text: /\b(?:not|never|no|cannot|can't|couldn't|hasn't|wasn't|isn't|don't|didn't|pas|jamais|aucun|aucune)\b|\bn['’]/i,
+      kind: "ambiguous",
+      reason: "Merchant result contains negated text",
+    },
+    {
+      text: /checking payment|payment (?:status|pending)|v[ée]rification du paiement|paiement en (?:cours|attente)/i,
+      kind: "ambiguous",
+      reason: "Payment confirmation is pending",
+    },
+    {
+      text: /cs_503|automated access|validateCaptcha/i,
+      kind: "ambiguous",
+      reason: "Merchant returned an anti-bot page",
+    },
+    {
+      text: /(?:payment|card)[^.!?\n]*declined|(?:paiement|carte)[^.!?\n]*refus[ée]/i,
+      kind: "failed",
+      reason: "Payment declined",
+    },
+    {
+      text: /something went wrong|sorry.*problem|une erreur|un probl[èe]me est survenu/i,
+      kind: "ambiguous",
+      reason: "Merchant returned an error page",
+    },
+    {
+      text: /thank you for your order|\border (?:has been|was|is) (?:successfully )?(?:placed|confirmed)\b|merci pour votre commande|\bcommande (?:a [ée]t[ée]|est) (?:effectu[ée]e|confirm[ée]e)\b/i,
+      kind: "placed",
+      reason: "Order confirmation has no visible reference",
+    },
+  ] as const,
   paths: {
     cart: /\/gp\/cart|\/cart(?:\/|$)/,
     human: /\/ap\/signin|\/ap\/mfa|validateCaptcha|\/captcha/i,
-    thankYou: /\/thankyou|\/thank-you/i,
   },
 };
 
@@ -88,12 +114,23 @@ async function main(): Promise<void> {
   const cdpUrl = process.env.CDP_URL ?? "http://127.0.0.1:9222";
   const browser = await chromium.connectOverCDP(cdpUrl);
   let handle: InterceptorHandle | undefined;
-  let challenged = false;
+  const challenge: {
+    status: "idle" | "open" | "timed_out";
+    done?: Promise<void>;
+    finish?: () => void;
+  } = { status: "idle" };
+
+  const waitForChallenge = async (): Promise<void> => {
+    while (challenge.status === "open") await challenge.done;
+    if (challenge.status === "timed_out") {
+      throw new HumanRequired(
+        "3-D Secure timed out; buyer must inspect the window before continuing",
+      );
+    }
+  };
 
   const checkHuman = async (page: Page): Promise<void> => {
-    if (challenged) {
-      throw new HumanRequired("Buyer must complete 3-D Secure in the window");
-    }
+    await waitForChallenge();
     for (const frame of page.frames()) {
       const text = await frame.locator(AMAZON_FR.selectors.body).innerText();
       if (
@@ -108,6 +145,7 @@ async function main(): Promise<void> {
         );
       }
     }
+    await waitForChallenge();
   };
 
   const settle = async (page: Page): Promise<void> => {
@@ -165,12 +203,24 @@ async function main(): Promise<void> {
         transactionId,
       }),
       placeholder: { number, injectionRef },
+      challengeTimeoutMs: 120_000,
     });
     handle.on((event) => {
-      // Older SDKs have no challenge event and simply never enter this branch.
-      if (String(event.type) === "challenge") {
-        challenged = true;
-        process.stderr.write("Buyer must complete 3-D Secure in the window\n");
+      if (challenge.status === "timed_out") return;
+      if (event.type === "challenge" && challenge.status !== "open") {
+        challenge.status = "open";
+        challenge.done = new Promise<void>((resolve) => {
+          challenge.finish = resolve;
+        });
+        process.stderr.write(
+          "Buyer must complete 3-D Secure in the window; waiting for completion\n",
+        );
+      } else if (event.type === "challenge_ended") {
+        challenge.status = "idle";
+        challenge.finish?.();
+      } else if (event.type === "challenge_timeout") {
+        challenge.status = "timed_out";
+        challenge.finish?.();
       }
     });
     await checkHuman(page);
@@ -203,6 +253,7 @@ async function main(): Promise<void> {
         .first()
         .innerText(),
     };
+    await checkHuman(page);
     try {
       assertBeforeSubmit(approved, seen);
     } catch (error) {
@@ -220,6 +271,7 @@ async function main(): Promise<void> {
       return;
     }
 
+    await checkHuman(page);
     const result = await placeOrderOnce({
       transactionId,
       journalDir: process.env.JOURNAL_DIR ?? resolve(".browser-pay-orders"),
@@ -231,41 +283,21 @@ async function main(): Promise<void> {
       readOutcome: async (): Promise<PlaceOutcome> => {
         await page.waitForLoadState("domcontentloaded");
         await page.bringToFront();
-        const text = await page.locator(AMAZON_FR.selectors.body).innerText();
-        if (challenged) {
-          return { kind: "ambiguous", reason: "3-D Secure requires the buyer" };
-        }
-        if (AMAZON_FR.text.antiBot.test(text)) {
-          return {
-            kind: "ambiguous",
-            reason: "Merchant returned an anti-bot page",
-          };
-        }
-        if (AMAZON_FR.text.declined.test(text)) {
-          return { kind: "failed", reason: "Payment declined" };
-        }
-        if (AMAZON_FR.text.error.test(text)) {
-          return {
-            kind: "ambiguous",
-            reason: "Merchant returned an error page",
-          };
-        }
         await checkHuman(page);
-        const orderRef = text.match(AMAZON_FR.text.orderRef)?.[0];
-        if (
-          AMAZON_FR.paths.thankYou.test(new URL(page.url()).pathname) ||
-          AMAZON_FR.text.thankYou.test(text)
-        ) {
-          return { kind: "placed", ...(orderRef && { orderRef }) };
+        const text = await page.locator(AMAZON_FR.selectors.body).innerText();
+        const rule = AMAZON_FR.outcomes.find((rule) => rule.text.test(text));
+        if (rule) {
+          if (rule.kind !== "placed") {
+            return { kind: rule.kind, reason: rule.reason };
+          }
+          const orderRef = text.match(AMAZON_FR.text.orderRef)?.[0];
+          if (orderRef) return { kind: "placed", orderRef };
+          return { kind: "ambiguous", reason: rule.reason };
         }
         return { kind: "ambiguous", reason: "No confirmed order result" };
       },
       recentOrders: async () => {
-        if (challenged) {
-          throw new HumanRequired(
-            "Buyer must complete 3-D Secure in the window",
-          );
-        }
+        await waitForChallenge();
         const history = await page.context().newPage();
         await history.goto(AMAZON_FR.ordersUrl, {
           waitUntil: "domcontentloaded",
