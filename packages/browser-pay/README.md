@@ -13,6 +13,17 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
+## Before Place order
+
+Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
+It returns the first visible locator without clicking it.
+Read the review page's total and card text before submitting.
+Call `assertBeforeSubmit(approved, { totalText, cardText })`.
+Set `approved.total` to the transaction's approved `purchase.total`.
+Set `approved.last4` to the placeholder's `last4`.
+On a mismatch, do not submit. Stop for the human.
+Keep merchant selectors in your own code.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
