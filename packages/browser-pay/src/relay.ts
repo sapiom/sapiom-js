@@ -163,6 +163,7 @@ async function postTransaction(
   payload: unknown,
   signal: AbortSignal | undefined,
   readErrorBody = false,
+  redirectError?: (status: number) => Error,
 ): Promise<{ status: number; text: string }> {
   const url = `${config.baseUrl}/v1/transactions/${encodeURIComponent(config.transactionId)}/${path}`;
   let response: Response;
@@ -190,7 +191,12 @@ async function postTransaction(
   const ok = response.status >= 200 && response.status < 300;
   if (redirect || (!ok && !readErrorBody)) {
     await discardBody(response);
-    if (redirect) throw new Error("Payment relay refused a redirect");
+    if (redirect) {
+      throw (
+        redirectError?.(response.status) ??
+        new Error("Payment relay refused a redirect")
+      );
+    }
     throw new RelayHttpError(response.status);
   }
   try {
@@ -297,6 +303,7 @@ export async function reportOrder(
     },
     options.signal,
     true,
+    (status) => new RelayHttpError(status, "unrecognized"),
   );
   let parsed: unknown;
   try {

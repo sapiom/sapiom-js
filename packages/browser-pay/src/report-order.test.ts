@@ -1,4 +1,9 @@
-import { reportOrder, RelayHttpError, type ReportOrderOptions } from "./index";
+import {
+  httpPaymentRelay,
+  reportOrder,
+  RelayHttpError,
+  type ReportOrderOptions,
+} from "./index";
 
 const OPTIONS = {
   baseUrl: "https://api.example/prefix/",
@@ -179,14 +184,65 @@ describe("reportOrder public API", () => {
     }
   });
 
-  it.each([301, 302, 303, 307, 308])(
-    "refuses redirect %i without following it",
+  it.each([300, 301, 302, 303, 304, 307, 308, 399])(
+    "rejects redirect %i with status and no trusted code, without following it",
     async (status) => {
-      const fetchImpl = answering({}, status);
-      await expect(reportOrder({ ...OPTIONS, fetchImpl })).rejects.toThrow(
-        "refused a redirect",
+      const response = new Response(
+        status === 304 ? null : JSON.stringify({ code: "order_conflict" }),
+        { status, headers: { location: "https://redirect.example/order" } },
+      );
+      const read = jest.spyOn(response, "text");
+      const cancel = response.body
+        ? jest.spyOn(response.body, "cancel")
+        : undefined;
+      const fetchImpl = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(response);
+      const error = await reportOrder({ ...OPTIONS, fetchImpl }).catch(
+        (caught: unknown) => caught,
       );
       expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0][1]!.redirect).toBe("manual");
+      expect(read).not.toHaveBeenCalled();
+      if (cancel) expect(cancel).toHaveBeenCalledTimes(1);
+      expect(error).toBeInstanceOf(RelayHttpError);
+      expect(error).toMatchObject({ status, code: "unrecognized" });
+    },
+  );
+
+  it.each(["relay", "adyenResult"] as const)(
+    "preserves the plain redirect error for %s",
+    async (method) => {
+      const fetchImpl = answering({ code: "order_conflict" }, 302);
+      const relay = httpPaymentRelay({ ...OPTIONS, fetchImpl });
+      const pending =
+        method === "relay"
+          ? relay.relay({
+              injectionRef: "inj_fixture",
+              profileId: "shopify-card-vault",
+              pageOrigin: "https://shop.example",
+              request: {
+                method: "POST",
+                url: "https://shop.example/card",
+                headers: {},
+                body: "{}",
+              },
+              idempotencyKey: "a".repeat(64),
+            })
+          : relay.adyenResult!({
+              injectionRef: "inj_fixture",
+              resultCode: "Authorised",
+            });
+      const error = await pending.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).constructor).toBe(Error);
+      expect(error).toMatchObject({
+        message: "Payment relay refused a redirect",
+      });
+      expect(error).not.toHaveProperty("status");
+      expect(error).not.toHaveProperty("code");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0][1]!.redirect).toBe("manual");
     },
   );
 
