@@ -624,6 +624,22 @@ const executablePath = [
       '<label for="child" style="display:block;width:100%;height:100%">Child</label>',
     ],
     ["ARIA widget", '<div role="slider" style="width:100%;height:100%"></div>'],
+    [
+      "video controls",
+      '<video controls style="display:block;width:100%;height:100%"></video>',
+    ],
+    [
+      "audio controls",
+      '<audio controls style="display:block;width:100%;height:100%"></audio>',
+    ],
+    [
+      "details summary",
+      '<details open style="width:100%;height:100%"><summary style="display:block;width:100%;height:100%">Child</summary></details>',
+    ],
+    [
+      "contenteditable",
+      '<div contenteditable="true" style="width:100%;height:100%"></div>',
+    ],
   ])(
     "rejects centre hit delivered to descendant %s without events",
     async (label, markup) => {
