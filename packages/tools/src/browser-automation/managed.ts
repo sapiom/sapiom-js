@@ -462,7 +462,8 @@ const RECOVERY_PEER_GRACE_MS = 2_000;
  * Ask both hosts, because a creation key doesn't say which browser served the open.
  * A 404 means that host never saw the key. A session either host confirms wins, with
  * every session both listed; a host still silent `RECOVERY_PEER_GRACE_MS` after the
- * other confirmed is cancelled. Otherwise a host that failed with anything but a 404
+ * other confirmed, or when the caller's signal aborts, is cancelled, and the confirmed
+ * sessions are returned. Otherwise a host that failed with anything but a 404
  * fails the call, so the caller asks again; then any answer is `unknown`; and a 404
  * from both stays a 404.
  */
@@ -580,6 +581,8 @@ const RECOVERY_INTERVAL_MS = 10_000;
 const CLOSE_WINDOW_MS = 90_000;
 const CLOSE_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a timed-out request may take to settle on its own once aborted. */
+const ABORT_SETTLE_MS = 100;
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -590,14 +593,21 @@ async function withRequestTimeout<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const { signal } = controller;
+  const timedOut = () => {
+    const error = new Error("Browser request timed out");
+    error.name = "TimeoutError";
+    return error;
+  };
   let rejectTimeout!: (error: Error) => void;
   const timeout = new Promise<never>((_, reject) => {
     rejectTimeout = reject;
   });
+  // An op that answers as soon as it is aborted wins over the timeout: recovery then
+  // returns a session one host confirmed while the other never answered. An op that
+  // ignores its signal still times out.
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = () => {
-    const error = new Error("Browser request timed out");
-    error.name = "TimeoutError";
-    rejectTimeout(error);
+    settleTimer = setTimeout(() => rejectTimeout(timedOut()), ABORT_SETTLE_MS);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(
@@ -606,9 +616,16 @@ async function withRequestTimeout<T>(
   );
 
   try {
-    return await Promise.race([op(signal), timeout]);
+    return await Promise.race([
+      // A failure caused by the abort is still reported as the timeout.
+      op(signal).catch((error: unknown) => {
+        throw signal.aborted ? timedOut() : error;
+      }),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(settleTimer);
     signal.removeEventListener("abort", onAbort);
   }
 }

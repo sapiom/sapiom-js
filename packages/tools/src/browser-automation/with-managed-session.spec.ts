@@ -10,7 +10,12 @@ import {
 import { BrowserAutomationHttpError } from "./errors.js";
 
 const HANG = Symbol("hang");
-type FixtureResponse = Response | typeof HANG;
+/** Answers after `after` milliseconds, or fails with an abort error if aborted first. */
+interface Delayed {
+  after: number;
+  response: Response;
+}
+type FixtureResponse = Response | typeof HANG | Delayed;
 
 const createPath = "/v1/capabilities/browser.session.create";
 const SESSIONS_HOST = "sessions.fixture.test";
@@ -72,14 +77,23 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
         return failure(404, { code: "not_found" });
       if (!queue?.length) throw new Error(`Unexpected request: ${key}`);
       const response = queue.length === 1 ? queue[0] : queue.shift()!;
-      if (response === HANG) {
-        return new Promise<Response>((_resolve, reject) => {
+      if (response === HANG || !(response instanceof Response)) {
+        return new Promise<Response>((resolve, reject) => {
           const signal = init?.signal;
+          const timer =
+            response === HANG
+              ? undefined
+              : setTimeout(
+                  () => resolve(response.response.clone()),
+                  response.after,
+                );
           if (!signal) return;
-          const abort = () =>
+          const abort = () => {
+            clearTimeout(timer);
             reject(
               new DOMException("The operation was aborted.", "AbortError"),
             );
+          };
           if (signal.aborted) abort();
           else signal.addEventListener("abort", abort, { once: true });
         });
@@ -380,6 +394,60 @@ it("closes a session one host confirms while the other host never answers recove
     ),
   ).toHaveLength(1);
   expect(fn).not.toHaveBeenCalled();
+});
+
+it("closes a session a host confirms just before the request timeout while the other hangs", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      {
+        after: 29_500,
+        response: success({
+          status: "cleanup_only",
+          sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+        }),
+      },
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [HANG],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(40_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  // The confirmation from the first recovery request was kept, not timed out and asked again.
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
+  expect(fn).not.toHaveBeenCalled();
+});
+
+it("still reports a timeout when a request never answers", async () => {
+  const { sessions } = fixture({ [`POST ${createPath}`]: [HANG] });
+  const promise = runManagedSession(
+    sessions,
+    { recording: false },
+    async () => "unused",
+    undefined,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  await jest.advanceTimersByTimeAsync(400_000);
+  await rejected;
 });
 
 it("retries pending close results until they complete", async () => {
