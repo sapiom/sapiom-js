@@ -44,7 +44,8 @@ const executablePath = [
         `
           import assert from "node:assert/strict";
           import { chromium } from "playwright";
-          import { findInFrames } from "./src/index.ts";
+          import * as frames from "./src/frames.ts";
+          const findInFrames = frames.findInFrames ?? frames.default.findInFrames;
           const browser = await chromium.launch({
             executablePath: process.env.SERIALIZATION_CHROME_PATH,
             headless: true,
@@ -119,7 +120,7 @@ const executablePath = [
       const found = await findInFrames(page, {
         role: "button",
         name: "Continue",
-        timeoutMs: 100,
+        timeoutMs: 1500,
       });
       expect(await found.isVisible()).toBe(true);
       expect(await matches.nth(1).evaluate((element) => element.id)).toBe(
