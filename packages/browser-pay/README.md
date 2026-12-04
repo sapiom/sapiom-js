@@ -99,7 +99,7 @@ After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `Chal
 ## 3-D Secure challenges
 
 Browser Pay observes form POSTs to any ACS, using protocol fields, not host names.
-Field names are case-insensitive. Bodies must be urlencoded forms.
+Only urlencoded or no-content-type POSTs are observed. Field names are case-insensitive.
 `challenge` starts on `creq` (3DS2) or `PaReq` (3DS1). Its `origin` is the ACS origin.
 `challenge_ended` follows `cres` or `PaRes`. Its `origin` is the notification origin.
 State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.

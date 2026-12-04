@@ -366,7 +366,7 @@ type ChallengeEvent = Extract<
 interface ChallengeRequest {
   kind: "request";
   observation: "pending" | ChallengeObservation | undefined;
-  status: "pending" | "ready" | "dropped";
+  status: "pending" | "settling" | "ready" | "dropped";
   applied: boolean;
   event?: ChallengeEvent;
   timer?: ReturnType<typeof setTimeout>;
@@ -513,6 +513,7 @@ class PaymentInterceptor {
   private readonly challenges: {
     open?: ChallengeRequest;
     log: ChallengeEntry[];
+    drain?: ReturnType<typeof setImmediate>;
   } = { log: [] };
 
   constructor(
@@ -1092,7 +1093,7 @@ class PaymentInterceptor {
     const read = await this.readHeld(entry.sessionId, request);
     this.resolveChallenge(
       entry,
-      read.kind === "unreadable"
+      read.kind === "unreadable" || !entry.challenge
         ? undefined
         : this.readChallenge(request, read.body),
     );
@@ -1587,14 +1588,10 @@ class PaymentInterceptor {
     request: PausedRequest,
     body: string,
   ): ChallengeObservation | undefined {
-    if (this.closed || request.method.toUpperCase() !== "POST") return;
     const contentType = headerValue(request.headers, "content-type")
       ?.split(";", 1)[0]
       .trim()
       .toLowerCase();
-    if (contentType && contentType !== "application/x-www-form-urlencoded") {
-      return;
-    }
     if (!contentType) {
       try {
         JSON.parse(body);
@@ -1617,6 +1614,13 @@ class PaymentInterceptor {
     request: PausedRequest,
   ): ChallengeRequest | undefined {
     if (this.closed || request.method.toUpperCase() !== "POST") return;
+    const contentType = headerValue(request.headers, "content-type")
+      ?.split(";", 1)[0]
+      .trim()
+      .toLowerCase();
+    if (contentType && contentType !== "application/x-www-form-urlencoded") {
+      return;
+    }
     const entry: ChallengeRequest = {
       kind: "request",
       observation: "pending",
@@ -1683,7 +1687,13 @@ class PaymentInterceptor {
       }
       clearTimeout(entry.timer);
     }
-    this.deliverChallenges();
+    this.scheduleChallengeDelivery();
+  }
+
+  private beginChallengeSettlement(inflight: Inflight): void {
+    if (this.closed || !inflight.challenge) return;
+    inflight.challenge.status = "settling";
+    this.scheduleChallengeDelivery();
   }
 
   private settleChallenge(inflight: Inflight, continued: boolean): void {
@@ -1698,13 +1708,22 @@ class PaymentInterceptor {
     this.advanceChallenges();
   }
 
+  private scheduleChallengeDelivery(): void {
+    if (this.closed || this.challenges.drain) return;
+    this.challenges.drain = setImmediate(() => {
+      this.challenges.drain = undefined;
+      this.deliverChallenges();
+    });
+  }
+
   private deliverChallenges(): void {
     const log = this.challenges.log;
     while (!this.closed && log.length > 0 && log[0].applied) {
       const entry = log[0];
       const status =
         entry.kind === "request" ? entry.status : entry.start.status;
-      if (entry.event && status === "pending") break;
+      // A listener may detach, so even non-events wait for their decision's command.
+      if (status === "pending" || (entry.event && status === "settling")) break;
       log.shift();
       if (entry.event && status === "ready") this.emit(entry.event);
     }
@@ -1799,6 +1818,7 @@ class PaymentInterceptor {
     action: SettleAction,
   ): Promise<boolean> {
     if (entry.phase.status !== "open") return false;
+    this.beginChallengeSettlement(entry);
     if (action === "continue" || action === "continueForAnswer") {
       let continued = true;
       const done = continueRequest(
@@ -1834,6 +1854,7 @@ class PaymentInterceptor {
     response: RelayedHttpResponse,
   ): Promise<Fulfilment> {
     if (entry.phase.status !== "open") return "refused";
+    this.beginChallengeSettlement(entry);
     entry.phase = { status: "done" };
     try {
       await fulfillRequest(
@@ -1905,6 +1926,8 @@ class PaymentInterceptor {
       if (entry.kind === "request") clearTimeout(entry.timer);
     }
     this.challenges.log.length = 0;
+    clearImmediate(this.challenges.drain);
+    this.challenges.drain = undefined;
     this.buffering = false;
     this.backlog = null;
     this.adyenDetailsWatches.clear();
