@@ -310,20 +310,13 @@ function validOrderNumber(value: unknown): value is string {
 }
 
 function validCharged(value: unknown): value is OrderCharged {
-  const supportedCurrencies = (
-    Intl as typeof Intl & {
-      supportedValuesOf?: (key: "currency") => string[];
-    }
-  ).supportedValuesOf?.("currency");
   return (
     isRecord(value) &&
     typeof value.amount === "string" &&
     /^\d{1,12}(\.\d{1,4})?$/.test(value.amount) &&
     Number(value.amount) > 0 &&
     typeof value.currency === "string" &&
-    /^[A-Z]{3}$/.test(value.currency) &&
-    (supportedCurrencies === undefined ||
-      supportedCurrencies.includes(value.currency))
+    /^[A-Z]{3}$/.test(value.currency)
   );
 }
 

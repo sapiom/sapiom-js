@@ -60,8 +60,8 @@ HTTP 409 `report_conflict`. `not_placed` keeps the purchase in progress.
 `placed` requires a trimmed, non-blank `orderNumber` of at most 128 characters.
 `charged` is optional and only valid with `placed`. Use a positive decimal string
 (up to 12 integer and 4 fractional digits) and a three-letter uppercase ISO 4217 currency.
-Unknown currency codes are refused locally using `Intl.supportedValuesOf("currency")`.
-If that function is unavailable, local validation checks only three uppercase letters.
+The SDK checks only the shape of the code; the backend refuses codes that are not
+ISO 4217 with HTTP 400 `invalid_report`.
 A different currency is accepted with `matchesPaymentCurrency: false` and
 `exceedsAuthorized: null`. The same currency reports whether the amount exceeds
 the authorization. Reporting changes no spend, budget, or amount label.

@@ -789,7 +789,7 @@ describe("locked order contract", () => {
     await rejectsWithoutRequest({ charged: { amount, currency: "USD" } });
   });
 
-  it.each(["usd", "US", "USDD", "US1", "USQ", "ZZZ", null, 123])(
+  it.each(["usd", "US", "USDD", "US1", null, 123])(
     "rejects invalid currency %p",
     async (currency) => {
       await rejectsWithoutRequest({ charged: { amount: "1", currency } });
@@ -814,29 +814,25 @@ describe("locked order contract", () => {
     },
   );
 
-  it("falls back to the currency regex when Intl.supportedValuesOf is missing", async () => {
-    const previous = Object.getOwnPropertyDescriptor(Intl, "supportedValuesOf");
-    Object.defineProperty(Intl, "supportedValuesOf", {
-      configurable: true,
-      value: undefined,
-    });
-    try {
-      const fetchImpl = answering({ order: PLACED });
-      await reportOrder({
-        ...OPTIONS,
-        charged: { amount: "1", currency: "ZZZ" },
-        fetchImpl,
-      });
+  it.each(["USQ", "ZWG"])(
+    "leaves currency membership to the backend for %s",
+    async (currency) => {
+      // The host's Intl currency list differs between Node versions, so only the shape is checked here.
+      const fetchImpl = answering(
+        { code: "INVALID_REPORT", retryable: false },
+        400,
+      );
+      await expect(
+        reportOrder({
+          ...OPTIONS,
+          charged: { amount: "1", currency },
+          fetchImpl,
+        }),
+      ).rejects.toMatchObject({ status: 400, code: "invalid_report" });
       expect(fetchImpl).toHaveBeenCalledTimes(1);
-      expect(requestBody(fetchImpl).charged.currency).toBe("ZZZ");
-      await rejectsWithoutRequest({
-        charged: { amount: "1", currency: "usd" },
-      });
-    } finally {
-      if (previous) Object.defineProperty(Intl, "supportedValuesOf", previous);
-      else Reflect.deleteProperty(Intl, "supportedValuesOf");
-    }
-  });
+      expect(requestBody(fetchImpl).charged.currency).toBe(currency);
+    },
+  );
 
   it.each(["0.0001", "999999999999.9999", "0001"])(
     "accepts amount boundary %s",
