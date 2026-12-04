@@ -593,6 +593,10 @@ class PaymentInterceptor {
     if (!params) return;
     const sessionId = params.sessionId;
     const info = params.targetInfo;
+    if (this.byTarget.get(info.targetId)?.sessionId === sessionId) {
+      void this.resumeIfWaiting(sessionId, params.waitingForDebugger);
+      return;
+    }
     if (this.byTarget.has(info.targetId)) {
       // setAutoAttach already owns this target. A second session would pause
       // every request twice.
@@ -982,10 +986,15 @@ class PaymentInterceptor {
         { type: info.type, url: info.url },
       );
       const sessionId = readAttachedSessionId(attached);
-      if (!sessionId || this.sessions.has(sessionId)) continue;
+      if (!sessionId) continue;
       const parentSessionId =
         parents.get(info.targetId) ??
         (pages.length === 1 ? pages[0].sessionId : undefined);
+      const existing = this.sessions.get(sessionId);
+      if (existing) {
+        existing.parentSessionId ??= parentSessionId;
+        continue;
+      }
       const session = this.trackSession({
         sessionId,
         targetId: info.targetId,

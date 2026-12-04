@@ -159,6 +159,110 @@ describe("passive 3-D Secure challenge handoff", () => {
     );
   }
 
+  test.each(["before-reply", "after-reply"] as const)(
+    "recovered iframe completes in its owning tab with announcement %s",
+    async (announcement) => {
+      await handle.detach();
+      await stub.close();
+      let announced = false;
+      const announce = () => {
+        announced = true;
+        stub.emit({
+          method: "Target.attachedToTarget",
+          params: {
+            sessionId: "A-frame",
+            targetInfo: { targetId: "payment-frame", type: "iframe", url: ACS },
+            waitingForDebugger: false,
+          },
+        });
+      };
+      stub = await startCdpStub((command) => {
+        if (command.method === "Target.getTargets") {
+          for (const page of ["A", "B"]) {
+            stub.emit({
+              method: "Target.attachedToTarget",
+              params: {
+                sessionId: page,
+                targetInfo: {
+                  targetId: `${page}-target`,
+                  type: "page",
+                  url: MERCHANT,
+                },
+                waitingForDebugger: false,
+              },
+            });
+          }
+          return {
+            targetInfos: [
+              { targetId: "payment-frame", type: "iframe", url: ACS },
+            ],
+          };
+        }
+        if (command.method === "Page.getFrameTree") {
+          return {
+            frameTree: {
+              frame: { id: `${command.sessionId}-root` },
+              childFrames:
+                command.sessionId === "A"
+                  ? [{ frame: { id: "payment-frame" } }]
+                  : [],
+            },
+          };
+        }
+        if (command.method === "Target.attachToTarget") {
+          if (announcement === "before-reply") announce();
+          return { sessionId: "A-frame" };
+        }
+        if (
+          command.method === "Target.setAutoAttach" &&
+          command.sessionId === "A-frame" &&
+          announcement === "after-reply" &&
+          !announced
+        ) {
+          announce();
+        }
+        if (command.method === "Target.detachFromTarget") {
+          stub.emit({
+            method: "Target.detachedFromTarget",
+            params: { sessionId: command.params.sessionId },
+          });
+        }
+      });
+      handle = await attachInterceptor(stub.url, {
+        relay: { relay },
+        placeholder: {
+          number: "4242424242424242",
+          injectionRef: "inj_challenge",
+        },
+        logger: { warn },
+        challengeTimeoutMs: 180,
+      });
+      handle.on((event) => events.push(event));
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await post("B-start", `creq=${SENTINEL}`, ACS, {}, {}, "POST", "B");
+      await waitFor(() => events.length === 1, "B challenge");
+      jest.advanceTimersByTime(60);
+      await pagePost("A", "A-start", "creq");
+      await post("A-end", `cres=${SENTINEL}`, MERCHANT, {}, {}, "POST", "A");
+      await waitFor(() => events.length >= 2, "A challenge delivery");
+      await pause(20);
+      jest.advanceTimersByTime(120);
+      await waitFor(() => events.length >= 3, "B original deadline");
+      jest.advanceTimersByTime(60);
+      await pause(20);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS, pageId: "B-target" },
+        { type: "challenge", origin: ACS, pageId: "A-target" },
+        { type: "challenge_ended", origin: MERCHANT, pageId: "A-target" },
+        { type: "challenge_timeout", origin: ACS, pageId: "B-target" },
+      ]);
+      jest.advanceTimersByTime(180);
+      await pause(20);
+      expect(events).toHaveLength(4);
+      expect(relay).not.toHaveBeenCalled();
+    },
+  );
+
   test("two pages keep interleaved challenge lifecycles independent", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await attachPage("A");
