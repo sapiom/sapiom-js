@@ -78,7 +78,7 @@ export interface AttachOptions {
   attemptTimeoutMs?: number;
   /** Defaults to a logger that discards every line. */
   logger?: PayLogger;
-  /** Opt in to blocked-page HTML evidence, with held numbers masked. */
+  /** Opt in to private blocked-page metadata notes; no page text is saved. */
   diagnostics?: { dir: string };
 }
 

@@ -61,7 +61,7 @@ describe("classifyBlockedPage", () => {
       "captcha",
     ],
     [
-      '<iframe src="https://www.recaptcha.net/recaptcha/enterprise/anchor?k=test"></iframe>',
+      '<form id="captcha-challenge"><iframe src="https://www.recaptcha.net/recaptcha/enterprise/anchor?k=test&size=normal"></iframe></form>',
       "captcha",
     ],
     [
@@ -95,6 +95,74 @@ describe("classifyBlockedPage", () => {
   ])("classifies %s as %s", (html, expected) => {
     expect(classifyBlockedPage(html)).toBe(expected);
   });
+
+  it.each([
+    "textarea",
+    "title",
+    "style",
+    "noscript",
+    "xmp",
+    "iframe",
+    "script",
+  ])("ignores challenge markup inside %s", (name) => {
+    const html = `<${name}><form id="cf-chl-form"></form><a href="/ref=cs_503"></a><!-- automated access --></${name}><button>Add to cart</button>`;
+    expect(classifyBlockedPage(html)).toBeUndefined();
+    expect(classifyBlockedPage(html + '<form id="cf-chl-form"></form>')).toBe(
+      "challenge",
+    );
+  });
+
+  it.each([
+    '<template><template>inner</template><form id="cf-chl-form"></form></template>',
+    '<template><textarea></template></textarea><form id="cf-chl-form"></form></template>',
+    '<template><script>"</template>"</script><form id="cf-chl-form"></form></template>',
+    '<template/><template>inner</template><form id="cf-chl-form"></form></template>',
+    '<iframe srcdoc="<form id=cf-chl-form></form>"></iframe>',
+    '<!-- <form id="cf-chl-form"></form><a href="/ref=cs_503"></a> -->',
+    '<script><!--<script></script><form id="cf-chl-form"></form></script>',
+    '<script><!--<SCRIPT ></script><a href="/ref=cs_503"></a></script>',
+    "<script><!--<script></script>window._cf_chl_opt_fake = 1;</script>",
+  ])("ignores inert or script double-escaped markup (%s)", (html) => {
+    expect(classifyBlockedPage(html)).toBeUndefined();
+    expect(
+      classifyBlockedPage(
+        html + '<form action="/errors/validateCaptcha"></form>',
+      ),
+    ).toBe("captcha");
+  });
+
+  it.each([
+    '<iframe src="https://www.google.com/recaptcha/api2/anchor?size=invisible"></iframe>',
+    '<iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe>',
+    '<form id="verify-email"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></form>',
+    '<form id="captcha-form"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=invisible"></iframe></form>',
+    '<form id="captcha-form"><div class="grecaptcha-badge" style="visibility:hidden"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></div></form>',
+    '<form id="captcha-form"><div hidden><iframe src="https://www.recaptcha.net/recaptcha/enterprise/anchor?size=normal"></iframe></div></form>',
+    '<form id="captcha-form"><iframe style="display: none" src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></form>',
+  ])("ignores reCAPTCHA integrations (%s)", (html) => {
+    expect(classifyBlockedPage(html)).toBeUndefined();
+  });
+
+  it.each([
+    '<form id="captcha-form"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></form>',
+    '<iframe hidden src="https://www.google.com/recaptcha/api2/bframe"></iframe>',
+    '<div id="recaptcha-challenge">Verify you are human</div>',
+    '<div hidden></div><form id="captcha-form"><iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></form>',
+    '<form id="captcha-form"><input hidden><iframe src="https://www.google.com/recaptcha/api2/anchor?size=normal"></iframe></form>',
+  ])("recognizes actual reCAPTCHA challenges (%s)", (html) => {
+    expect(classifyBlockedPage(html)).toBe("captcha");
+  });
+
+  it.each(["<!-->", "<!--->"])(
+    "resumes live markup after an escaped-script dash exit (%s)",
+    (opener) => {
+      expect(
+        classifyBlockedPage(
+          `<script>${opener}<script></script><form id="cf-chl-form"></form>`,
+        ),
+      ).toBe("challenge");
+    },
+  );
 
   it("scans repeated comment openers without retrying each prefix", () => {
     const html = "<html>" + "<!--".repeat(40_000) + "--></html>";

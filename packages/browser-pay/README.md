@@ -18,7 +18,7 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 Opt in with `attachInterceptor(target, { ...options, diagnostics: { dir } })`.
 `blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`).
 Only known-size main-page documents up to 256 KiB are inspected. Each match saves a derived JSON note in a fresh private subdirectory (0700), as `blocked-<timestamp>-<kind>.json` (exclusive, 0600). The raw page is never saved.
-Notes contain `kind`, `origin`, `httpStatus`, named `matchedMarkers`, `title`, `textExcerpt`, raw-body `bytes`, and raw-body `sha256` for comparison with your own capture. Title/excerpt use text only, excluding tags, attributes (including `srcdoc`), scripts, styles, and comments; each is capped at 2 KiB. Every Unicode decimal digit becomes `#`; tokens of 16+ characters from `[A-Za-z0-9+/=_%-]` become `[long]`.
+Notes contain only `kind`, `origin`, `httpStatus`, named `matchedMarkers`, raw-body `bytes`, and raw-body `sha256` for comparison with your own capture. No page text, title, excerpt, or script content is saved.
 Save failures omit `path`; `blocked_page` still emits. Symlink directories are refused. Diagnostics never save or log request bodies, request or response headers, or cookies.
 Diagnostics also emit `headless_browser` when Chrome reports `HeadlessChrome`. Use plain headed Chrome for purchases.
 A `blocked_page` after Place order means the outcome is **unknown**. Check order history; never retry the order.

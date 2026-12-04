@@ -315,8 +315,6 @@ describe("opt-in diagnostics", () => {
       origin: "https://shop.example",
       httpStatus: 200,
       matchedMarkers: ["amazon_cs", "amazon_automated_access"],
-      title: "",
-      textExcerpt: "Toutes nos excuses Home",
       bytes: Buffer.byteLength(HTML),
       sha256: createHash("sha256").update(HTML).digest("hex"),
     });
@@ -325,39 +323,45 @@ describe("opt-in diagnostics", () => {
     expect(warnings).toEqual([]);
   });
 
-  it.each(FORMS)(
-    "writes a digit-free token-bounded note for encoded page text (%s)",
-    async (form) => {
-      await attach(true, (command) =>
-        command.method === "Network.getResponseBody"
-          ? { body: `${HTML}<title>${form}</title><p>${form}</p>` }
-          : undefined,
-      );
-      await target();
-      response();
-      complete();
-      await waitFor(
-        () => events.some((event) => event.type === "blocked_page"),
-        "sanitized note",
-      );
-      const event = events.find((event) => event.type === "blocked_page");
-      if (event?.type !== "blocked_page" || !event.path)
-        throw new Error("missing note");
-      const note = JSON.parse(await readFile(event.path, "utf8"));
-      for (const text of [note.title, note.textExcerpt]) {
-        expect(text).not.toMatch(/\p{Nd}/u);
-        expect(text).not.toMatch(/[A-Za-z0-9+/=_%-]{16,}/);
-        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
-      }
-      expect(note.matchedMarkers).toEqual([
-        "amazon_cs",
-        "amazon_automated_access",
-      ]);
-      expect(note.textExcerpt).toContain("Toutes nos excuses");
-      expect(note).not.toHaveProperty("html");
-      expect(warnings).toEqual([]);
-    },
-  );
+  it.each([
+    ...FORMS,
+    "⁴²".repeat(8),
+    "④②".repeat(8),
+    "⁴²".repeat(7).slice(0, 13),
+  ])("writes only metadata for encoded page text (%s)", async (form) => {
+    await attach(true, (command) =>
+      command.method === "Network.getResponseBody"
+        ? { body: `${HTML}<title>${form}</title><p>${form}</p>` }
+        : undefined,
+    );
+    await target();
+    response();
+    complete();
+    await waitFor(
+      () => events.some((event) => event.type === "blocked_page"),
+      "metadata-only note",
+    );
+    const event = events.find((event) => event.type === "blocked_page");
+    if (event?.type !== "blocked_page" || !event.path)
+      throw new Error("missing note");
+    const note = JSON.parse(await readFile(event.path, "utf8"));
+    expect(Object.keys(note).sort()).toEqual([
+      "bytes",
+      "httpStatus",
+      "kind",
+      "matchedMarkers",
+      "origin",
+      "sha256",
+    ]);
+    expect(note).not.toHaveProperty("title");
+    expect(note).not.toHaveProperty("textExcerpt");
+    expect(note.matchedMarkers).toEqual([
+      "amazon_cs",
+      "amazon_automated_access",
+    ]);
+    expect(note).not.toHaveProperty("html");
+    expect(warnings).toEqual([]);
+  });
 
   it.each([undefined, -1, NaN, Infinity, 0.5, "100", 262145, 17 * 1024 * 1024])(
     "skips unknown or oversized completion size %s without affecting requests",
