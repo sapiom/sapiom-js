@@ -127,12 +127,13 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * Event `url` is the request origin (`scheme://host[:port]`) with any held
  * placeholder masked, `""` when unparseable, or the scheme (for example,
  * `about:`) for opaque origins. Path, query, fragment, and userinfo are never
- * included.
+ * included. Challenge `pageId` is the owning top-level CDP target ID,
+ * captured at request receipt; absent when the owning page is unknown.
  */
 export type InterceptorEvent =
-  | { type: "challenge"; origin: string }
-  | { type: "challenge_ended"; origin: string }
-  | { type: "challenge_timeout"; origin: string }
+  | { type: "challenge"; origin: string; pageId?: string }
+  | { type: "challenge_ended"; origin: string; pageId?: string }
+  | { type: "challenge_timeout"; origin: string; pageId?: string }
   | { type: "paused"; url: string; method: string; targetType: string }
   | { type: "relayed"; url: string; status: number }
   | { type: "relayed_unfulfilled"; url: string; status: number }
@@ -363,8 +364,17 @@ type ChallengeEvent = Extract<
   { type: "challenge" | "challenge_ended" | "challenge_timeout" }
 >;
 
+interface PageChallenge {
+  owner: string;
+  start: ChallengeRequest;
+  state: "open" | "ending" | "ended" | "timed_out";
+}
+
 interface ChallengeRequest {
   kind: "request";
+  owner: string;
+  pageId?: string;
+  challenge?: PageChallenge;
   observation: "pending" | ChallengeObservation | undefined;
   status: "pending" | "settling" | "ready" | "dropped";
   applied: boolean;
@@ -511,10 +521,12 @@ class PaymentInterceptor {
   private buffering = true;
   private closed = false;
   private readonly challenges: {
-    open?: ChallengeRequest;
+    open: Map<string, PageChallenge>;
+    timers: Set<ReturnType<typeof setTimeout>>;
     log: ChallengeEntry[];
     drain?: ReturnType<typeof setImmediate>;
-  } = { log: [] };
+    stopped: boolean;
+  } = { open: new Map(), timers: new Set(), log: [], stopped: false };
 
   constructor(
     private readonly connection: CdpConnection,
@@ -532,6 +544,7 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
+    this.connection.onClose(() => this.clearChallenges());
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -1046,7 +1059,7 @@ class PaymentInterceptor {
       sessionId,
       requestId,
       phase: { status: "open" },
-      challenge: this.reserveChallenge(request),
+      challenge: this.reserveChallenge(request, sessionId),
     };
     this.inflight.set(key, entry);
     if (
@@ -1612,8 +1625,10 @@ class PaymentInterceptor {
 
   private reserveChallenge(
     request: PausedRequest,
+    sessionId: string,
   ): ChallengeRequest | undefined {
-    if (this.closed || request.method.toUpperCase() !== "POST") return;
+    if (this.challenges.stopped || request.method.toUpperCase() !== "POST")
+      return;
     const contentType = headerValue(request.headers, "content-type")
       ?.split(";", 1)[0]
       .trim()
@@ -1621,8 +1636,12 @@ class PaymentInterceptor {
     if (contentType && contentType !== "application/x-www-form-urlencoded") {
       return;
     }
+    const page = topPageSession(this.sessions, sessionId);
+    const pageId = page ? this.sessions.get(page)?.targetId : undefined;
     const entry: ChallengeRequest = {
       kind: "request",
+      owner: page ?? sessionId,
+      ...(pageId ? { pageId } : {}),
       observation: "pending",
       status: "pending",
       applied: false,
@@ -1630,7 +1649,8 @@ class PaymentInterceptor {
     this.challenges.log.push(entry);
     // Reserve the deadline before reading, even when the start is still unknown.
     entry.timer = setTimeout(() => {
-      if (this.closed) return;
+      this.challenges.timers.delete(entry.timer!);
+      if (this.challenges.stopped) return;
       this.challenges.log.push({
         kind: "timeout",
         start: entry,
@@ -1638,6 +1658,8 @@ class PaymentInterceptor {
       });
       this.advanceChallenges();
     }, this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS);
+    entry.timer.unref();
+    this.challenges.timers.add(entry.timer);
     return entry;
   }
 
@@ -1646,70 +1668,109 @@ class PaymentInterceptor {
     observation: ChallengeObservation | undefined,
   ): void {
     const entry = inflight.challenge;
-    if (this.closed || !entry || entry.observation !== "pending") return;
+    if (this.challenges.stopped || !entry || entry.observation !== "pending")
+      return;
     entry.observation = observation;
     this.advanceChallenges();
   }
 
+  private clearChallengeTimer(entry: ChallengeRequest): void {
+    if (!entry.timer) return;
+    clearTimeout(entry.timer);
+    this.challenges.timers.delete(entry.timer);
+    entry.timer = undefined;
+  }
+
   private advanceChallenges(): void {
-    if (this.closed) return;
+    if (this.challenges.stopped) return;
     for (const entry of this.challenges.log) {
       if (entry.applied) continue;
       if (entry.kind === "request" && entry.observation === "pending") break;
       entry.applied = true;
       if (entry.kind === "timeout") {
-        if (this.challenges.open === entry.start) {
-          this.challenges.open = undefined;
-          if (entry.start.event) {
-            entry.event = {
-              type: "challenge_timeout",
-              origin: entry.start.event.origin,
-            };
+        const challenge = entry.start.challenge;
+        if (
+          challenge?.start === entry.start &&
+          challenge.state !== "ended" &&
+          entry.start.event
+        ) {
+          if (challenge.state === "open") {
+            challenge.state = "timed_out";
+            if (this.challenges.open.get(challenge.owner) === challenge) {
+              this.challenges.open.delete(challenge.owner);
+            }
           }
+          entry.event = { ...entry.start.event, type: "challenge_timeout" };
         }
         continue;
       }
       const observation = entry.observation;
       if (observation && observation !== "pending") {
         const { origin, start, end } = observation;
-        if (this.challenges.open) {
+        const open = this.challenges.open.get(entry.owner);
+        if (open) {
           if (end) {
-            clearTimeout(this.challenges.open.timer);
-            this.challenges.open = undefined;
-            entry.event = { type: "challenge_ended", origin };
+            open.state = "ending";
+            this.challenges.open.delete(entry.owner);
+            entry.challenge = open;
+            entry.event = {
+              type: "challenge_ended",
+              origin,
+              ...(entry.pageId ? { pageId: entry.pageId } : {}),
+            };
+            if (entry.status === "ready") this.completeChallenge(entry);
           }
         } else if (start && !end && entry.status !== "dropped") {
           // Mixed start/end forms while idle cannot establish a new challenge.
-          entry.event = { type: "challenge", origin };
-          this.challenges.open = entry;
+          entry.event = {
+            type: "challenge",
+            origin,
+            ...(entry.pageId ? { pageId: entry.pageId } : {}),
+          };
+          const challenge: PageChallenge = {
+            owner: entry.owner,
+            start: entry,
+            state: "open",
+          };
+          entry.challenge = challenge;
+          this.challenges.open.set(entry.owner, challenge);
           continue;
         }
       }
-      clearTimeout(entry.timer);
+      this.clearChallengeTimer(entry);
     }
     this.scheduleChallengeDelivery();
   }
 
+  private completeChallenge(entry: ChallengeRequest): void {
+    if (entry.event?.type !== "challenge_ended" || !entry.challenge) return;
+    entry.challenge.state = "ended";
+    this.clearChallengeTimer(entry.challenge.start);
+  }
+
   private beginChallengeSettlement(inflight: Inflight): void {
-    if (this.closed || !inflight.challenge) return;
+    if (this.challenges.stopped || !inflight.challenge) return;
     inflight.challenge.status = "settling";
     this.scheduleChallengeDelivery();
   }
 
   private settleChallenge(inflight: Inflight, continued: boolean): void {
     const entry = inflight.challenge;
-    if (this.closed || !entry) return;
+    if (this.challenges.stopped || !entry) return;
     entry.status = continued ? "ready" : "dropped";
-    if (!continued) {
-      clearTimeout(entry.timer);
-      if (this.challenges.open === entry) this.challenges.open = undefined;
+    if (continued) this.completeChallenge(entry);
+    else {
+      this.clearChallengeTimer(entry);
+      if (this.challenges.open.get(entry.owner)?.start === entry) {
+        this.challenges.open.delete(entry.owner);
+      }
     }
-    // A failed end stays idle because its CRes did not reach the merchant.
+    // A failed end retains its start's deadline because CRes never reached the merchant.
     this.advanceChallenges();
   }
 
   private scheduleChallengeDelivery(): void {
-    if (this.closed || this.challenges.drain) return;
+    if (this.challenges.stopped || this.challenges.drain) return;
     this.challenges.drain = setImmediate(() => {
       this.challenges.drain = undefined;
       this.deliverChallenges();
@@ -1718,13 +1779,18 @@ class PaymentInterceptor {
 
   private deliverChallenges(): void {
     const log = this.challenges.log;
-    while (!this.closed && log.length > 0 && log[0].applied) {
+    while (!this.challenges.stopped && log.length > 0 && log[0].applied) {
       const entry = log[0];
       const status =
         entry.kind === "request" ? entry.status : entry.start.status;
       // A listener may detach, so even non-events wait for their decision's command.
       if (status === "pending" || (entry.event && status === "settling")) break;
       log.shift();
+      if (entry.kind === "timeout") {
+        const challenge = entry.start.challenge;
+        if (!entry.event || !challenge || challenge.state === "ended") continue;
+        challenge.state = "timed_out";
+      }
       if (entry.event && status === "ready") this.emit(entry.event);
     }
   }
@@ -1917,17 +1983,22 @@ class PaymentInterceptor {
     flight.controller.abort();
   }
 
+  private clearChallenges(): void {
+    this.challenges.stopped = true;
+    for (const timer of this.challenges.timers) clearTimeout(timer);
+    this.challenges.timers.clear();
+    this.challenges.open.clear();
+    this.challenges.log.length = 0;
+    if (this.backlog)
+      this.backlog = this.backlog.filter((event) => !("origin" in event));
+    clearImmediate(this.challenges.drain);
+    this.challenges.drain = undefined;
+  }
+
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    if (this.challenges.open) clearTimeout(this.challenges.open.timer);
-    this.challenges.open = undefined;
-    for (const entry of this.challenges.log) {
-      if (entry.kind === "request") clearTimeout(entry.timer);
-    }
-    this.challenges.log.length = 0;
-    clearImmediate(this.challenges.drain);
-    this.challenges.drain = undefined;
+    this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
     this.adyenDetailsWatches.clear();

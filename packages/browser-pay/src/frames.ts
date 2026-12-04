@@ -129,7 +129,7 @@ const receivesClick = `function(hit) {
     'textbox', 'tree', 'treegrid', 'treeitem'
   ]);
   for (let current = hit; current; current = dom.parent(current)) {
-    if (current.matches('iframe,frame,object,embed,button,input,select,textarea,a[href]') ||
+    if (current.matches('iframe,frame,object,embed,button,input,select,textarea,a[href],audio[controls],video[controls],summary,[contenteditable]:not([contenteditable="false"])') ||
         (current.matches('label') && current.control) ||
         (current.getAttribute('role') || '').toLowerCase().split(/\\s+/).some(role => widgets.has(role))) return current === this;
     if (current === this) return false;

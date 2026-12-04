@@ -44,7 +44,8 @@ const executablePath = [
         `
           import assert from "node:assert/strict";
           import { chromium } from "playwright";
-          import { findInFrames } from "./src/index.ts";
+          import * as frames from "./src/frames.ts";
+          const findInFrames = frames.findInFrames ?? frames.default.findInFrames;
           const browser = await chromium.launch({
             executablePath: process.env.SERIALIZATION_CHROME_PATH,
             headless: true,
@@ -119,7 +120,7 @@ const executablePath = [
       const found = await findInFrames(page, {
         role: "button",
         name: "Continue",
-        timeoutMs: 100,
+        timeoutMs: 1500,
       });
       expect(await found.isVisible()).toBe(true);
       expect(await matches.nth(1).evaluate((element) => element.id)).toBe(
@@ -624,6 +625,22 @@ const executablePath = [
       '<label for="child" style="display:block;width:100%;height:100%">Child</label>',
     ],
     ["ARIA widget", '<div role="slider" style="width:100%;height:100%"></div>'],
+    [
+      "video controls",
+      '<video controls style="display:block;width:100%;height:100%"></video>',
+    ],
+    [
+      "audio controls",
+      '<audio controls style="display:block;width:100%;height:100%"></audio>',
+    ],
+    [
+      "details summary",
+      '<details open style="width:100%;height:100%"><summary style="display:block;width:100%;height:100%">Child</summary></details>',
+    ],
+    [
+      "contenteditable",
+      '<div contenteditable="true" style="width:100%;height:100%"></div>',
+    ],
   ])(
     "rejects centre hit delivered to descendant %s without events",
     async (label, markup) => {

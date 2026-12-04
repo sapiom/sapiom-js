@@ -95,10 +95,11 @@ describe("passive 3-D Secure challenge handoff", () => {
     },
     extra: Record<string, unknown> = {},
     method = "POST",
+    sessionId = "iframe-session",
   ) {
     stub.emit({
       method: "Fetch.requestPaused",
-      sessionId: "iframe-session",
+      sessionId,
       params: {
         requestId: id,
         networkId: "network-" + id,
@@ -122,6 +123,245 @@ describe("passive 3-D Secure challenge handoff", () => {
     );
   }
 
+  async function attachPage(page: string) {
+    for (const [sessionId, type, parent] of [
+      [page, "page", undefined],
+      [`${page}-frame`, "iframe", page],
+    ]) {
+      stub.emit({
+        method: "Target.attachedToTarget",
+        ...(parent ? { sessionId: parent } : {}),
+        params: {
+          sessionId,
+          targetInfo: { targetId: `${sessionId}-target`, type, url: MERCHANT },
+          waitingForDebugger: false,
+        },
+      });
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) => c.method === "Fetch.enable" && c.sessionId === sessionId,
+          ),
+        "page/frame interception",
+      );
+    }
+  }
+
+  async function pagePost(page: string, id: string, field: string) {
+    await post(
+      id,
+      `${field}=${SENTINEL}`,
+      field === "cres" ? MERCHANT + PATH : ACS + PATH,
+      {},
+      {},
+      "POST",
+      `${page}-frame`,
+    );
+  }
+
+  test("two pages keep interleaved challenge lifecycles independent", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await attachPage("A");
+    await attachPage("B");
+    await pagePost("A", "A-start", "creq");
+    await pagePost("B", "B-start", "creq");
+    await pagePost("B", "B-end", "cres");
+    await waitFor(
+      () => events.length === 3,
+      "both challenges and B completion",
+    );
+    await waitFor(() => events.length >= 3, "lifecycle delivery");
+    expect(events).toEqual([
+      { type: "challenge", origin: ACS, pageId: "A-target" },
+      { type: "challenge", origin: ACS, pageId: "B-target" },
+      { type: "challenge_ended", origin: MERCHANT, pageId: "B-target" },
+    ]);
+    await pagePost("A", "A-duplicate", "creq");
+    await pagePost("A", "A-end", "cres");
+    await waitFor(() => events.length === 4, "A completion");
+    expect(events[3]).toEqual({
+      type: "challenge_ended",
+      origin: MERCHANT,
+      pageId: "A-target",
+    });
+    jest.advanceTimersByTime(240);
+    await pause(20);
+    expect(events).toHaveLength(4);
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  test("ending B leaves A's original deadline running", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await attachPage("A");
+    await attachPage("B");
+    await pagePost("A", "A-start", "creq");
+    jest.advanceTimersByTime(100);
+    await pagePost("B", "B-start", "creq");
+    await pagePost("B", "B-end", "cres");
+    await waitFor(() => events.length === 3, "B completion");
+    jest.advanceTimersByTime(80);
+    await waitFor(() => events.length === 4, "A deadline");
+    expect(events[3]).toEqual({
+      type: "challenge_timeout",
+      origin: ACS,
+      pageId: "A-target",
+    });
+    await pagePost("A", "A-late-end", "cres");
+    jest.advanceTimersByTime(180);
+    await pause(20);
+    expect(events).toHaveLength(4);
+  });
+
+  test("one FIFO holds B's lifecycle behind A's pending acknowledgement", async () => {
+    await attachPage("A");
+    await attachPage("B");
+    const held = holdContinuation("A-start");
+    try {
+      await pagePost("A", "A-start", "creq");
+      await pagePost("B", "B-start", "creq");
+      await pagePost("B", "B-end", "cres");
+      expect(events).toEqual([]);
+      held.acknowledge();
+      await waitFor(() => events.length === 3, "ordered page lifecycles");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS, pageId: "A-target" },
+        { type: "challenge", origin: ACS, pageId: "B-target" },
+        { type: "challenge_ended", origin: MERCHANT, pageId: "B-target" },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("failed older end cannot cancel a newer challenge's deadline", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "first challenge delivery");
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      jest.advanceTimersByTime(100);
+      await post("next", `creq=${SENTINEL}`);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () => events.length === 2,
+        "new challenge after failed end",
+      );
+      jest.advanceTimersByTime(80);
+      await waitFor(() => events.length === 3, "old challenge timeout");
+      jest.advanceTimersByTime(100);
+      await waitFor(() => events.length === 4, "new challenge timeout");
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge",
+        "challenge_timeout",
+        "challenge_timeout",
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("page ownership survives frame detachment before body resolution", async () => {
+    await attachPage("A");
+    await attachPage("B");
+    const held = holdBody("start");
+    const start = post(
+      "start",
+      undefined,
+      ACS + PATH,
+      {},
+      {},
+      "POST",
+      "A-frame",
+    );
+    try {
+      await held.requested();
+      stub.emit({
+        method: "Target.detachedFromTarget",
+        params: { sessionId: "A-frame" },
+      });
+      held.release(`creq=${SENTINEL}`);
+      await start;
+      await waitFor(() => events.length === 1, "captured page owner");
+      expect(events[0]).toEqual({
+        type: "challenge",
+        origin: ACS,
+        pageId: "A-target",
+      });
+    } finally {
+      held.release("");
+      await start;
+    }
+  });
+
+  test("challenge deadlines are unreferenced", async () => {
+    const timerSpy = jest.spyOn(global, "setTimeout");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start delivery");
+      const index = timerSpy.mock.calls.findIndex((call) => call[1] === 180);
+      expect(index).toBeGreaterThanOrEqual(0);
+      expect(timerSpy.mock.results[index].value.hasRef()).toBe(false);
+    } finally {
+      timerSpy.mockRestore();
+    }
+  });
+
+  test("CDP close clears open and unresolved deadlines without more lifecycle events", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 1, "start delivery");
+    bodyReply = () => NO_REPLY;
+    stub.emit({
+      method: "Fetch.requestPaused",
+      sessionId: "iframe-session",
+      params: {
+        requestId: "unresolved",
+        networkId: "network-unresolved",
+        request: {
+          url: ACS + PATH,
+          method: "POST",
+          headers: {},
+          hasPostData: true,
+        },
+      },
+    });
+    await waitFor(
+      () =>
+        stub.commands.some((c) => c.method === "Network.getRequestPostData"),
+      "unresolved body",
+    );
+    await stub.close();
+    await waitFor(() => jest.getTimerCount() === 0, "CDP close timer cleanup");
+    jest.advanceTimersByTime(600_000);
+    await pause(20);
+    expect(events.filter((event) => "origin" in event)).toEqual([
+      { type: "challenge", origin: ACS },
+    ]);
+  });
+
+  test("CDP close clears an ending challenge's retained deadline and pending delivery", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start delivery");
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      await stub.close();
+      await waitFor(
+        () => jest.getTimerCount() === 0,
+        "ending deadline cleanup",
+      );
+      held.acknowledge();
+      jest.advanceTimersByTime(600_000);
+      await pause(20);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
   test.each([
     ["creq", "cres"],
     ["PaReq", "PaRes"],
@@ -129,6 +369,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   ])("%s from an iframe starts handoff; %s ends it", async (start, end) => {
     await post("start", `${start}=${SENTINEL}`);
     await post("end", `${end}=${SENTINEL}`, MERCHANT + PATH);
+    await waitFor(() => events.length >= 2, "lifecycle delivery");
     expect(events).toEqual([
       { type: "challenge", origin: ACS },
       { type: "challenge_ended", origin: MERCHANT },
@@ -168,6 +409,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       `${start}=${SENTINEL}&${end}=${SENTINEL}`,
       MERCHANT + PATH,
     );
+    await waitFor(() => events.length >= 2, "lifecycle delivery");
     expect(events).toEqual([
       { type: "challenge", origin: ACS },
       { type: "challenge_ended", origin: MERCHANT },
@@ -193,6 +435,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     await post("start", `creq=${SENTINEL}`);
     await waitFor(() => detached !== undefined, "challenge listener");
     await detached;
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     expect(
       stub.commands.filter((c) =>
@@ -222,6 +465,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         () => events.length === 1,
         "challenge after acknowledgement",
       );
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     } finally {
       acknowledge();
@@ -298,6 +542,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         ["Fetch.continueRequest", "start"],
         ["Fetch.continueRequest", "analytics"],
       ]);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
       expect(relay).not.toHaveBeenCalled();
     } finally {
@@ -370,15 +615,18 @@ describe("passive 3-D Secure challenge handoff", () => {
         await held.requested();
         await post("start", `creq=${SENTINEL}`);
         await pause(20);
+        await waitFor(() => events.length >= 1, "lifecycle delivery");
         expect(events).toEqual([{ type: "challenge", origin: ACS }]);
         jest.advanceTimersByTime(179);
         await pause(20);
+        await waitFor(() => events.length >= 1, "lifecycle delivery");
         expect(events).toEqual([{ type: "challenge", origin: ACS }]);
         jest.advanceTimersByTime(1);
         await waitFor(
           () => events.length === 2,
           "receipt deadline before unrelated body",
         );
+        await waitFor(() => events.length >= 2, "lifecycle delivery");
         expect(events).toEqual([
           { type: "challenge", origin: ACS },
           { type: "challenge_timeout", origin: ACS },
@@ -410,12 +658,14 @@ describe("passive 3-D Secure challenge handoff", () => {
     );
     await post("start", `creq=${SENTINEL}`);
     await pause(20);
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     jest.advanceTimersByTime(180);
     await waitFor(
       () => events.length === 2,
       "timeout while JSON never answers",
     );
+    await waitFor(() => events.length >= 2, "lifecycle delivery");
     expect(events).toEqual([
       { type: "challenge", origin: ACS },
       { type: "challenge_timeout", origin: ACS },
@@ -469,11 +719,13 @@ describe("passive 3-D Secure challenge handoff", () => {
     try {
       await held.requested();
       await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
       held.release(`creq=${SENTINEL}`);
       await duplicate;
       await waitFor(() => events.length >= 2, "ordered end");
       jest.advanceTimersByTime(240);
+      await waitFor(() => events.length >= 2, "lifecycle delivery");
       expect(events).toEqual([
         { type: "challenge", origin: ACS },
         { type: "challenge_ended", origin: MERCHANT },
@@ -487,12 +739,14 @@ describe("passive 3-D Secure challenge handoff", () => {
   test("end body resolved after deadline wins when received before timeout", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 1, "start before clock advance");
     jest.advanceTimersByTime(100);
     const held = holdBody("end");
     const end = post("end", undefined, MERCHANT + PATH);
     try {
       await held.requested();
       jest.advanceTimersByTime(140);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
       held.release(`cres=${SENTINEL}`);
       await end;
@@ -523,6 +777,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(events).toEqual([]);
       expect(relay).not.toHaveBeenCalled();
       await post("next", `creq=${SENTINEL}`);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     } finally {
       held.acknowledge();
@@ -541,6 +796,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       await start;
       await waitFor(() => events.length >= 2, "ordered lifecycle");
       jest.advanceTimersByTime(240);
+      await waitFor(() => events.length >= 2, "lifecycle delivery");
       expect(events).toEqual([
         { type: "challenge", origin: ACS },
         { type: "challenge_ended", origin: MERCHANT },
@@ -613,6 +869,40 @@ describe("passive 3-D Secure challenge handoff", () => {
     }
   });
 
+  test.each([false, true])(
+    "end body crossing both provisional deadlines has one terminal event, continued = %s",
+    async (continued) => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start delivery");
+      jest.advanceTimersByTime(100);
+      const body = holdBody("end");
+      const ack = holdContinuation("end");
+      const end = post("end", undefined, MERCHANT + PATH);
+      try {
+        await body.requested();
+        jest.advanceTimersByTime(280);
+        body.release(`cres=${SENTINEL}`);
+        await end;
+        if (continued) ack.acknowledge();
+        else ack.reject(new Error("continuation refused"));
+        await waitFor(() => events.length === 2, "one terminal outcome");
+        jest.advanceTimersByTime(600_000);
+        await pause(20);
+        expect(events).toEqual([
+          { type: "challenge", origin: ACS },
+          continued
+            ? { type: "challenge_ended", origin: MERCHANT }
+            : { type: "challenge_timeout", origin: ACS },
+        ]);
+      } finally {
+        body.release("");
+        ack.acknowledge();
+        await end;
+      }
+    },
+  );
+
   test("body reads finishing after detach cannot deliver lifecycle events", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     const held = holdBody("start");
@@ -639,6 +929,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       await post("start", `creq=${SENTINEL}`);
       await post("duplicate", `creq=${SENTINEL}`);
       await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      await waitFor(() => events.length >= 2, "lifecycle delivery");
       expect(events).toEqual([
         { type: "challenge", origin: ACS },
         { type: "challenge_ended", origin: MERCHANT },
@@ -660,9 +951,11 @@ describe("passive 3-D Secure challenge handoff", () => {
     const held = holdContinuation("end");
     try {
       await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start before clock advance");
       jest.advanceTimersByTime(100);
       await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
       jest.advanceTimersByTime(140);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
       held.acknowledge();
       await waitFor(() => events.length === 2, "acknowledged end");
@@ -699,6 +992,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
       await post("next", `PaReq=${SENTINEL}`);
       await post("next-end", `PaRes=${SENTINEL}`, MERCHANT + PATH);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
       held.acknowledge();
       await waitFor(() => events.length === 4, "FIFO lifecycle delivery");
@@ -721,7 +1015,10 @@ describe("passive 3-D Secure challenge handoff", () => {
       jest.advanceTimersByTime(180);
       expect(events).toEqual([]);
       held.acknowledge();
-      await waitFor(() => events.length > 0, "acknowledged start");
+      await waitFor(
+        () => events.length === 2,
+        "acknowledged start and timeout",
+      );
       expect(events).toEqual([
         { type: "challenge", origin: ACS },
         { type: "challenge_timeout", origin: ACS },
@@ -745,6 +1042,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       jest.advanceTimersByTime(180);
       expect(events).toEqual([]);
       await post("next", `creq=${SENTINEL}`);
+      await waitFor(() => events.length >= 1, "lifecycle delivery");
       expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     } finally {
       held.acknowledge();
@@ -772,29 +1070,37 @@ describe("passive 3-D Secure challenge handoff", () => {
     }
   });
 
-  test("failed end drops its event and leaves the slot idle", async () => {
-    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
-    const held = holdContinuation("end");
-    try {
-      await post("start", `creq=${SENTINEL}`);
-      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
-      held.reject(new Error("continuation refused"));
-      await waitFor(
-        () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
-        "fallback failure",
-      );
-      await pause(20);
-      jest.advanceTimersByTime(180);
-      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
-      await post("next", `creq=${SENTINEL}`);
-      expect(events).toEqual([
-        { type: "challenge", origin: ACS },
-        { type: "challenge", origin: ACS },
-      ]);
-    } finally {
-      held.acknowledge();
-    }
-  });
+  test.each([false, true])(
+    "failed end retains exactly one timeout, failure after deadline = %s",
+    async (afterDeadline) => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      const held = holdContinuation("end");
+      try {
+        await post("start", `creq=${SENTINEL}`);
+        await waitFor(() => events.length === 1, "start delivery");
+        await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+        if (afterDeadline) jest.advanceTimersByTime(180);
+        held.reject(new Error("continuation refused"));
+        await waitFor(
+          () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
+          "fallback failure",
+        );
+        await pause(20);
+        if (!afterDeadline) jest.advanceTimersByTime(180);
+        await waitFor(() => events.length === 2, "failed end timeout");
+        await post("late-end", `cres=${SENTINEL}`, MERCHANT + PATH);
+        jest.advanceTimersByTime(600_000);
+        await pause(20);
+        await waitFor(() => events.length >= 2, "lifecycle delivery");
+        expect(events).toEqual([
+          { type: "challenge", origin: ACS },
+          { type: "challenge_timeout", origin: ACS },
+        ]);
+      } finally {
+        held.acknowledge();
+      }
+    },
+  );
 
   test("detach clears pending deliveries even when their acknowledgements arrive later", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
@@ -835,8 +1141,10 @@ describe("passive 3-D Secure challenge handoff", () => {
   test("duplicate starts neither emit nor reset the deadline; late response is ignored", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 1, "start before clock advance");
     jest.advanceTimersByTime(100);
     await post("duplicate", `PaReq=${SENTINEL}`);
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     jest.advanceTimersByTime(80);
     await waitFor(() => events.length === 2, "scheduled timeout");
@@ -850,17 +1158,21 @@ describe("passive 3-D Secure challenge handoff", () => {
 
   test("detach clears the timer", async () => {
     await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 1, "start before detach");
     await handle.detach();
     await pause(240);
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
   });
 
   test("response clears the timer and a later challenge can open", async () => {
     await post("start", `creq=${SENTINEL}`);
     await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+    await waitFor(() => events.length === 2, "completed lifecycle delivery");
     await pause(240);
     expect(events).toHaveLength(2);
     await post("next", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 3, "next challenge delivery");
     expect(events[2]).toEqual({ type: "challenge", origin: ACS });
   });
 
@@ -889,12 +1201,14 @@ describe("passive 3-D Secure challenge handoff", () => {
 
   test("accepts urlencoded forms without content-type and encoded field names", async () => {
     await post("start", `c%72eq=${SENTINEL}`, ACS + PATH, {});
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
   });
 
   test("reuses Network.getRequestPostData once", async () => {
     fetchedBody = `creq=${SENTINEL}`;
     await post("fetched", undefined);
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     expect(
       stub.commands.filter((c) => c.method === "Network.getRequestPostData"),
@@ -920,6 +1234,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         ],
       },
     );
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     expect(
       stub.commands.some((c) => c.method === "Network.getRequestPostData"),
@@ -930,6 +1245,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   test("unreadable bodies emit no challenge and preserve existing failure behavior", async () => {
     bodyError = true;
     await post("unreadable", undefined);
+    await waitFor(() => events.length >= 1, "lifecycle delivery");
     expect(events).toEqual([
       { type: "failed", url: ACS, reason: "unreadable_body" },
     ]);
