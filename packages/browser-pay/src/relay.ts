@@ -57,10 +57,12 @@ const ROUTER_STATUS = new Set([502, 503, 504]);
 
 export class RelayHttpError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code?: string;
+  constructor(status: number, code?: string) {
     super(`Payment relay failed (HTTP ${status})`);
     this.name = "RelayHttpError";
     this.status = status;
+    if (code !== undefined) this.code = code;
   }
 }
 
@@ -152,17 +154,17 @@ async function discardBody(response: Response): Promise<void> {
 type HttpConfig = ReturnType<typeof requireHttpOptions>;
 
 /**
- * POSTs JSON under the transaction's payment path and returns the 2xx body
+ * POSTs JSON under the transaction path and returns the 2xx body
  * text. With `readErrorBody`, a non-2xx, non-redirect body is returned too.
  */
-async function postPayment(
+async function postTransaction(
   config: HttpConfig,
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
   readErrorBody = false,
 ): Promise<{ status: number; text: string }> {
-  const url = `${config.baseUrl}/v1/transactions/${encodeURIComponent(config.transactionId)}/payment/${path}`;
+  const url = `${config.baseUrl}/v1/transactions/${encodeURIComponent(config.transactionId)}/${path}`;
   let response: Response;
   try {
     response = await credentialFetch(
@@ -202,9 +204,9 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
   const config = requireHttpOptions(options);
   return {
     async relay(request, call) {
-      const { status, text } = await postPayment(
+      const { status, text } = await postTransaction(
         config,
-        "relay",
+        "payment/relay",
         request,
         call?.signal,
       );
@@ -224,9 +226,9 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
       throw new Error(`Payment relay failed (HTTP ${status})`);
     },
     async adyenResult(request, call) {
-      const { status, text } = await postPayment(
+      const { status, text } = await postTransaction(
         config,
-        "adyen/result",
+        "payment/adyen/result",
         {
           injectionRef: request.injectionRef,
           resultCode: request.resultCode,
@@ -250,5 +252,82 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
       }
       return parseAdyenResultResponse(parsed);
     },
+  };
+}
+
+export type ReportOrderResult =
+  | { outcome: "placed"; merchantOrderRef: string }
+  | { outcome: "not_placed"; merchantOrderRef?: string };
+
+export type ReportOrderOptions = HttpRelayOptions &
+  RelayCallOptions &
+  ReportOrderResult;
+
+function isOrderReport(value: unknown): value is ReportOrderResult {
+  if (typeof value !== "object" || value === null) return false;
+  const { outcome, merchantOrderRef } = value as Record<string, unknown>;
+  if (outcome !== "placed" && outcome !== "not_placed") return false;
+  if (merchantOrderRef !== undefined && typeof merchantOrderRef !== "string") {
+    return false;
+  }
+  return (
+    outcome === "not_placed" ||
+    (typeof merchantOrderRef === "string" && merchantOrderRef.trim() !== "")
+  );
+}
+
+/** Reports a known merchant order outcome. Pass a signal to bound the call. */
+export async function reportOrder(
+  options: ReportOrderOptions,
+): Promise<ReportOrderResult> {
+  if (!isOrderReport(options)) {
+    throw new TypeError(
+      "Order report requires placed with a non-empty merchantOrderRef, or not_placed",
+    );
+  }
+  const config = requireHttpOptions(options);
+  const { status, text } = await postTransaction(
+    config,
+    "order",
+    {
+      outcome: options.outcome,
+      ...(options.merchantOrderRef !== undefined
+        ? { merchantOrderRef: options.merchantOrderRef }
+        : {}),
+    },
+    options.signal,
+    true,
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Response text can contain credentials and must not reach errors.
+  }
+  if (status !== 200) {
+    const code =
+      typeof parsed === "object" && parsed !== null && "code" in parsed
+        ? parsed.code
+        : undefined;
+    throw new RelayHttpError(
+      status,
+      typeof code === "string" &&
+        code.length <= 48 &&
+        /^[a-z]+(_[a-z]+)*$/.test(code)
+        ? code
+        : "unrecognized",
+    );
+  }
+  if (!isOrderReport(parsed)) {
+    throw new TypeError("Order report returned an invalid response");
+  }
+  if (parsed.outcome === "placed") {
+    return { outcome: "placed", merchantOrderRef: parsed.merchantOrderRef };
+  }
+  return {
+    outcome: "not_placed",
+    ...(parsed.merchantOrderRef !== undefined
+      ? { merchantOrderRef: parsed.merchantOrderRef }
+      : {}),
   };
 }

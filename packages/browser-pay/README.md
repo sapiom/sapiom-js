@@ -29,6 +29,20 @@ The relay swaps only blobs this browser's secured fields produced. On every page
 
 After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `ChallengeShopper`, the agent completes 3-D Secure in the page; the SDK never drives it. The next `POST` from the same tab to Adyen's own `/sessions/{id}/paymentDetails` for that session is relayed the same way (`adyen-checkout`, the same client key, no card fields), so the relay records the final answer and the page gets it. A merchant's own `/payments/details` (or `/sessions/{id}/paymentDetails` on its origin) on the same origin is sent on by its server, out of the relay's sight: that one request is continued unchanged with CDP's `interceptResponse`, the page gets its answer unchanged, and only a final code is posted to `POST /v1/transactions/{transactionId}/payment/adyen/result` with `x-api-key` and `{ "injectionRef", "resultCode", "pspReference"? }` through the optional `PaymentRelay.adyenResult`, then emitted as `adyen_result` with `resultCode`, the page's HTTP `status` and `reported`. `reported` is `false` when the backend refuses, answers `pending` (it did not accept the result), the call fails or outlasts `attemptTimeoutMs`, or the relay has no `adyenResult`; the page is never affected, and the answer's body is never logged or put in an event. Challenges are tracked per tab and checkout, with each details call bound to the challenge that admitted it; a stale answer cannot close a newer challenge. Only `Authorised`, `Refused`, `Error` and `Cancelled` close a challenge; `Pending`, `Received`, action codes and unknown answers leave it open for a later details call. Merchant details watches follow same-origin HTTP redirects to the final response, including when a redirect changes the method to `GET`; redirect bodies are not read or reported. A hop to another origin drops the watch and takes the ordinary request path. Each challenged payment's final merchant answer is reported once, and a final answer to another payment closes none. A details call with no open challenge, from another tab, or once `detach()` starts, goes on untouched; `detach()` waits for an answer that already paused. A challenging Pay answer Chrome refused to hand the page opens no challenge; one whose hand-off Chrome never confirmed may have reached the page and opens one. Both emit `relayed_unfulfilled`. If no details answer comes, nothing more is reported.
 
+## Report the order
+
+A relay at add-card does not mean the purchase was charged.
+Call `reportOrder({ baseUrl, apiKey, transactionId, outcome: "placed", merchantOrderRef })`
+after the merchant's confirmation page shows an order number.
+Use that number as `merchantOrderRef`. It must not be blank.
+Call `reportOrder({ baseUrl, apiKey, transactionId, outcome: "not_placed" })`
+only after you know no order exists.
+Until reported, the purchase stays in progress.
+After the backend's timeout, it reads outcome unknown.
+Never retry Place order on silence. Check the merchant's order history and stop for the human.
+Pass `signal: AbortSignal.timeout(25_000)` to bound the report call, as with the relay.
+Reports are not retried automatically. HTTP failures throw `RelayHttpError` with `status` and sanitized `code`.
+
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:

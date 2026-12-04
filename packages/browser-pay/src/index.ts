@@ -9,11 +9,13 @@ export type {
   RefusalReason,
 } from "./interceptor.js";
 
-export { httpPaymentRelay } from "./relay.js";
+export { httpPaymentRelay, reportOrder, RelayHttpError } from "./relay.js";
 export type {
   HttpRelayOptions,
   PaymentRelay,
   RelayCallOptions,
+  ReportOrderOptions,
+  ReportOrderResult,
 } from "./relay.js";
 
 export type {
