@@ -134,6 +134,7 @@ Browser Pay never changes how the browser identifies itself, and neither should 
 - A persistent profile, so the merchant sees the same signed-in browser each time: a saved `profileId` from `browserAutomation.profiles` for a Sapiom browser, or a fixed `--user-data-dir` for a local Chrome.
 - The browser's own User-Agent. Do not pass `--user-agent` or override it over CDP. A merchant can serve a bot-check page to a browser whose User-Agent does not match its version.
 - When a merchant shows a captcha or a bot check, stop and hand the checkout to the buyer.
+- Do not use stealth plugins, a proxy, or a `captchaSolver` for the checkout browser.
 
 For a local Chrome, start it once with its own profile directory and a debugging port. Chrome opens the port only for a profile directory other than its default one:
 
