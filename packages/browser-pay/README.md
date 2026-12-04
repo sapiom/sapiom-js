@@ -13,6 +13,16 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
+## Diagnostics
+
+Opt in with `attachInterceptor(target, { ...options, diagnostics: { dir } })`.
+`blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`). A closed provider table (Amazon, Cloudflare, Google reCAPTCHA, hCaptcha) requires challenge anatomy; loaders, checkbox/invisible integrations and data blocks alone never classify. Script markers use only executable classic or module scripts, including inline Cloudflare platform references.
+Only known-size main-page documents up to 256 KiB are inspected. Each match saves a derived JSON note in a fresh private subdirectory (0700), as `blocked-<timestamp>-<kind>.json` (exclusive, 0600). The raw page is never saved.
+Notes contain only `kind`, `origin`, `httpStatus`, named `matchedMarkers`, raw-body `bytes`, and raw-body `sha256` for comparison with your own capture. No page text, title, excerpt, or script content is saved.
+Save failures omit `path`; `blocked_page` still emits. Symlink directories are refused. Diagnostics never save or log request bodies, request or response headers, or cookies.
+Diagnostics also emit `headless_browser` when Chrome reports `HeadlessChrome`. Use plain headed Chrome for purchases.
+A `blocked_page` after Place order means the outcome is **unknown**. Check order history; never retry the order.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.

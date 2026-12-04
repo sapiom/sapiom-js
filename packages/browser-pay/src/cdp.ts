@@ -191,6 +191,8 @@ class WebSocketClient {
   private buffered = 0;
   private fragments: Buffer[] = [];
   private fragmentBytes = 0;
+  private discardBytes = 0;
+  private discardMessage = false;
   private closed = false;
   onmessage: (data: string) => void = () => {};
   onclose: () => void = () => {};
@@ -289,10 +291,6 @@ class WebSocketClient {
     if (this.closed) return;
     this.chunks.push(chunk);
     this.buffered += chunk.length;
-    if (this.buffered > MAX_FRAME_BYTES) {
-      this.fail(new Error("CDP websocket frame exceeded the size cap"));
-      return;
-    }
     try {
       this.parse();
     } catch (error) {
@@ -341,8 +339,28 @@ class WebSocketClient {
     return out;
   }
 
+  private discard(length: number): void {
+    this.buffered -= length;
+    while (length > 0) {
+      const head = this.chunks[0];
+      if (head.length <= length) {
+        length -= head.length;
+        this.chunks.shift();
+      } else {
+        this.chunks[0] = head.subarray(length);
+        return;
+      }
+    }
+  }
+
   private parse(): void {
     for (;;) {
+      if (this.discardBytes > 0) {
+        const bytes = Math.min(this.discardBytes, this.buffered);
+        this.discard(bytes);
+        this.discardBytes -= bytes;
+        if (this.discardBytes > 0) return;
+      }
       const header = this.peek(2);
       if (!header) return;
       const first = header[0];
@@ -360,13 +378,33 @@ class WebSocketClient {
         length = Number(extended.readBigUInt64BE(2));
         offset = 10;
       }
+      if (!Number.isSafeInteger(length)) {
+        this.fail(new Error("CDP websocket frame length is invalid"));
+        return;
+      }
+      const opcode = first & 0x0f;
+      const fin = (first & 0x80) !== 0;
+      const masked = (second & 0x80) !== 0;
+      const maskOffset = offset;
+      if (masked) offset += 4;
+      if (this.buffered < offset) return;
+      if (
+        (opcode === 0x1 || opcode === 0x0) &&
+        (this.discardMessage || this.fragmentBytes + length > MAX_FRAME_BYTES)
+      ) {
+        // A diagnostic reply must not take down payment interception. Drain
+        // its whole message without retaining it; only that command times out.
+        this.discard(offset);
+        this.discardBytes = length;
+        this.discardMessage = !fin;
+        this.fragments = [];
+        this.fragmentBytes = 0;
+        continue;
+      }
       if (length > MAX_FRAME_BYTES) {
         this.fail(new Error("CDP websocket frame exceeded the size cap"));
         return;
       }
-      const masked = (second & 0x80) !== 0;
-      const maskOffset = offset;
-      if (masked) offset += 4;
       const frame = this.consume(offset + length);
       if (!frame) return;
       let payload = frame.subarray(offset, offset + length);
@@ -378,8 +416,6 @@ class WebSocketClient {
         }
         payload = unmasked;
       }
-      const opcode = first & 0x0f;
-      const fin = (first & 0x80) !== 0;
       if (opcode === 0x8) {
         this.closed = true;
         this.notifyClose();
@@ -393,10 +429,6 @@ class WebSocketClient {
       if (opcode === 0xa) continue;
       if (opcode !== 0x1 && opcode !== 0x0) continue;
       this.fragmentBytes += payload.length;
-      if (this.fragmentBytes > MAX_FRAME_BYTES) {
-        this.fail(new Error("CDP websocket frame exceeded the size cap"));
-        return;
-      }
       this.fragments.push(Buffer.from(payload));
       if (fin) {
         const message = Buffer.concat(this.fragments).toString("utf8");
