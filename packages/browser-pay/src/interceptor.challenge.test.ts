@@ -1,5 +1,10 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { startCdpStub, type CdpStub, type CdpCommand } from "../test/cdp-stub";
+import {
+  startCdpStub,
+  NO_REPLY,
+  type CdpStub,
+  type CdpCommand,
+} from "../test/cdp-stub";
 import {
   attachInterceptor,
   type InterceptorEvent,
@@ -10,11 +15,11 @@ const SENTINEL = "OPAQUE_CHALLENGE_SENTINEL";
 const ACS = "https://acs.example:8443";
 const MERCHANT = "https://merchant.example";
 const PATH = "/PRIVATE_CHALLENGE_PATH?PRIVATE_QUERY=hidden";
+const realNow = Date.now;
 async function waitFor(predicate: () => boolean, label: string) {
-  const deadline = Date.now() + 3000;
+  const deadline = realNow() + 3000;
   while (!predicate()) {
-    if (Date.now() > deadline)
-      throw new Error(`timed out waiting for ${label}`);
+    if (realNow() > deadline) throw new Error(`timed out waiting for ${label}`);
     await pause(10);
   }
 }
@@ -28,6 +33,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   let fetchedBody: string | undefined;
   let bodyError: boolean;
   let continueReply: ((command: CdpCommand) => unknown) | undefined;
+  let evaluateReply: ((command: CdpCommand) => unknown) | undefined;
   let bodyReply: ((command: CdpCommand) => unknown) | undefined;
 
   beforeEach(async () => {
@@ -37,8 +43,11 @@ describe("passive 3-D Secure challenge handoff", () => {
     bodyError = false;
     continueReply = undefined;
     bodyReply = undefined;
+    evaluateReply = undefined;
     fetchedBody = undefined;
     stub = await startCdpStub((command) => {
+      if (command.method === "Runtime.evaluate")
+        return evaluateReply?.(command);
       if (command.method === "Fetch.continueRequest")
         return continueReply?.(command);
       if (command.method === "Network.getRequestPostData") {
@@ -266,6 +275,192 @@ describe("passive 3-D Secure challenge handoff", () => {
     return { release, requested };
   }
 
+  test("queued handoff cannot detach an unrelated request before its continuation", async () => {
+    const held = holdBody("analytics");
+    const analytics = post("analytics", undefined);
+    let detached: Promise<void> | undefined;
+    handle.on((event) => {
+      if (event.type === "challenge") detached = handle.detach();
+    });
+    try {
+      await held.requested();
+      await post("start", `creq=${SENTINEL}`);
+      expect(events).toEqual([]);
+      held.release("event=synthetic");
+      await analytics;
+      await waitFor(() => detached !== undefined, "queued handoff");
+      await detached;
+      expect(
+        stub.commands
+          .filter((c) => c.method.startsWith("Fetch.") && c.params.requestId)
+          .map((c) => [c.method, c.params.requestId]),
+      ).toEqual([
+        ["Fetch.continueRequest", "start"],
+        ["Fetch.continueRequest", "analytics"],
+      ]);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      expect(relay).not.toHaveBeenCalled();
+    } finally {
+      held.release("");
+      await analytics;
+    }
+  });
+
+  test("queued handoff waits through another request's asynchronous decision", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdBody("payment");
+    let releaseOrigin!: () => void;
+    evaluateReply = () =>
+      new Promise<void>((resolve) => {
+        releaseOrigin = resolve;
+      });
+    const payment = post("payment", undefined);
+    let detached: Promise<void> | undefined;
+    handle.on((event) => {
+      if (event.type === "challenge") detached = handle.detach();
+    });
+    try {
+      await held.requested();
+      await post("start", `creq=${SENTINEL}`);
+      held.release("card=4242424242424242");
+      await waitFor(() => releaseOrigin !== undefined, "page origin decision");
+      jest.advanceTimersByTime(180);
+      await pause(20);
+      expect(events.filter((e) => "origin" in e)).toEqual([]);
+      expect(detached).toBeUndefined();
+      releaseOrigin();
+      await payment;
+      await waitFor(
+        () => detached !== undefined,
+        "handoff after decision failure",
+      );
+      await detached;
+      expect(
+        stub.commands
+          .filter((c) => c.method === "Fetch.failRequest")
+          .map((c) => c.params.requestId),
+      ).toEqual(["payment"]);
+      expect(events).toContainEqual({
+        type: "failed",
+        url: ACS,
+        reason: "page_origin",
+      });
+      expect(relay).not.toHaveBeenCalled();
+    } finally {
+      releaseOrigin?.();
+      held.release("");
+      await payment;
+    }
+  });
+
+  test.each<[string, Record<string, string>]>([
+    ["POST", { "content-type": "application/json" }],
+    ["POST", { "Content-Type": "Application/JSON; charset=UTF-8" }],
+    ["POST", { "content-type": "multipart/form-data; boundary=synthetic" }],
+    ["POST", { "content-type": "text/plain" }],
+    ["GET", {}],
+    ["HEAD", {}],
+  ])(
+    "held non-candidate %s %j cannot delay handoff or its receipt deadline",
+    async (method, headers) => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      const held = holdBody("noise");
+      const noise = post("noise", undefined, ACS + PATH, headers, {}, method);
+      try {
+        await held.requested();
+        await post("start", `creq=${SENTINEL}`);
+        await pause(20);
+        expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+        jest.advanceTimersByTime(179);
+        await pause(20);
+        expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+        jest.advanceTimersByTime(1);
+        await waitFor(
+          () => events.length === 2,
+          "receipt deadline before unrelated body",
+        );
+        expect(events).toEqual([
+          { type: "challenge", origin: ACS },
+          { type: "challenge_timeout", origin: ACS },
+        ]);
+        expect(stub.commands.some((c) => c.params.requestId === "noise")).toBe(
+          false,
+        );
+        held.release("event=synthetic");
+        await noise;
+        expect(events).toHaveLength(2);
+        expect(relay).not.toHaveBeenCalled();
+      } finally {
+        held.release("");
+        await noise;
+      }
+    },
+  );
+
+  test("never-answering JSON body cannot delay handoff or timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    bodyReply = () => NO_REPLY;
+    const noise = post("noise", undefined, ACS + PATH, {
+      "content-type": "application/json",
+    });
+    await waitFor(
+      () =>
+        stub.commands.some((c) => c.method === "Network.getRequestPostData"),
+      "JSON body request",
+    );
+    await post("start", `creq=${SENTINEL}`);
+    await pause(20);
+    expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    jest.advanceTimersByTime(180);
+    await waitFor(
+      () => events.length === 2,
+      "timeout while JSON never answers",
+    );
+    expect(events).toEqual([
+      { type: "challenge", origin: ACS },
+      { type: "challenge_timeout", origin: ACS },
+    ]);
+    jest.advanceTimersByTime(15_000);
+    await noise;
+    expect(events).toContainEqual({
+      type: "failed",
+      url: ACS,
+      reason: "unreadable_body",
+    });
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  test("never-answering urlencoded body bounds observation blocking at the 15s CDP timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    bodyReply = () => NO_REPLY;
+    const noise = post("noise", undefined);
+    await waitFor(
+      () =>
+        stub.commands.some((c) => c.method === "Network.getRequestPostData"),
+      "form body request",
+    );
+    await post("start", `creq=${SENTINEL}`);
+    jest.advanceTimersByTime(14_999);
+    await pause(20);
+    expect(events).toEqual([]);
+    jest.advanceTimersByTime(1);
+    await noise;
+    await waitFor(
+      () => events.filter((e) => "origin" in e).length === 2,
+      "handoff after bounded body failure",
+    );
+    expect(events.filter((e) => "origin" in e)).toEqual([
+      { type: "challenge", origin: ACS },
+      { type: "challenge_timeout", origin: ACS },
+    ]);
+    expect(events).toContainEqual({
+      type: "failed",
+      url: ACS,
+      reason: "unreadable_body",
+    });
+    expect(relay).not.toHaveBeenCalled();
+  });
+
   test("duplicate body resolved after end cannot reopen the completed challenge", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `creq=${SENTINEL}`);
@@ -385,6 +580,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       await start;
       await waitFor(() => events.length === 1, "acknowledged start");
       jest.advanceTimersByTime(80);
+      await waitFor(() => events.length === 2, "scheduled timeout");
       expect(events).toEqual([
         { type: "challenge", origin: ACS },
         { type: "challenge_timeout", origin: ACS },
@@ -565,6 +761,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       held.reject(new Error("continuation refused"));
       await waitFor(() => events.length >= 2, "delivery after failed start");
       jest.advanceTimersByTime(180);
+      await waitFor(() => events.length === 3, "newer challenge timeout");
       expect(events).toEqual([
         { type: "challenge_ended", origin: MERCHANT },
         { type: "challenge", origin: ACS },
@@ -642,6 +839,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     await post("duplicate", `PaReq=${SENTINEL}`);
     expect(events).toEqual([{ type: "challenge", origin: ACS }]);
     jest.advanceTimersByTime(80);
+    await waitFor(() => events.length === 2, "scheduled timeout");
     expect(events).toEqual([
       { type: "challenge", origin: ACS },
       { type: "challenge_timeout", origin: ACS },
