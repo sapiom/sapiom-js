@@ -31,18 +31,20 @@ After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `Chal
 
 ## 3-D Secure challenges
 
-Browser Pay observes form POSTs to any ACS, using protocol fields, not host names.
-Only urlencoded or no-content-type POSTs are observed. Field names are case-insensitive.
+Browser Pay observes urlencoded or no-content-type form POSTs to any ACS. Field names are case-insensitive.
 `challenge` starts on `creq` (3DS2) or `PaReq` (3DS1). Its `origin` is the ACS origin.
 `challenge_ended` follows `cres` or `PaRes`. Its `origin` is the notification origin.
+Each page has an independent challenge and deadline. Optional `pageId` is its top-level CDP target ID, captured at receipt; absent if unknown.
 State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.
-An open challenge ends even if start fields repeat.
-Mixed start/end forms while idle open nothing.
+An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing.
 On `challenge`, stop driving the page and hand the headed window to the buyer.
 For a managed session, hand over its live view. Never read or type the code.
 Wait for `challenge_ended`, then read the page's result. It does not confirm payment.
-`challenge_timeout` means no response within `challengeTimeoutMs` (default 600,000 ms).
-Its `origin` is the ACS origin. Never press Pay again or retry after this event.
+`challenge_timeout` covers a missing response or failed response continuation. `challengeTimeoutMs` defaults to 600,000 ms.
+A response received before the deadline wins if its continuation succeeds; timeout delivery waits for that result.
+A failed continuation retains the original deadline. Each delivered challenge has one terminal event while attached and connected.
+Detach or CDP disconnect clears observations and timers without further lifecycle events. Timers do not keep Node alive.
+Timeout `origin` is the ACS origin. Never press Pay again or retry after this event.
 Check the merchant's order history and stop for the human.
 
 ## Relay contract
