@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 /**
  * The relay happens at add-card; Amazon charges the saved card itself at Place order.
  * Start headed Chrome as described in README's "The checkout browser", sign in,
@@ -30,9 +31,17 @@ const AMAZON_FR = {
       'input[name="proceedToRetailCheckout"], #sc-buy-box-ptc-button input',
     placeOrder:
       '#placeOrder, input[name="placeYourOrder1"], #submitOrderButtonId input',
-    total:
-      "#subtotals-marketplace-table .grand-total-price, #subtotals-marketplace-table .order-summary-grand-total, #order-summary .grand-total-price",
-    card: "#payment-information, #payment-method-summary",
+    total: [
+      "#subtotals-marketplace-table .order-summary-grand-total",
+      "#subtotals-marketplace-table .grand-total-price",
+      "#order-summary .grand-total-price",
+    ],
+    card: ["#payment-method-summary", "#payment-information"],
+    confirmationHeading: "h1",
+    confirmationSibling: "p",
+    confirmationRef:
+      "h1 ~ p, #orderConfirmation .order-number, #orderConfirmation .order-id",
+    orders: "#yourOrders, #ordersContainer, .your-orders-content",
     captcha: '#captchacharacters, form[action*="validateCaptcha"]',
     signIn: '#ap_email, #ap_password, #auth-mfa-otpcode, input[name="code"]',
   },
@@ -48,6 +57,10 @@ const AMAZON_FR = {
     signIn:
       /sign in to your account|connexion [àa] votre compte|one.time password|code [àa] usage unique/i,
     orderRef: /\b\d{3}-\d{7}-\d{7}\b/g,
+    nonTotal: /subtotal|sous.total|promo|savings|discount|[ée]conom|remise/i,
+    previousRef: /\b(?:previous|earlier|old|ancienne?|pr[ée]c[ée]dente?)\b/i,
+    historyError:
+      /\b(?:error|unavailable|problem|erreur|indisponible|probl[èe]me)\b/i,
   },
   outcomes: [
     {
@@ -56,7 +69,7 @@ const AMAZON_FR = {
       reason: "Merchant result contains negated text",
     },
     {
-      text: /checking payment|payment (?:status|pending)|v[ée]rification du paiement|paiement en (?:cours|attente)/i,
+      text: /\b(?:pending|verification|verifying|checking|en attente|en cours|v[ée]rification|v[ée]rifier)\b|payment status/i,
       kind: "ambiguous",
       reason: "Payment confirmation is pending",
     },
@@ -71,7 +84,7 @@ const AMAZON_FR = {
       reason: "Payment declined",
     },
     {
-      text: /something went wrong|sorry.*problem|une erreur|un probl[èe]me est survenu/i,
+      text: /(?:^|[^\p{L}])(?:failed|failures?|errors?|declined|problems?|erreurs?|[ée]checs?|[ée]chou[ée]e?|refus[ée]e?|probl[èe]me)(?=$|[^\p{L}])|something went wrong|update[ -]+your[ -]+payment|mise [àa] jour[^.!?\n]*paiement|met(?:tre|tez) [àa] jour (?:votre |le )?(?:mode de )?paiement/iu,
       kind: "ambiguous",
       reason: "Merchant returned an error page",
     },
@@ -93,6 +106,91 @@ function required(name: string): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is required`);
   return value;
+}
+
+async function readElements(locator: Locator) {
+  const snapshot = () =>
+    locator.evaluateAll(
+      (
+        elements,
+        { confirmationHeading, confirmationSibling, captcha, signIn },
+      ) => {
+        const visible = (element: Element): boolean => {
+          const bounds = element.getBoundingClientRect();
+          if (bounds.width <= 0 || bounds.height <= 0) return false;
+          for (
+            let node: Element | null = element;
+            node;
+            node = node.parentElement
+          ) {
+            const style = getComputedStyle(node);
+            if (
+              node.hasAttribute("hidden") ||
+              style.display === "none" ||
+              style.visibility !== "visible" ||
+              Number(style.opacity) === 0
+            )
+              return false;
+          }
+          return true;
+        };
+        const text = (element: Element): string => {
+          const walker = document.createTreeWalker(
+            element,
+            NodeFilter.SHOW_TEXT,
+          );
+          const parts: string[] = [];
+          while (walker.nextNode()) {
+            const node = walker.currentNode;
+            if (node.parentElement && visible(node.parentElement)) {
+              parts.push(node.textContent ?? "");
+            }
+          }
+          return parts.join(" ").replace(/\s+/g, " ").trim();
+        };
+        return elements.map((element) => {
+          let heading = element.previousElementSibling;
+          while (heading?.matches(confirmationSibling))
+            heading = heading.previousElementSibling;
+          return {
+            visible: visible(element),
+            humanControls: Boolean(
+              document.querySelector(captcha) || document.querySelector(signIn),
+            ),
+            text: text(element),
+            innerText: (element as HTMLElement).innerText,
+            confirmation:
+              heading?.matches(confirmationHeading) && visible(heading)
+                ? text(heading)
+                : "",
+          };
+        });
+      },
+      AMAZON_FR.selectors,
+    );
+  try {
+    return await snapshot();
+  } catch (error) {
+    if (!(error as Error)?.message?.includes("Execution context was destroyed"))
+      throw error;
+    return snapshot();
+  }
+}
+
+async function checkoutText(page: Page, selectors: string[]): Promise<string> {
+  const candidates = await readElements(page.locator(selectors.join(", ")));
+  if (
+    candidates.length !== 1 ||
+    !candidates[0].visible ||
+    !candidates[0].text ||
+    candidates[0].text.replace(/\s/g, "") !==
+      candidates[0].innerText.replace(/\s/g, "")
+  ) {
+    throw new HumanRequired(
+      "Checkout evidence is missing, hidden or competing",
+    );
+  }
+  return candidates[0].innerText;
 }
 
 async function main(): Promise<void> {
@@ -132,13 +230,16 @@ async function main(): Promise<void> {
   const checkHuman = async (page: Page): Promise<void> => {
     await waitForChallenge();
     for (const frame of page.frames()) {
-      const text = await frame.locator(AMAZON_FR.selectors.body).innerText();
+      const [body] = await readElements(
+        frame.locator(AMAZON_FR.selectors.body),
+      );
+      const text = body?.text ?? "";
       if (
+        !body ||
         AMAZON_FR.paths.human.test(frame.url()) ||
         AMAZON_FR.text.antiBot.test(text) ||
         AMAZON_FR.text.signIn.test(text) ||
-        (await frame.locator(AMAZON_FR.selectors.captcha).count()) > 0 ||
-        (await frame.locator(AMAZON_FR.selectors.signIn).count()) > 0
+        body.humanControls
       ) {
         throw new HumanRequired(
           "Captcha or sign-in/OTP page; buyer must continue in the window",
@@ -146,6 +247,28 @@ async function main(): Promise<void> {
       }
     }
     await waitForChallenge();
+  };
+
+  const prepareClick = async (page: Page, locator: Locator) => {
+    await checkHuman(page);
+    const target = await locator.elementHandle();
+    if (!target) throw new HumanRequired("Checkout button is missing");
+    await target.click({ trial: true, timeout: 10_000 });
+    await checkHuman(page);
+    return target;
+  };
+
+  const click = async (page: Page, locator: Locator): Promise<void> => {
+    const target = await prepareClick(page, locator);
+    if (challenge.status !== "idle") {
+      await waitForChallenge();
+      throw new HumanRequired(
+        "Checkout changed before dispatch; inspect the window",
+      );
+    }
+    // A challenge can still start in the CDP check-to-dispatch window. Force skips
+    // actionability waits after the trial; the bounded dispatch is never retried.
+    await target.click({ force: true, timeout: 1_000 });
   };
 
   const settle = async (page: Page): Promise<void> => {
@@ -172,8 +295,7 @@ async function main(): Promise<void> {
       await checkHuman(page);
       return false;
     }
-    await checkHuman(page);
-    await locator.click();
+    await click(page, locator);
     await settle(page);
     return true;
   };
@@ -224,7 +346,7 @@ async function main(): Promise<void> {
       }
     });
     await checkHuman(page);
-    await page.locator(AMAZON_FR.selectors.checkout).first().click();
+    await click(page, page.locator(AMAZON_FR.selectors.checkout).first());
     await settle(page);
     await optionalButton(page, AMAZON_FR.names.address);
     await optionalButton(page, AMAZON_FR.names.payment);
@@ -244,16 +366,15 @@ async function main(): Promise<void> {
     await page.bringToFront();
     await checkHuman(page);
     const seen = {
-      totalText: await page
-        .locator(AMAZON_FR.selectors.total)
-        .first()
-        .innerText(),
-      cardText: await page
-        .locator(AMAZON_FR.selectors.card)
-        .first()
-        .innerText(),
+      totalText: await checkoutText(page, AMAZON_FR.selectors.total),
+      cardText: await checkoutText(page, AMAZON_FR.selectors.card),
     };
     await checkHuman(page);
+    if (AMAZON_FR.text.nonTotal.test(seen.totalText)) {
+      throw new HumanRequired(
+        "Checkout element does not identify the final total",
+      );
+    }
     try {
       assertBeforeSubmit(approved, seen);
     } catch (error) {
@@ -271,27 +392,47 @@ async function main(): Promise<void> {
       return;
     }
 
-    await checkHuman(page);
+    const placeOrder = page.locator(AMAZON_FR.selectors.placeOrder).first();
+    await prepareClick(page, placeOrder);
     const result = await placeOrderOnce({
       transactionId,
       journalDir: process.env.JOURNAL_DIR ?? resolve(".browser-pay-orders"),
       humanConfirmedRetry: process.env.HUMAN_CONFIRMED_RETRY === transactionId,
       submit: async () => {
-        await checkHuman(page);
-        await page.locator(AMAZON_FR.selectors.placeOrder).first().click();
+        await click(page, placeOrder);
       },
       readOutcome: async (): Promise<PlaceOutcome> => {
         await page.waitForLoadState("domcontentloaded");
         await page.bringToFront();
         await checkHuman(page);
-        const text = await page.locator(AMAZON_FR.selectors.body).innerText();
+        const [body] = await readElements(
+          page.locator(AMAZON_FR.selectors.body),
+        );
+        const text = body?.text ?? "";
         const rule = AMAZON_FR.outcomes.find((rule) => rule.text.test(text));
         if (rule) {
           if (rule.kind !== "placed") {
             return { kind: rule.kind, reason: rule.reason };
           }
-          const orderRef = text.match(AMAZON_FR.text.orderRef)?.[0];
-          if (orderRef) return { kind: "placed", orderRef };
+          const candidates = await readElements(
+            page.locator(AMAZON_FR.selectors.confirmationRef),
+          );
+          const refs = new Set<string>();
+          for (const candidate of candidates) {
+            if (!candidate.visible || !rule.text.test(candidate.confirmation))
+              continue;
+            if (AMAZON_FR.text.previousRef.test(candidate.text)) {
+              return {
+                kind: "ambiguous",
+                reason: "Reference belongs to an earlier order",
+              };
+            }
+            for (const ref of candidate.text.match(AMAZON_FR.text.orderRef) ??
+              [])
+              refs.add(ref);
+          }
+          if (refs.size === 1)
+            return { kind: "placed", orderRef: [...refs][0] };
           return { kind: "ambiguous", reason: rule.reason };
         }
         return { kind: "ambiguous", reason: "No confirmed order result" };
@@ -299,14 +440,27 @@ async function main(): Promise<void> {
       recentOrders: async () => {
         await waitForChallenge();
         const history = await page.context().newPage();
-        await history.goto(AMAZON_FR.ordersUrl, {
+        const response = await history.goto(AMAZON_FR.ordersUrl, {
           waitUntil: "domcontentloaded",
         });
+        if (!response?.ok())
+          throw new Error("Order history HTTP request failed");
         await history.bringToFront();
         await checkHuman(history);
-        const text = await history
-          .locator(AMAZON_FR.selectors.body)
-          .innerText();
+        const [body] = await readElements(
+          history.locator(AMAZON_FR.selectors.body),
+        );
+        const lists = await readElements(
+          history.locator(AMAZON_FR.selectors.orders),
+        );
+        if (
+          AMAZON_FR.text.historyError.test(body?.text ?? "") ||
+          lists.length !== 1 ||
+          !lists[0].visible
+        ) {
+          throw new Error("Order history is unavailable or unrecognised");
+        }
+        const text = lists[0].text;
         return [...text.matchAll(AMAZON_FR.text.orderRef)]
           .filter(
             (match, index, matches) =>

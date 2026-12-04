@@ -37,6 +37,8 @@ The journal records the attempt before clicking, so a crash blocks the next run.
 A crash can leave a `.lock` directory; inspect history before removing that lock by hand.
 See [amazon-fr.ts](examples/amazon-fr.ts) for a review-first recipe; `PLACE_ORDER=1` enables submission.
 Only a human may set `HUMAN_CONFIRMED_RETRY=<transactionId>` after inspecting history.
+The recipe pauses for 3-D Secure before each click and rejects hidden or competing total/card evidence.
+Pending/error wording or an unconfirmed reference stops for human review; unreadable history returns `historyUnavailable: true`.
 
 ### The checkout browser
 
