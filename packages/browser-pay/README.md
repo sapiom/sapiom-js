@@ -17,8 +17,8 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 Opt in with `attachInterceptor(target, { ...options, diagnostics: { dir } })`.
 `blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`).
-Only matching main-page response HTML is saved in `dir` (0700), as `blocked-<timestamp>-<kind>.html` (0600); `path` names the saved file.
-Held placeholder forms and runs of 13 or more digits are masked. Diagnostics never save or log request bodies, request or response headers, or cookies.
+Only known-size main-page documents up to 256 KiB are inspected. Clean matching HTML is saved in a fresh private subdirectory (0700) under `dir`, as `blocked-<timestamp>-<kind>.html` (0600).
+Recoverable placeholder digits, 13+ digit runs, uncertain encodings, or save failures suppress the file; `blocked_page` still emits without `path`. Symlink directories are refused. Diagnostics never save or log request bodies, request or response headers, or cookies.
 Diagnostics also emit `headless_browser` when Chrome reports `HeadlessChrome`. Use plain headed Chrome for purchases.
 A `blocked_page` after Place order means the outcome is **unknown**. Check order history; never retry the order.
 

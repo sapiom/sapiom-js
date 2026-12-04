@@ -1,6 +1,11 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { classifyBlockedPage, type BlockedPageKind } from "./blocked-page.js";
+import {
+  classifyBlockedPage,
+  MAX_DIAGNOSTIC_BODY_BYTES,
+  type BlockedPageKind,
+} from "./blocked-page.js";
+import { isCleanDiagnosticEvidence } from "./diagnostic-evidence.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -330,7 +335,10 @@ interface Session {
 
 interface DiagnosticPage {
   mainFrameId: string;
-  documents: Map<string, { frameId: string; origin: string }>;
+  documents: Map<
+    string,
+    { frameId: string; origin: string; sizeAllowed: boolean }
+  >;
 }
 
 // Blank frames stay armed. Disarming about:blank and arming again on the
@@ -446,6 +454,7 @@ export async function attachInterceptor(
 class PaymentInterceptor {
   private readonly diagnosticPages = new Map<string, DiagnosticPage>();
   private lastDiagnosticTimestamp = 0;
+  private diagnosticDirectory?: Promise<string>;
   private readonly sessions = new Map<string, Session>();
   private readonly byTarget = new Map<string, Session>();
   private readonly enabledSessions = new Set<string>();
@@ -1857,6 +1866,7 @@ class PaymentInterceptor {
     page.documents.set(requestId, {
       frameId,
       origin: eventUrl(response.url, this.number),
+      sizeAllowed: diagnosticContentLengthAllowed(response.headers),
     });
   }
 
@@ -1869,7 +1879,9 @@ class PaymentInterceptor {
     page.documents.delete(requestId);
     if (
       event.method !== "Network.loadingFinished" ||
-      document?.frameId !== page.mainFrameId
+      document?.frameId !== page.mainFrameId ||
+      !document.sizeAllowed ||
+      !diagnosticSizeAllowed(event.params.encodedDataLength)
     )
       return;
     // Network bodies are available only after loading; this never pauses Fetch.
@@ -1890,30 +1902,34 @@ class PaymentInterceptor {
       if (!isRecord(response) || typeof response.body !== "string")
         throw new Error();
       if (this.closed || !this.diagnosticPages.has(sessionId)) return;
+      const encodedLimit =
+        response.base64Encoded === true
+          ? Math.ceil(MAX_DIAGNOSTIC_BODY_BYTES / 3) * 4
+          : MAX_DIAGNOSTIC_BODY_BYTES;
+      if (response.body.length > encodedLimit) return;
       const html =
         response.base64Encoded === true
           ? Buffer.from(response.body, "base64").toString("utf8")
           : response.body;
+      if (!diagnosticSizeAllowed(Buffer.byteLength(html, "utf8"))) return;
       const kind = classifyBlockedPage(html);
       if (!kind) return;
       let path: string | undefined;
       try {
-        const dir = this.options.diagnostics!.dir;
-        await mkdir(dir, { recursive: true, mode: 0o700 });
-        this.lastDiagnosticTimestamp = Math.max(
-          Date.now(),
-          this.lastDiagnosticTimestamp + 1,
-        );
-        const destination = resolve(
-          dir,
-          `blocked-${this.lastDiagnosticTimestamp}-${kind}.html`,
-        );
-        const masked = redactHeld(html, this.number).replace(
-          /\d{13,}/g,
-          (digits) => "•".repeat(digits.length),
-        );
-        await writeFile(destination, masked, { mode: 0o600, flag: "wx" });
-        path = destination;
+        if (isCleanDiagnosticEvidence(html, this.number)) {
+          const dir = await (this.diagnosticDirectory ??=
+            this.createDiagnosticDirectory());
+          this.lastDiagnosticTimestamp = Math.max(
+            Date.now(),
+            this.lastDiagnosticTimestamp + 1,
+          );
+          const destination = resolve(
+            dir,
+            `blocked-${this.lastDiagnosticTimestamp}-${kind}.html`,
+          );
+          await writeFile(destination, html, { mode: 0o600, flag: "wx" });
+          path = destination;
+        }
       } catch {
         this.warn("diagnostics step failed");
       }
@@ -1927,6 +1943,17 @@ class PaymentInterceptor {
     } catch {
       this.warn("diagnostics step failed");
     }
+  }
+
+  private async createDiagnosticDirectory(): Promise<string> {
+    const dir = this.options.diagnostics!.dir;
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    const parent = await lstat(dir);
+    if (parent.isSymbolicLink() || !parent.isDirectory()) throw new Error();
+    const privateDir = await mkdtemp(resolve(dir, "attach-"));
+    const info = await lstat(privateDir);
+    if (!info.isDirectory() || (info.mode & 0o777) !== 0o700) throw new Error();
+    return privateDir;
   }
 
   private emit(event: InterceptorEvent): void {
@@ -1948,6 +1975,29 @@ class PaymentInterceptor {
       // A listener must not break interception.
     }
   }
+}
+
+function diagnosticSizeAllowed(size: unknown): boolean {
+  return (
+    typeof size === "number" &&
+    Number.isSafeInteger(size) &&
+    size >= 0 &&
+    size <= MAX_DIAGNOSTIC_BODY_BYTES
+  );
+}
+
+function diagnosticContentLengthAllowed(headers: unknown): boolean {
+  if (!isRecord(headers)) return true;
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() !== "content-length") continue;
+    if (
+      typeof value !== "string" ||
+      !/^[0-9]{1,16}$/.test(value.trim()) ||
+      !diagnosticSizeAllowed(Number(value))
+    )
+      return false;
+  }
+  return true;
 }
 
 /**

@@ -1,13 +1,16 @@
 import {
   mkdtemp,
+  mkdir,
+  chmod,
   readFile,
   readdir,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -36,8 +39,28 @@ const FORMS = [
   "4242%2D4242%2D4242%2D4242",
   "4242\\u00204242\\u00204242\\u00204242",
   Array.from(NUMBER, (digit) => `\\u003${digit}`).join(""),
+  "4242\u00a04242\u00a04242\u00a04242",
+  "4242\n4242\n4242\n4242",
+  Array.from(NUMBER, (digit) => `&#${digit.charCodeAt(0)};`).join(""),
+  Array.from(NUMBER, (digit) => `&#x${digit.charCodeAt(0).toString(16)};`).join(
+    "",
+  ),
+  "4242&nbsp;4242&nbsp;4242&nbsp;4242",
+  "<span>4242</span><span>4242</span><span>4242</span><span>4242</span>",
+  '4242<span title="long > attribute">4242</span>4242<!-- long > comment -->4242',
+  '4242<span title="&quot; > long">4242</span>4242<span title="&quot; > long">4242</span>',
+  "4242<span data'junk>4242</span>4242<span data'junk>4242</span>",
+  Array.from(NUMBER, (digit) => `%${digit.charCodeAt(0).toString(16)}`).join(
+    "",
+  ),
+  "4242\\n4242\\n4242\\n4242",
+  Array.from(NUMBER, (digit) => `\\\\u003${digit}`).join(""),
+  "5555555555554444",
+  "5555\u00a05555\u00a05555\u00a04444",
+  "4242&nbsp4242&nbsp4242&nbsp4242",
 ];
-const HTML = `<h1>Toutes nos excuses</h1><a href="/ref=cs_503">Home</a><!-- automated access -->${FORMS.join(" | ")} | 5555555555554444 | 123456789012345678901234`;
+const HTML =
+  '<h1>Toutes nos excuses</h1><a href="/ref=cs_503">Home</a><!-- automated access -->';
 
 describe("opt-in diagnostics", () => {
   let root: string;
@@ -120,6 +143,7 @@ describe("opt-in diagnostics", () => {
     frameId = "main",
     type = "Document",
     sessionId = "page",
+    headers: Record<string, string> = {},
   ) {
     stub.emit({
       method: "Network.responseReceived",
@@ -131,7 +155,7 @@ describe("opt-in diagnostics", () => {
         response: {
           status: 200,
           url: "https://user:password@shop.example/place-order?token=secret#fragment",
-          headers: { "set-cookie": "secret-cookie" },
+          headers: { "set-cookie": "secret-cookie", ...headers },
         },
       },
     });
@@ -141,11 +165,12 @@ describe("opt-in diagnostics", () => {
     requestId = "document",
     sessionId = "page",
     failed = false,
+    encodedDataLength: unknown = Buffer.byteLength(HTML),
   ) {
     stub.emit({
       method: failed ? "Network.loadingFailed" : "Network.loadingFinished",
       sessionId,
-      params: { requestId },
+      params: { requestId, encodedDataLength },
     });
   }
 
@@ -244,7 +269,7 @@ describe("opt-in diagnostics", () => {
     expect(await readdir(root)).toEqual([]);
   });
 
-  it("saves only masked main-frame HTML with private permissions and an origin-only event", async () => {
+  it("saves clean main-frame HTML in a private attach directory with an origin-only event", async () => {
     await attach();
     await target();
     response();
@@ -271,12 +296,188 @@ describe("opt-in diagnostics", () => {
     const saved = await readFile(event.path, "utf8");
     expect((await stat(event.path)).mode & 0o777).toBe(0o600);
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect(dirname(event.path)).not.toBe(dir);
+    expect((await stat(dirname(event.path))).mode & 0o777).toBe(0o700);
     for (const form of FORMS) expect(saved).not.toContain(form);
     expect(saved).not.toMatch(/\d{13,}/);
-    expect(saved).toContain("•");
+    expect(saved).toBe(HTML);
     expect(saved).toContain("Toutes nos excuses");
     expect(saved).not.toContain("secret-cookie");
     expect(warnings).toEqual([]);
+  });
+
+  it.each(FORMS)(
+    "refuses evidence containing recoverable digits (%s)",
+    async (form) => {
+      await attach(true, (command) =>
+        command.method === "Network.getResponseBody"
+          ? { body: `${HTML}<p>${form}</p>` }
+          : undefined,
+      );
+      await target();
+      response();
+      complete();
+      await waitFor(
+        () => events.some((event) => event.type === "blocked_page"),
+        "pathless event",
+      );
+      expect(events).toEqual([
+        {
+          type: "blocked_page",
+          origin: "https://shop.example",
+          kind: "anti_bot",
+        },
+      ]);
+      expect(await readdir(root)).toEqual([]);
+      expect(warnings).toEqual([]);
+    },
+  );
+
+  it.each([undefined, -1, NaN, Infinity, 0.5, "100", 262145, 17 * 1024 * 1024])(
+    "skips unknown or oversized completion size %s without affecting requests",
+    async (size) => {
+      await attach();
+      await target();
+      response();
+      // Undefined is deliberately absent, rather than the helper's default.
+      stub.emit({
+        method: "Network.loadingFinished",
+        sessionId: "page",
+        params: { requestId: "document", encodedDataLength: size },
+      });
+      await barrier();
+      expect(
+        stub.commands.some(
+          (command) => command.method === "Network.getResponseBody",
+        ),
+      ).toBe(false);
+      expect(events).toEqual([]);
+    },
+  );
+
+  it.each(["262145", "17000000", "unknown", "-1", "12.5"])(
+    "refuses Content-Length %s despite small encoded size",
+    async (length) => {
+      await attach();
+      await target();
+      response("document", "main", "Document", "page", {
+        "Content-Length": length,
+      });
+      complete();
+      await barrier();
+      expect(
+        stub.commands.some(
+          (command) => command.method === "Network.getResponseBody",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it("does not classify or save a decoded body above the cap", async () => {
+    await attach(true, (command) =>
+      command.method === "Network.getResponseBody"
+        ? { body: HTML + "x".repeat(262144) }
+        : undefined,
+    );
+    await target();
+    response();
+    complete();
+    await barrier();
+    expect(events).toEqual([]);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("keeps payment interception after a body reply exceeds the transport cap", async () => {
+    await attach(true, (command) =>
+      command.method === "Network.getResponseBody"
+        ? { body: "x".repeat(17 * 1024 * 1024) }
+        : undefined,
+    );
+    await target();
+    response();
+    complete();
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (command) => command.method === "Network.getResponseBody",
+        ),
+      "body requested",
+    );
+    await barrier();
+    expect(events).toEqual([]);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it("saves privately under an existing 0755 directory", async () => {
+    await mkdir(dir, { mode: 0o755 });
+    await chmod(dir, 0o755);
+    await attach();
+    await target();
+    response();
+    complete();
+    await waitFor(
+      () => events.some((event) => event.type === "blocked_page"),
+      "private evidence",
+    );
+    const event = events.find((event) => event.type === "blocked_page");
+    if (event?.type !== "blocked_page" || !event.path)
+      throw new Error("missing evidence");
+    expect((await stat(dirname(event.path))).mode & 0o777).toBe(0o700);
+    expect((await stat(event.path)).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses a symlink evidence directory", async () => {
+    const outside = join(root, "outside");
+    await mkdir(outside);
+    await symlink(outside, dir);
+    await attach();
+    await target();
+    response();
+    complete();
+    await waitFor(
+      () => events.some((event) => event.type === "blocked_page"),
+      "refused symlink",
+    );
+    expect(events).toEqual([
+      {
+        type: "blocked_page",
+        origin: "https://shop.example",
+        kind: "anti_bot",
+      },
+    ]);
+    expect(await readdir(outside)).toEqual([]);
+    expect(warnings).toEqual([["diagnostics step failed"]]);
+  });
+
+  it("refuses a private subdirectory without mode 0700", async () => {
+    await mkdir(dir, { mode: 0o700 });
+    await attach();
+    await target();
+    const priorMask = process.umask(0o777);
+    try {
+      response();
+      complete();
+      await waitFor(
+        () => events.some((event) => event.type === "blocked_page"),
+        "refused permissions",
+      );
+    } finally {
+      process.umask(priorMask);
+    }
+    expect(events).toEqual([
+      {
+        type: "blocked_page",
+        origin: "https://shop.example",
+        kind: "anti_bot",
+      },
+    ]);
+    expect(warnings).toEqual([["diagnostics step failed"]]);
+    for (const child of await readdir(dir)) {
+      const path = join(dir, child);
+      expect((await stat(path)).mode & 0o777).not.toBe(0o700);
+      await chmod(path, 0o700);
+      expect(await readdir(path)).toEqual([]);
+    }
   });
 
   it("ignores subframes, iframe targets, non-documents, failed loads, and unrelated completions", async () => {

@@ -15,10 +15,15 @@ function serverFrame(payload: Buffer): Buffer {
   if (payload.length < 126) {
     return Buffer.concat([Buffer.from([0x81, payload.length]), payload]);
   }
-  const header = Buffer.alloc(4);
+  const header = Buffer.alloc(payload.length < 65_536 ? 4 : 10);
   header[0] = 0x81;
-  header[1] = 126;
-  header.writeUInt16BE(payload.length, 2);
+  if (payload.length < 65_536) {
+    header[1] = 126;
+    header.writeUInt16BE(payload.length, 2);
+  } else {
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
+  }
   return Buffer.concat([header, payload]);
 }
 
@@ -152,28 +157,93 @@ describe("CdpConnection", () => {
     }
   });
 
-  it("rejects pending calls when a frame claims to exceed the size cap", async () => {
+  it("rejects an invalid websocket length that cannot be represented safely", async () => {
     const stub = await listen();
     try {
       const connection = await CdpConnection.connect(stub.url);
       const socket = await stub.onceSocket;
-      const pending = connection.send(
-        "Fetch.getRequestPostData",
-        {},
-        undefined,
-        30_000,
-      );
+      const pending = connection.send("Runtime.evaluate", {}, undefined, 2_000);
       const header = Buffer.alloc(10);
       header[0] = 0x81;
       header[1] = 127;
-      header.writeBigUInt64BE(BigInt(32 * 1024 * 1024), 2);
+      header.writeBigUInt64BE(1n << 63n, 2);
       socket.write(header);
-      await expect(pending).rejects.toThrow(/size cap|CDP/);
-      connection.close();
+      await expect(pending).rejects.toThrow(
+        "CDP websocket frame length is invalid",
+      );
     } finally {
       await stub.close();
     }
   });
+
+  it.each([false, true])(
+    "drains an oversized reply (fragmented=%s) while other commands and events continue",
+    async (fragmented) => {
+      const stub = await listen();
+      let connection: CdpConnection | undefined;
+      try {
+        connection = await CdpConnection.connect(stub.url);
+        const socket = await stub.onceSocket;
+        const events: string[] = [];
+        connection.onEvent((event) => events.push(event.method));
+        const discarded = connection
+          .send("Network.getResponseBody", {}, undefined, 500)
+          .catch((error: unknown) => error);
+        const payment = connection.send(
+          "Fetch.continueRequest",
+          {},
+          undefined,
+          2_000,
+        );
+        if (fragmented) {
+          const first = serverFrame(Buffer.alloc(9 * 1024 * 1024, 120));
+          first[0] = 0x01;
+          const middle = serverFrame(Buffer.alloc(9 * 1024 * 1024, 120));
+          middle[0] = 0x00;
+          const last = serverFrame(Buffer.from("discarded tail"));
+          last[0] = 0x80;
+          socket.write(first);
+          socket.write(middle);
+          socket.write(Buffer.from([0x89, 0x00]));
+          socket.write(last);
+        } else {
+          socket.write(serverFrame(Buffer.alloc(17 * 1024 * 1024, 120)));
+        }
+        socket.write(
+          serverFrame(
+            Buffer.from(
+              JSON.stringify({
+                method: "Network.loadingFinished",
+                params: { requestId: "next" },
+              }),
+            ),
+          ),
+        );
+        socket.write(
+          serverFrame(
+            Buffer.from(JSON.stringify({ id: 2, result: { continued: true } })),
+          ),
+        );
+        await expect(payment).resolves.toEqual({ continued: true });
+        expect(events).toEqual(["Network.loadingFinished"]);
+        expect(await discarded).toMatchObject({
+          name: "CdpCommandError",
+          method: "Network.getResponseBody",
+          timedOut: true,
+        });
+        const later = connection.send("Runtime.evaluate", {}, undefined, 2_000);
+        socket.write(
+          serverFrame(
+            Buffer.from(JSON.stringify({ id: 3, result: { value: 7 } })),
+          ),
+        );
+        await expect(later).resolves.toEqual({ value: 7 });
+      } finally {
+        connection?.close();
+        await stub.close();
+      }
+    },
+  );
 });
 
 describe("CdpConnection discovery", () => {
