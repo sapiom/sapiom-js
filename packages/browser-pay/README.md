@@ -16,7 +16,7 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 ## Diagnostics
 
 Opt in with `attachInterceptor(target, { ...options, diagnostics: { dir } })`.
-`blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`).
+`blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`). Script markers use executable classic or module scripts; data blocks are ignored. Cloudflare configuration text also requires challenge structure.
 Only known-size main-page documents up to 256 KiB are inspected. Each match saves a derived JSON note in a fresh private subdirectory (0700), as `blocked-<timestamp>-<kind>.json` (exclusive, 0600). The raw page is never saved.
 Notes contain only `kind`, `origin`, `httpStatus`, named `matchedMarkers`, raw-body `bytes`, and raw-body `sha256` for comparison with your own capture. No page text, title, excerpt, or script content is saved.
 Save failures omit `path`; `blocked_page` still emits. Symlink directories are refused. Diagnostics never save or log request bodies, request or response headers, or cookies.

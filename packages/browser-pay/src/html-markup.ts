@@ -110,6 +110,42 @@ const VOID_ELEMENTS = new Set([
   "wbr",
 ]);
 
+const JAVASCRIPT_MIME_TYPES = new Set([
+  "application/ecmascript",
+  "application/javascript",
+  "application/x-ecmascript",
+  "application/x-javascript",
+  "text/ecmascript",
+  "text/javascript",
+  "text/javascript1.0",
+  "text/javascript1.1",
+  "text/javascript1.2",
+  "text/javascript1.3",
+  "text/javascript1.4",
+  "text/javascript1.5",
+  "text/jscript",
+  "text/livescript",
+  "text/x-ecmascript",
+  "text/x-javascript",
+]);
+
+function isExecutableScript(attributes: ReadonlyMap<string, string>): boolean {
+  const type = attributes.get("type");
+  if (type === "module") return true;
+  if (attributes.has("nomodule")) return false;
+  if (type === undefined) {
+    const language = attributes.get("language");
+    return !language || JAVASCRIPT_MIME_TYPES.has(`text/${language}`);
+  }
+  if (type === "") return true;
+  let start = 0;
+  let end = type.length;
+  while (start < end && /[\t\n\f\r ]/.test(type[start])) start++;
+  while (end > start && /[\t\n\f\r ]/.test(type[end - 1])) end--;
+  // HTML accepts MIME essence strings, not MIME parameters or padded module.
+  return JAVASCRIPT_MIME_TYPES.has(type.slice(start, end));
+}
+
 export function scanPageMarkup(html: string): PageMarkup {
   const lower = html.replace(/[A-Z]/g, (char) => char.toLowerCase());
   const page: PageMarkup = {
@@ -219,6 +255,10 @@ export function scanPageMarkup(html: string): PageMarkup {
         attributes.set(attribute, decodeHtmlEntities(value).toLowerCase());
       if (attributeCursor === nameStart) attributeCursor++;
     }
+    if (name === "script" && !isExecutableScript(attributes)) {
+      cursor = contentEnd;
+      continue;
+    }
     const hidden =
       attributes.has("hidden") ||
       attributes.get("aria-hidden") === "true" ||
@@ -233,6 +273,7 @@ export function scanPageMarkup(html: string): PageMarkup {
       hidden: hidden || hiddenAncestors > 0,
       cloudflareOptions:
         name === "script" &&
+        !attributes.has("src") &&
         /\bwindow\._cf_chl_opt\s*=/.test(lower.slice(cursor, contentEnd)),
     });
     if (name === "title")

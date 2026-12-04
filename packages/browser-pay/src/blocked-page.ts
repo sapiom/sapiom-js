@@ -44,11 +44,15 @@ const BLOCKED_PAGE_MARKERS: ReadonlyArray<{
     name: "cloudflare_challenge",
     kind: "challenge",
     matches: ({ tags, challengeTitle }) =>
-      tags.some(
-        (tag) =>
-          /^(?:cf-chl-|cf-chl_)/.test(tag.attributes.get("id") ?? "") ||
-          tag.cloudflareOptions,
+      tags.some((tag) =>
+        /^(?:cf-chl-|cf-chl_)/.test(tag.attributes.get("id") ?? ""),
       ) ||
+      (tags.some((tag) => tag.cloudflareOptions) &&
+        tags.some(
+          (tag) =>
+            tag.name === "script" &&
+            (tag.attributes.get("src") ?? "").includes("/challenge-platform/"),
+        )) ||
       (challengeTitle &&
         tags.some(
           (tag) =>

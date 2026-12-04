@@ -46,9 +46,10 @@ describe("classifyBlockedPage", () => {
       undefined,
     ],
     ["<title>Just a moment…</title>", undefined],
+    ["<script>window._cf_chl_opt = { cType: 'managed' };</script>", undefined],
     [
-      "<script>window._cf_chl_opt = { cType: 'managed' };</script>",
-      "challenge",
+      "<title>Just a moment...</title><script>window._cf_chl_opt = {};</script>",
+      undefined,
     ],
     ['<form id="cf-chl-form" action="/verify">Verify</form>', "challenge"],
     [
@@ -94,6 +95,132 @@ describe("classifyBlockedPage", () => {
     ["", undefined],
   ])("classifies %s as %s", (html, expected) => {
     expect(classifyBlockedPage(html)).toBe(expected);
+  });
+
+  const challengeLoader =
+    '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>';
+  const options = 'window._cf_chl_opt = { cType: "managed" };';
+
+  it.each([
+    "application/ld+json",
+    "application/json",
+    "text/plain",
+    "importmap",
+    "speculationrules",
+    "text/template",
+    "text/x-handlebars-template",
+    "application/unknown",
+    "javascript",
+    "text/javascript; charset=utf-8",
+    " module ",
+    " ",
+    "\u00a0text/javascript\u00a0",
+  ])("ignores non-executable script bodies of type %s", (type) => {
+    const html = `<title>Shop</title><button>Add to cart</button><script type="${type}">${options}</script>`;
+    expect(classifyBlockedPage(html)).toBeUndefined();
+    expect(classifyBlockedPage(html + challengeLoader)).toBeUndefined();
+    expect(
+      classifyBlockedPage(
+        `<script type="${type}" id="cf-chl-widget">${options}</script>`,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("ignores Cloudflare configuration quoted in product JSON-LD", () => {
+    const html = `<script type="application/ld+json">${JSON.stringify({
+      "@type": "Product",
+      description: `Configure ${options} on a challenge page`,
+    })}</script>`;
+    expect(classifyBlockedPage(html + challengeLoader)).toBeUndefined();
+  });
+
+  it.each([
+    "",
+    'type=""',
+    'type="module"',
+    'type="MoDuLe"',
+    'type="module" nomodule',
+    'type="text/javascript"',
+    'type=" \tTEXT/JAVASCRIPT\r\n"',
+    'type="text/java&#115;cript"',
+    ...[
+      "application/ecmascript",
+      "application/javascript",
+      "application/x-ecmascript",
+      "application/x-javascript",
+      "text/ecmascript",
+      "text/javascript1.0",
+      "text/javascript1.1",
+      "text/javascript1.2",
+      "text/javascript1.3",
+      "text/javascript1.4",
+      "text/javascript1.5",
+      "text/jscript",
+      "text/livescript",
+      "text/x-ecmascript",
+      "text/x-javascript",
+    ].map((type) => `type="${type}"`),
+    'language="javascript"',
+    'language=""',
+    'type="" language="unknown"',
+  ])(
+    "requires challenge structure with executable script options (%s)",
+    (attributes) => {
+      const html = `<script ${attributes}>${options}</script>`;
+      expect(classifyBlockedPage(html)).toBeUndefined();
+      expect(classifyBlockedPage(html + challengeLoader)).toBe("challenge");
+    },
+  );
+
+  it.each([
+    'src="/shop.js"',
+    'src=""',
+    "nomodule",
+    'language="unknown"',
+    'language="javascript "',
+    'language=" javascript"',
+  ])("ignores non-running inline script content (%s)", (attributes) => {
+    expect(
+      classifyBlockedPage(
+        `<script ${attributes}>${options}</script>` + challengeLoader,
+      ),
+    ).toBeUndefined();
+  });
+
+  it.each(["application/ld+json", "text/plain", "importmap", "unknown"])(
+    "ignores non-executable challenge-platform scripts (%s)",
+    (type) => {
+      expect(
+        classifyBlockedPage(
+          `<script>${options}</script><script type="${type}" src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>`,
+        ),
+      ).toBeUndefined();
+      expect(
+        classifyBlockedPage(
+          `<title>Just a moment...</title><script type="${type}" src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>`,
+        ),
+      ).toBeUndefined();
+    },
+  );
+
+  it("recognizes a real-shaped Cloudflare managed challenge", () => {
+    expect(
+      classifyBlockedPage(
+        readFileSync(
+          join(__dirname, "fixtures/cloudflare-challenge.html"),
+          "utf8",
+        ),
+      ),
+    ).toBe("challenge");
+  });
+
+  it("ignores an unknown script type containing a long whitespace run", () => {
+    expect(
+      classifyBlockedPage(
+        `<script type="text/javascript${" ".repeat(120_000)}x">${options}</script>` +
+          challengeLoader,
+      ),
+    ).toBeUndefined();
   });
 
   it.each([
