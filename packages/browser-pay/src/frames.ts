@@ -220,7 +220,8 @@ export class ElementNotFoundError extends Error {
  * non-interactive, non-embedded descendant.
  * Does not run or inspect page script, so script that cancels or stops events is
  * out of scope, as is anything inside a closed shadow root, which page script
- * cannot see. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
+ * cannot see, and roles or disabled state a custom element sets only through
+ * ElementInternals, which are not attributes. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
  * dispatches input. Searches in DOM/frame order within one deadline.
  */
 export async function findInFrames(

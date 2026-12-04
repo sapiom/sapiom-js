@@ -21,7 +21,8 @@ and hit test through every frame, including OOPIFs, lands on the candidate or a
 non-interactive, non-embedded descendant.
 It does not run or inspect page script, so script that cancels or stops events
 is out of scope, as is anything inside a closed shadow root, which page script
-cannot see.
+cannot see, and a role or disabled state that a custom element sets only through
+ElementInternals, which are not attributes.
 Embedded, disabled, covered, clipped, or pointer-blocked matches are skipped
 in DOM/frame order, within one deadline.
 Without Chrome CDP access, discovery fails closed with `ElementNotFoundError`.
