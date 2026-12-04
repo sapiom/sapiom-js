@@ -10,7 +10,12 @@
  * A 3-D Secure challenge pauses driving for up to two minutes; timeout stops.
  */
 import { resolve } from "node:path";
-import { chromium, type Locator, type Page } from "playwright";
+import {
+  chromium,
+  type ElementHandle,
+  type Locator,
+  type Page,
+} from "playwright";
 import {
   assertBeforeSubmit,
   attachInterceptor,
@@ -42,6 +47,11 @@ const AMAZON_FR = {
     confirmationRef:
       "h1 ~ p, #orderConfirmation .order-number, #orderConfirmation .order-id",
     orders: "#yourOrders, #ordersContainer, .your-orders-content",
+    emptyOrders: '#orders-empty, .no-orders, [data-testid="empty-orders"]',
+    loadedOrders:
+      '#yourOrders[role="list"][aria-busy="false"], #ordersContainer[role="list"][aria-busy="false"], .orders-list[aria-busy="false"]',
+    orderEntry: '.order-card, .order, [role="listitem"]',
+    busy: '[aria-busy="true"]',
     captcha: '#captchacharacters, form[action*="validateCaptcha"]',
     signIn: '#ap_email, #ap_password, #auth-mfa-otpcode, input[name="code"]',
   },
@@ -60,7 +70,10 @@ const AMAZON_FR = {
     nonTotal: /subtotal|sous.total|promo|savings|discount|[ée]conom|remise/i,
     previousRef: /\b(?:previous|earlier|old|ancienne?|pr[ée]c[ée]dente?)\b/i,
     historyError:
-      /\b(?:error|unavailable|problem|erreur|indisponible|probl[èe]me)\b/i,
+      /\b(?:error|failed|unavailable|problem|erreur|indisponible|probl[èe]me)\b|could not retrieve|couldn['’]t retrieve|unable to (?:load|retrieve)|impossible de (?:charger|r[ée]cup[ée]rer)|(?:pas pu|[ée]chec du) (?:charg|r[ée]cup)/i,
+    historyLoading: /\b(?:loading|retrieving|chargement|r[ée]cup[ée]ration)\b/i,
+    emptyOrders:
+      /\bno (?:new )?orders\b|\byou (?:have no orders|have not placed any orders|haven['’]t placed any orders)\b|\baucune (?:nouvelle )?commande\b|vous n['’]avez pas (?:de commande|pass[ée] de commande)/i,
   },
   outcomes: [
     {
@@ -108,31 +121,42 @@ function required(name: string): string {
   return value;
 }
 
-async function readElements(locator: Locator) {
+type PinnedElement = ElementHandle<Node>;
+
+async function readElements(
+  locator: Locator,
+  pinned?: PinnedElement,
+  clickTarget?: PinnedElement,
+) {
   const snapshot = () =>
     locator.evaluateAll(
-      (
-        elements,
-        { confirmationHeading, confirmationSibling, captcha, signIn },
-      ) => {
-        const visible = (element: Element): boolean => {
-          const bounds = element.getBoundingClientRect();
-          if (bounds.width <= 0 || bounds.height <= 0) return false;
-          for (
-            let node: Element | null = element;
-            node;
-            node = node.parentElement
-          ) {
-            const style = getComputedStyle(node);
-            if (
-              node.hasAttribute("hidden") ||
-              style.display === "none" ||
-              style.visibility !== "visible" ||
-              Number(style.opacity) === 0
-            )
-              return false;
-          }
-          return true;
+      (elements, { selectors, pinned, clickTarget }) => {
+        const { confirmationHeading, confirmationSibling, captcha, signIn } =
+          selectors;
+        const receivesHit = (
+          element: Element,
+          bounds = element.getBoundingClientRect(),
+        ): boolean => {
+          const hit = document.elementFromPoint(
+            bounds.x + bounds.width / 2,
+            bounds.y + bounds.height / 2,
+          );
+          return element.isConnected && hit !== null && element.contains(hit);
+        };
+        const visible = (
+          element: Element,
+          bounds = element.getBoundingClientRect(),
+        ): boolean => {
+          if (
+            !element.checkVisibility({
+              checkOpacity: true,
+              checkVisibilityCSS: true,
+            }) ||
+            bounds.width <= 0 ||
+            bounds.height <= 0
+          )
+            return false;
+          return receivesHit(element, bounds);
         };
         const text = (element: Element): string => {
           const walker = document.createTreeWalker(
@@ -142,7 +166,12 @@ async function readElements(locator: Locator) {
           const parts: string[] = [];
           while (walker.nextNode()) {
             const node = walker.currentNode;
-            if (node.parentElement && visible(node.parentElement)) {
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            if (
+              node.parentElement &&
+              visible(node.parentElement, range.getBoundingClientRect())
+            ) {
               parts.push(node.textContent ?? "");
             }
           }
@@ -154,6 +183,29 @@ async function readElements(locator: Locator) {
             heading = heading.previousElementSibling;
           return {
             visible: visible(element),
+            pinned: !pinned || element === pinned,
+            receivesClick:
+              !clickTarget ||
+              (clickTarget instanceof Element && receivesHit(clickTarget)),
+            busy: Boolean(
+              element.closest(selectors.busy) ||
+              element.querySelector(selectors.busy),
+            ),
+            emptyOrders:
+              (element.matches(selectors.emptyOrders) && visible(element)) ||
+              Array.from(element.querySelectorAll(selectors.emptyOrders)).some(
+                (node) => visible(node),
+              ),
+            loadedEmptyOrders: [
+              element,
+              ...Array.from(element.querySelectorAll(selectors.loadedOrders)),
+            ].some(
+              (node) =>
+                node.matches(selectors.loadedOrders) &&
+                visible(node) &&
+                !node.querySelector(selectors.orderEntry) &&
+                !text(node),
+            ),
             humanControls: Boolean(
               document.querySelector(captcha) || document.querySelector(signIn),
             ),
@@ -166,7 +218,7 @@ async function readElements(locator: Locator) {
           };
         });
       },
-      AMAZON_FR.selectors,
+      { selectors: AMAZON_FR.selectors, pinned, clickTarget },
     );
   try {
     return await snapshot();
@@ -177,11 +229,23 @@ async function readElements(locator: Locator) {
   }
 }
 
-async function checkoutText(page: Page, selectors: string[]): Promise<string> {
-  const candidates = await readElements(page.locator(selectors.join(", ")));
+async function checkoutText(
+  page: Page,
+  selectors: string[],
+  pinned?: PinnedElement,
+  clickTarget?: PinnedElement,
+) {
+  const locator = page.locator(selectors.join(", "));
+  const elements = pinned ? [pinned] : await locator.elementHandles();
+  if (elements.length !== 1)
+    throw new HumanRequired("Checkout evidence is missing or competing");
+  const element = elements[0];
+  const candidates = await readElements(locator, element, clickTarget);
   if (
     candidates.length !== 1 ||
     !candidates[0].visible ||
+    !candidates[0].pinned ||
+    !candidates[0].receivesClick ||
     !candidates[0].text ||
     candidates[0].text.replace(/\s/g, "") !==
       candidates[0].innerText.replace(/\s/g, "")
@@ -190,7 +254,7 @@ async function checkoutText(page: Page, selectors: string[]): Promise<string> {
       "Checkout evidence is missing, hidden or competing",
     );
   }
-  return candidates[0].innerText;
+  return { element, text: candidates[0].innerText };
 }
 
 async function main(): Promise<void> {
@@ -258,17 +322,34 @@ async function main(): Promise<void> {
     return target;
   };
 
-  const click = async (page: Page, locator: Locator): Promise<void> => {
+  const click = async (
+    page: Page,
+    locator: Locator,
+    validate?: (target: PinnedElement) => Promise<void>,
+  ): Promise<void> => {
     const target = await prepareClick(page, locator);
+    const receivesClick = await target.evaluate((element) => {
+      const bounds = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(
+        bounds.x + bounds.width / 2,
+        bounds.y + bounds.height / 2,
+      );
+      return element.isConnected && hit !== null && element.contains(hit);
+    });
+    if (!receivesClick)
+      throw new HumanRequired(
+        "Checkout control is covered; inspect the window",
+      );
+    await validate?.(target);
     if (challenge.status !== "idle") {
       await waitForChallenge();
       throw new HumanRequired(
         "Checkout changed before dispatch; inspect the window",
       );
     }
-    // A challenge can still start in the CDP check-to-dispatch window. Force skips
-    // actionability waits after the trial; the bounded dispatch is never retried.
-    await target.click({ force: true, timeout: 1_000 });
+    // DOM or challenge state can change in the final CDP check-to-dispatch
+    // window, including normal click's bounded wait. Failed clicks never retry.
+    await target.click({ timeout: 1_000 });
   };
 
   const settle = async (page: Page): Promise<void> => {
@@ -365,10 +446,9 @@ async function main(): Promise<void> {
     }
     await page.bringToFront();
     await checkHuman(page);
-    const seen = {
-      totalText: await checkoutText(page, AMAZON_FR.selectors.total),
-      cardText: await checkoutText(page, AMAZON_FR.selectors.card),
-    };
+    const total = await checkoutText(page, AMAZON_FR.selectors.total);
+    const card = await checkoutText(page, AMAZON_FR.selectors.card);
+    const seen = { totalText: total.text, cardText: card.text };
     await checkHuman(page);
     if (AMAZON_FR.text.nonTotal.test(seen.totalText)) {
       throw new HumanRequired(
@@ -399,7 +479,29 @@ async function main(): Promise<void> {
       journalDir: process.env.JOURNAL_DIR ?? resolve(".browser-pay-orders"),
       humanConfirmedRetry: process.env.HUMAN_CONFIRMED_RETRY === transactionId,
       submit: async () => {
-        await click(page, placeOrder);
+        await click(page, placeOrder, async (target) => {
+          const [currentTotal, currentCard] = await Promise.all([
+            checkoutText(
+              page,
+              AMAZON_FR.selectors.total,
+              total.element,
+              target,
+            ),
+            checkoutText(page, AMAZON_FR.selectors.card, card.element, target),
+          ]);
+          const current = {
+            totalText: currentTotal.text,
+            cardText: currentCard.text,
+          };
+          assertBeforeSubmit(approved, current);
+          if (
+            current.totalText !== seen.totalText ||
+            current.cardText !== seen.cardText
+          )
+            throw new HumanRequired(
+              "Checkout evidence changed; inspect the window",
+            );
+        });
       },
       readOutcome: async (): Promise<PlaceOutcome> => {
         await page.waitForLoadState("domcontentloaded");
@@ -455,12 +557,24 @@ async function main(): Promise<void> {
         );
         if (
           AMAZON_FR.text.historyError.test(body?.text ?? "") ||
+          AMAZON_FR.text.historyLoading.test(body?.text ?? "") ||
+          body?.busy ||
           lists.length !== 1 ||
-          !lists[0].visible
+          !lists[0].visible ||
+          lists[0].busy
         ) {
           throw new Error("Order history is unavailable or unrecognised");
         }
         const text = lists[0].text;
+        if (
+          !text.match(AMAZON_FR.text.orderRef) &&
+          !AMAZON_FR.text.emptyOrders.test(text) &&
+          !lists[0].emptyOrders &&
+          !lists[0].loadedEmptyOrders
+        )
+          throw new Error(
+            "Order history has no recognised loaded or empty state",
+          );
         return [...text.matchAll(AMAZON_FR.text.orderRef)]
           .filter(
             (match, index, matches) =>
