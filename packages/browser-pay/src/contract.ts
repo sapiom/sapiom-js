@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+
+import type { PlaceholderBlobHashes } from "./adyen-blobs.js";
 import { isRecord } from "./guards.js";
 
 export interface RelayHttpRequest {
@@ -13,8 +15,23 @@ export interface RelayRequest {
   /** Omitted when the request matched no relay profile; the relay then sends it to its own URL. */
   profileId?: string;
   pageOrigin: string;
+  /**
+   * The top-level page's origin and path (`location.origin + location.pathname`),
+   * never its query or fragment. Omitted when it can't be read, isn't on
+   * `pageOrigin`, or holds the placeholder. The relay uses it to refuse a
+   * payment from a checkout other than the purchase's (`checkout_mismatch`).
+   */
+  pageUrl?: string;
   request: RelayHttpRequest;
   idempotencyKey: string;
+  /**
+   * Sent only with the `adyen-checkout` profile: the merchant's Adyen client
+   * key, which the relay uses to encrypt the real card in place of the four
+   * `paymentMethod.encrypted*` fields the page encrypted for the placeholder.
+   * A Pay also carries the sha256 hex of each blob the page's secured fields
+   * produced, so the relay swaps only the blobs seen in this browser.
+   */
+  adyen?: { clientKey: string; placeholderBlobHashes?: PlaceholderBlobHashes };
 }
 
 export interface RelayedHttpResponse {
@@ -32,6 +49,8 @@ export type RelayResponse =
       reason: string;
       retryable?: boolean;
       requestId?: string;
+      /** The relay's next step for the agent. Kept only when a non-empty string. */
+      message?: string;
     }
   | { outcome: "unknown" };
 
@@ -75,6 +94,7 @@ export function parseRelayResponse(value: unknown): RelayResponse {
     }
     const retryable = value.retryable;
     const requestId = value.requestId;
+    const message = value.message;
     return {
       outcome: "refused",
       reason: value.reason,
@@ -82,6 +102,7 @@ export function parseRelayResponse(value: unknown): RelayResponse {
       ...(typeof requestId === "string" && requestId.length > 0
         ? { requestId }
         : {}),
+      ...(typeof message === "string" && message.length > 0 ? { message } : {}),
     };
   }
   if (value.outcome !== "relayed" || !isRecord(value.response)) {
@@ -109,5 +130,93 @@ export function parseRelayResponse(value: unknown): RelayResponse {
       ...(setCookies ? { setCookies } : {}),
       body: response.body,
     },
+  };
+}
+
+/** Adyen `resultCode`s after a payment. `unknown` is any other answer, or none readable. */
+export const ADYEN_RESULT_CODES = [
+  "Authorised",
+  "Refused",
+  "Error",
+  "Cancelled",
+  "Pending",
+  "Received",
+  "RedirectShopper",
+  "IdentifyShopper",
+  "ChallengeShopper",
+] as const;
+
+export type AdyenResultCode = (typeof ADYEN_RESULT_CODES)[number] | "unknown";
+
+/**
+ * Codes asking the shopper for 3-D Secure. The page's agent completes it; the
+ * final code comes in the answer to the page's `/payments/details` call.
+ */
+export function isAdyenActionResult(code: AdyenResultCode): boolean {
+  return (
+    code === "RedirectShopper" ||
+    code === "IdentifyShopper" ||
+    code === "ChallengeShopper"
+  );
+}
+
+export interface AdyenResultRequest {
+  injectionRef: string;
+  resultCode: AdyenResultCode;
+  pspReference?: string;
+}
+
+/**
+ * The backend's answer to a reported result. `pending` means it changed
+ * nothing: the code was not final. `refused` carries the error body's `code`,
+ * for example `RESULT_CONFLICT` when another result was already recorded.
+ */
+export type AdyenResultResponse =
+  | { outcome: AdyenResultOutcome; resultCode: string }
+  | { outcome: "refused"; status: number; code: string; retryable?: boolean };
+
+/** `recorded`: the backend stored the result but completion is off or dry-run. */
+type AdyenResultOutcome = "completed" | "failed" | "pending" | "recorded";
+
+function isAdyenResultOutcome(value: unknown): value is AdyenResultOutcome {
+  return (
+    value === "completed" ||
+    value === "failed" ||
+    value === "pending" ||
+    value === "recorded"
+  );
+}
+
+export function parseAdyenResultResponse(
+  value: unknown,
+): Extract<AdyenResultResponse, { resultCode: string }> {
+  if (
+    !isRecord(value) ||
+    typeof value.resultCode !== "string" ||
+    !isAdyenResultOutcome(value.outcome)
+  ) {
+    throw new Error("Adyen result report returned an unreadable response");
+  }
+  return {
+    outcome: value.outcome,
+    resultCode: value.resultCode,
+  };
+}
+
+/** A refusal's `code`, or `undefined` when the error body has none. */
+export function adyenResultRefusal(
+  status: number,
+  value: unknown,
+): Extract<AdyenResultResponse, { outcome: "refused" }> | undefined {
+  if (!isRecord(value) || typeof value.code !== "string" || !value.code) {
+    return undefined;
+  }
+  return {
+    outcome: "refused",
+    status,
+    code: value.code,
+    ...(typeof value.retryable === "boolean"
+      ? { retryable: value.retryable }
+      : {}),
   };
 }
