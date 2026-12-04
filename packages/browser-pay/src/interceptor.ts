@@ -352,11 +352,18 @@ type InflightPhase =
   | { status: "continuing"; done: Promise<void> }
   | { status: "done" };
 
+interface ChallengeObservation {
+  origin: string;
+  start: boolean;
+  end: boolean;
+}
+
 interface Inflight {
   key: string;
   sessionId: string;
   requestId: string;
   phase: InflightPhase;
+  challenge?: ChallengeObservation;
 }
 
 interface PausedRequest {
@@ -1061,7 +1068,7 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
-    this.observeChallenge(request, read.body);
+    entry.challenge = this.readChallenge(request, read.body);
     const adyen =
       read.kind === "miss" && isAdyenSecuredFieldsPayment(read.body);
     // A watched redirect already belongs to its original challenge.
@@ -1546,7 +1553,10 @@ class PaymentInterceptor {
     }
   }
 
-  private observeChallenge(request: PausedRequest, body: string): void {
+  private readChallenge(
+    request: PausedRequest,
+    body: string,
+  ): ChallengeObservation | undefined {
     if (this.closed || request.method.toUpperCase() !== "POST") return;
     const contentType = headerValue(request.headers, "content-type")
       ?.split(";", 1)[0]
@@ -1566,9 +1576,22 @@ class PaymentInterceptor {
     const names = new Set(
       [...new URLSearchParams(body).keys()].map((name) => name.toLowerCase()),
     );
-    const origin = eventUrl(request.url, this.number);
-    if (CHALLENGE_FIELDS.some((fields) => names.has(fields.start))) {
-      if (this.challenge) return;
+    return {
+      origin: eventUrl(request.url, this.number),
+      start: CHALLENGE_FIELDS.some((fields) => names.has(fields.start)),
+      end: CHALLENGE_FIELDS.some((fields) => names.has(fields.end)),
+    };
+  }
+
+  private observeChallenge({ origin, start, end }: ChallengeObservation): void {
+    if (this.closed) return;
+    if (this.challenge) {
+      if (!end) return;
+      clearTimeout(this.challenge.timer);
+      this.challenge = undefined;
+      this.emit({ type: "challenge_ended", origin });
+    } else if (start && !end) {
+      // Mixed start/end forms while idle cannot establish a new challenge.
       const timer = setTimeout(() => {
         const open = this.challenge;
         this.challenge = undefined;
@@ -1578,13 +1601,6 @@ class PaymentInterceptor {
       }, this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS);
       this.challenge = { acsOrigin: origin, timer };
       this.emit({ type: "challenge", origin });
-    } else if (
-      this.challenge &&
-      CHALLENGE_FIELDS.some((fields) => names.has(fields.end))
-    ) {
-      clearTimeout(this.challenge.timer);
-      this.challenge = undefined;
-      this.emit({ type: "challenge_ended", origin });
     }
   }
 
@@ -1694,6 +1710,7 @@ class PaymentInterceptor {
         });
       entry.phase = { status: "continuing", done };
       await done;
+      if (continued && entry.challenge) this.observeChallenge(entry.challenge);
       return continued;
     }
     entry.phase = { status: "done" };

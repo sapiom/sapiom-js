@@ -27,14 +27,17 @@ describe("passive 3-D Secure challenge handoff", () => {
   let warn: jest.Mock;
   let fetchedBody: string | undefined;
   let bodyError: boolean;
+  let continueReply: (() => unknown) | undefined;
 
   beforeEach(async () => {
     events = [];
     relay = jest.fn();
     warn = jest.fn();
     bodyError = false;
+    continueReply = undefined;
     fetchedBody = undefined;
     stub = await startCdpStub((command) => {
+      if (command.method === "Fetch.continueRequest") return continueReply?.();
       if (command.method === "Network.getRequestPostData") {
         if (bodyError) throw new Error(SENTINEL);
         return { postData: fetchedBody };
@@ -140,6 +143,106 @@ describe("passive 3-D Secure challenge handoff", () => {
     ]) {
       expect(output).not.toContain(secret);
     }
+  });
+
+  test.each([
+    ["creq", "cres"],
+    ["PaReq", "PaRes"],
+  ])("%s plus %s ends an open challenge", async (start, end) => {
+    await post("start", `${start}=${SENTINEL}`);
+    await post(
+      "end",
+      `${start}=${SENTINEL}&${end}=${SENTINEL}`,
+      MERCHANT + PATH,
+    );
+    expect(events).toEqual([
+      { type: "challenge", origin: ACS },
+      { type: "challenge_ended", origin: MERCHANT },
+    ]);
+    await pause(240);
+    expect(events).toHaveLength(2);
+  });
+
+  test.each([
+    ["creq", "cres"],
+    ["PaReq", "PaRes"],
+  ])("%s plus %s while idle opens nothing", async (start, end) => {
+    await post("mixed", `${start}=${SENTINEL}&${end}=${SENTINEL}`);
+    await pause(240);
+    expect(events).toEqual([]);
+  });
+
+  test("detach inside the challenge listener preserves ACS continuation", async () => {
+    let detached: Promise<void> | undefined;
+    handle.on((event) => {
+      if (event.type === "challenge") detached = handle.detach();
+    });
+    await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => detached !== undefined, "challenge listener");
+    await detached;
+    expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    expect(
+      stub.commands.filter((c) =>
+        ["Fetch.continueRequest", "Fetch.failRequest"].includes(c.method),
+      ),
+    ).toEqual([
+      {
+        method: "Fetch.continueRequest",
+        sessionId: "iframe-session",
+        params: { requestId: "start" },
+      },
+    ]);
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  test("challenge waits for continuation acknowledgement", async () => {
+    let acknowledge!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      acknowledge = resolve;
+    });
+    continueReply = () => pending;
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      expect(events).toEqual([]);
+      acknowledge();
+      await waitFor(
+        () => events.length === 1,
+        "challenge after acknowledgement",
+      );
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    } finally {
+      acknowledge();
+    }
+  });
+
+  test("failed continuation emits no challenge and preserves fallback failure", async () => {
+    continueReply = () => {
+      throw new Error("continuation refused");
+    };
+    await post("start", `creq=${SENTINEL}`);
+    await waitFor(
+      () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
+      "fallback failure",
+    );
+    expect(events).toEqual([]);
+    expect(relay).not.toHaveBeenCalled();
+  });
+
+  test("lifecycle events follow their continue command", async () => {
+    const ordering: boolean[] = [];
+    handle.on((event) => {
+      const id = event.type === "challenge" ? "start" : "end";
+      ordering.push(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" && c.params.requestId === id,
+        ),
+      );
+    });
+    await post("start", `creq=${SENTINEL}`);
+    await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+    await waitFor(() => ordering.length === 2, "lifecycle events");
+    expect(ordering).toEqual([true, true]);
   });
 
   test("duplicate starts neither emit nor reset the deadline; late response is ignored", async () => {

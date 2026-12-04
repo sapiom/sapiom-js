@@ -35,6 +35,8 @@ Browser Pay observes form POSTs to any ACS, using protocol fields, not host name
 Field names are case-insensitive. Bodies must be urlencoded forms.
 `challenge` starts on `creq` (3DS2) or `PaReq` (3DS1). Its `origin` is the ACS origin.
 `challenge_ended` follows `cres` or `PaRes`. Its `origin` is the notification origin.
+Events follow successful request continuation. An open challenge ends even if start fields repeat.
+Mixed start/end forms while idle open nothing.
 On `challenge`, stop driving the page and hand the headed window to the buyer.
 For a managed session, hand over its live view. Never read or type the code.
 Wait for `challenge_ended`, then read the page's result. It does not confirm payment.
