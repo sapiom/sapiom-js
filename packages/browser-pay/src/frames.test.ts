@@ -695,6 +695,14 @@ const executablePath = [
       "embed",
       '<embed id="blocked" role="button" aria-label="Continue" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%22200%22%20height=%2260%22%3E%3Crect%20width=%22200%22%20height=%2260%22%20fill=%22gray%22/%3E%3C/svg%3E" type="image/svg+xml" style="display:block;width:200px;height:60px">',
     ],
+    [
+      "video",
+      '<video id="blocked" controls role="button" aria-label="Continue" style="display:block;width:200px;height:60px"></video>',
+    ],
+    [
+      "audio",
+      '<audio id="blocked" controls role="button" aria-label="Continue" style="display:block;width:200px;height:60px"></audio>',
+    ],
   ])(
     "rejects matching embedded candidate %s without events or scrolling",
     async (tag, markup) => {

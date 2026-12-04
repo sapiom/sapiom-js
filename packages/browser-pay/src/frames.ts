@@ -117,7 +117,7 @@ const receivesClick = `function(hit) {
       return false;
     }
   };
-  if (this.matches('iframe,frame,object,embed')) return false;
+  if (this.matches('iframe,frame,object,embed,audio[controls],video[controls]')) return false;
   if (!hit || dom.disabled(this) || dom.disabled(hit)) return false;
   if (hit === this) return true;
   const widgets = new Set([
@@ -218,7 +218,8 @@ export class ElementNotFoundError extends Error {
  * and hit test through every frame, including OOPIFs, lands on the candidate or a
  * non-interactive, non-embedded descendant.
  * Does not run or inspect page script, so script that cancels or stops events is
- * out of scope. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
+ * out of scope, as is anything inside a closed shadow root, which page script
+ * cannot see. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
  * dispatches input. Searches in DOM/frame order within one deadline.
  */
 export async function findInFrames(
