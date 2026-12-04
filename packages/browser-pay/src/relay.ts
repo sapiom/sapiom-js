@@ -261,15 +261,23 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
   };
 }
 
-export type ReportOrderResult =
+type OrderReportRequest =
   | { outcome: "placed"; merchantOrderRef: string }
   | { outcome: "not_placed"; merchantOrderRef?: string };
 
+export type ReportOrderResult =
+  | { outcome: "placed"; merchantOrderRef: string; reportedAt: string }
+  | {
+      outcome: "not_placed";
+      merchantOrderRef: string | null;
+      reportedAt: string;
+    };
+
 export type ReportOrderOptions = HttpRelayOptions &
   RelayCallOptions &
-  ReportOrderResult;
+  OrderReportRequest;
 
-function isOrderReport(value: unknown): value is ReportOrderResult {
+function isOrderReport(value: unknown): value is OrderReportRequest {
   if (typeof value !== "object" || value === null) return false;
   const { outcome, merchantOrderRef } = value as Record<string, unknown>;
   if (outcome !== "placed" && outcome !== "not_placed") return false;
@@ -320,21 +328,43 @@ export async function reportOrder(
       status,
       typeof code === "string" &&
         code.length <= 48 &&
-        /^[a-z]+(_[a-z]+)*$/.test(code)
-        ? code
+        (/^[a-z]+(_[a-z]+)*$/.test(code) || /^[A-Z]+(_[A-Z]+)*$/.test(code))
+        ? code.toLowerCase()
         : "unrecognized",
     );
   }
-  if (!isOrderReport(parsed)) {
+  const order =
+    typeof parsed === "object" && parsed !== null && "order" in parsed
+      ? parsed.order
+      : undefined;
+  if (typeof order !== "object" || order === null) {
     throw new TypeError("Order report returned an invalid response");
   }
-  if (parsed.outcome === "placed") {
-    return { outcome: "placed", merchantOrderRef: parsed.merchantOrderRef };
+  const { outcome, merchantOrderRef, reportedAt } = order as Record<
+    string,
+    unknown
+  >;
+  if (
+    typeof reportedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      reportedAt,
+    ) ||
+    !Number.isFinite(Date.parse(reportedAt))
+  ) {
+    throw new TypeError("Order report returned an invalid response");
   }
-  return {
-    outcome: "not_placed",
-    ...(parsed.merchantOrderRef !== undefined
-      ? { merchantOrderRef: parsed.merchantOrderRef }
-      : {}),
-  };
+  if (
+    outcome === "placed" &&
+    typeof merchantOrderRef === "string" &&
+    merchantOrderRef.trim() !== ""
+  ) {
+    return { outcome, merchantOrderRef, reportedAt };
+  }
+  if (
+    outcome === "not_placed" &&
+    (typeof merchantOrderRef === "string" || merchantOrderRef === null)
+  ) {
+    return { outcome, merchantOrderRef, reportedAt };
+  }
+  throw new TypeError("Order report returned an invalid response");
 }

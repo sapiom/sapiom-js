@@ -37,6 +37,8 @@ after the merchant's confirmation page shows an order number.
 Use that number as `merchantOrderRef`. It must not be blank.
 Call `reportOrder({ baseUrl, apiKey, transactionId, outcome: "not_placed" })`
 only after you know no order exists.
+Resolves `{ outcome, merchantOrderRef, reportedAt }` from the stored order.
+`not_placed` can return a null reference. `reportedAt` is an ISO timestamp.
 Until reported, the purchase stays in progress.
 After the backend's timeout, it reads outcome unknown.
 Never retry Place order on silence. Check the merchant's order history and stop for the human.
