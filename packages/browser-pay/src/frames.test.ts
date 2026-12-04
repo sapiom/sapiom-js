@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { chromium, type Browser, type Page } from "playwright";
-import { ElementNotFoundError, findInFrames } from "./index";
+import { ElementNotFoundError, findInFrames, type FrameLike } from "./index";
 
 const executablePath = [
   process.env.CHROME_PATH,
@@ -116,6 +116,144 @@ const executablePath = [
     },
   );
 
+  test.each([
+    "pointer-events:none",
+    "clip-path:inset(100%)",
+    "position:absolute;clip:rect(0,0,0,0)",
+  ])("skips ancestor excluded from centre hit test (%s)", async (style) => {
+    await page.setContent(
+      `<iframe style="${style}"></iframe><iframe></iframe>`,
+    );
+    await page.frames()[1].setContent("<iframe></iframe>");
+    await page.frames()[3].setContent('<button id="blocked">Continue</button>');
+    await page.frames()[2].setContent('<button id="usable">Continue</button>');
+    const frames = page.frames();
+    const found = await findInFrames(
+      { frames: () => [frames[0], frames[1], frames[3], frames[2]] },
+      { role: "button", name: "Continue", timeoutMs: 1000 },
+    );
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("usable");
+  });
+
+  test.each(["candidate", "inner owner", "outer owner"])(
+    "skips covered %s without dispatching events",
+    async (covered) => {
+      await page.setContent(
+        '<iframe style="border:6px solid;transform:scale(0.9);transform-origin:top left"></iframe>',
+      );
+      const outer = page.frames()[1];
+      await outer.setContent('<iframe style="border:4px solid"></iframe>');
+      const inner = page.frames()[2];
+      await inner.setContent(
+        '<button id="blocked"><span>Continue</span></button>',
+      );
+      const coveredFrame =
+        covered === "candidate"
+          ? inner
+          : covered === "inner owner"
+            ? outer
+            : page.mainFrame();
+      await coveredFrame.evaluate(
+        `document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;background:white;z-index:999"></div>')`,
+      );
+      const fallback = await browser.newPage();
+      try {
+        await fallback.setContent('<button id="usable">Continue</button>');
+        const frames = [...page.frames(), fallback.mainFrame()];
+        for (const frame of frames) {
+          await frame.evaluate(`{
+            window.events = [];
+            for (const type of ["click", "mousedown", "pointerdown", "mousemove", "pointermove", "scroll", "focus"]) {
+              document.addEventListener(type, () => window.events.push(type), true);
+            }
+          }`);
+        }
+        const found = await findInFrames(
+          { frames: () => frames },
+          { role: "button", name: "Continue", timeoutMs: 1000 },
+        );
+        expect(
+          await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+        ).toBe("usable");
+        expect(
+          await (found as ReturnType<Page["getByRole"]>).evaluate(
+            (element) => element.ownerDocument.URL,
+          ),
+        ).toBe("about:blank");
+        for (const frame of frames) {
+          expect(await frame.evaluate("window.events")).toEqual([]);
+        }
+      } finally {
+        await fallback.close();
+      }
+    },
+  );
+
+  test("skips pointer-blocked and clipped candidates in DOM order", async () => {
+    await page.setContent(
+      '<button style="pointer-events:none">Continue</button><button style="clip-path:inset(100%)">Continue</button><button id="usable"><span>Continue</span></button>',
+    );
+    const found = await findInFrames(page, {
+      role: "button",
+      name: "Continue",
+      timeoutMs: 1000,
+    });
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("usable");
+  });
+
+  test.each([1, 0.8])(
+    "hit-tests the mapped child point, not owner centre (scale=%s)",
+    async (scale) => {
+      const x = 40 + (10 + 70) * scale;
+      const y = 40 + (10 + 40) * scale;
+      await page.setContent(
+        `<iframe style="position:absolute;left:40px;top:40px;width:300px;height:150px;border:10px solid;transform:scale(${scale});transform-origin:top left"></iframe><div style="position:absolute;left:${x - 8}px;top:${y - 8}px;width:16px;height:16px;background:white;z-index:999"></div><iframe style="position:absolute;left:400px;top:0"></iframe>`,
+      );
+      await page
+        .frames()[1]
+        .setContent(
+          '<button id="blocked" style="position:absolute;left:20px;top:20px;width:100px;height:40px;padding:0;border:0">Continue</button>',
+        );
+      await page
+        .frames()[2]
+        .setContent('<button id="usable">Continue</button>');
+      const found = await findInFrames(page, {
+        role: "button",
+        name: "Continue",
+        timeoutMs: 1000,
+      });
+      expect(
+        await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+      ).toBe("usable");
+    },
+  );
+
+  test("maps centre through bordered and scaled iframe owners", async () => {
+    await page.setContent(
+      '<iframe style="border:10px solid;transform:scale(0.8);transform-origin:top left;margin:30px"></iframe>',
+    );
+    await page
+      .frames()[1]
+      .setContent(
+        '<iframe style="border:6px solid;transform:scale(0.9);transform-origin:top left"></iframe>',
+      );
+    await page
+      .frames()[2]
+      .setContent('<button id="nested"><span>Continue</span></button>');
+    const found = await findInFrames(page, {
+      role: "button",
+      name: "Continue",
+      timeoutMs: 1000,
+    });
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("nested");
+  });
+
   test("enforces deadline while scanning matches", async () => {
     await page.setContent(
       '<button aria-label="Continue" style="width:0;height:0;padding:0;border:0;overflow:hidden"></button>'.repeat(
@@ -143,40 +281,59 @@ const executablePath = [
 });
 
 describe("findInFrames probe deadlines", () => {
-  test.each(["count", "isVisible", "frameElement", "ownerVisibility"])(
-    "bounds a stalled %s probe",
-    async (stage) => {
-      const stalled = () => new Promise<never>(() => {});
-      const frame = {
-        parentFrame: () =>
-          stage === "frameElement" || stage === "ownerVisibility"
-            ? frame
-            : null,
-        frameElement:
-          stage === "frameElement"
-            ? stalled
-            : async () => ({ isVisible: stalled }),
-        getByRole: () => ({
-          first() {
-            return this;
-          },
-          nth() {
-            return this;
-          },
-          count: stage === "count" ? stalled : async () => 1,
-          isVisible: stage === "isVisible" ? stalled : async () => true,
-        }),
-      };
-      await expect(
-        findInFrames(
-          { frames: () => [frame] },
-          {
-            role: "button",
-            name: "Stalled",
-            timeoutMs: 20,
-          },
-        ),
-      ).rejects.toBeInstanceOf(ElementNotFoundError);
-    },
-  );
+  test.each([
+    "count",
+    "isVisible",
+    "frameElement",
+    "ownerVisibility",
+    "candidateHitTest",
+    "ownerHitTest",
+  ])("bounds a stalled %s probe", async (stage) => {
+    const stalled = () => new Promise<never>(() => {});
+    const root: FrameLike = {
+      parentFrame: () => null,
+      frameElement: stalled,
+      getByRole: () => {
+        throw new Error("Root is not enumerated");
+      },
+    };
+    const frame = {
+      parentFrame: () =>
+        stage === "frameElement" ||
+        stage === "ownerVisibility" ||
+        stage === "ownerHitTest"
+          ? root
+          : null,
+      frameElement:
+        stage === "frameElement"
+          ? stalled
+          : async () => ({
+              isVisible:
+                stage === "ownerVisibility" ? stalled : async () => true,
+              evaluate: stalled,
+            }),
+      getByRole: () => ({
+        first() {
+          return this;
+        },
+        nth() {
+          return this;
+        },
+        evaluate:
+          stage === "candidateHitTest" ? stalled : async () => ({ x: 1, y: 1 }),
+        count: stage === "count" ? stalled : async () => 1,
+        isVisible: stage === "isVisible" ? stalled : async () => true,
+      }),
+    };
+    await expect(
+      findInFrames(
+        { frames: () => [frame] },
+        {
+          role: "button",
+          name: "Stalled",
+          timeoutMs: 20,
+        },
+      ),
+    ).rejects.toBeInstanceOf(ElementNotFoundError);
+  });
 });

@@ -16,17 +16,43 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 ## Before Place order
 
 Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
-It checks ancestor iframe visibility and returns a locator without clicking.
+It returns the first visible match whose centre receives pointer hits in its frame
+and through every ancestor iframe owner. Covered, clipped, or pointer-blocked
+matches are skipped in DOM/frame order, within one deadline. It never clicks.
 Read `totalText` from the TOTAL element only, not a paragraph.
-Use one amount with one currency marker, optionally after a label.
-Labels contain letters, spaces, apostrophes, periods, and an optional colon.
-Signs, extra amounts, and trailing text are unsupported.
-Read `cardText` from the card element only, with one trailing last4.
-Other digits, including expiry dates, are unsupported; PANs are unsafe.
-Call `assertBeforeSubmit(approved, { totalText, cardText })`.
-Use the transaction's `purchase.total` and placeholder's `last4` in `approved`.
-On a mismatch, do not submit. Stop for the human.
-Keep merchant selectors in your own code.
+Accept one amount with one currency marker, optionally after one label below.
+Labels are case-insensitive, with optional trailing colon. No other words fit.
+Currency qualifiers such as `US $` or `Canadian dollars` are unsupported.
+
+| Total labels         |
+| -------------------- |
+| Total                |
+| Order total          |
+| Grand total          |
+| Total due            |
+| Amount due           |
+| Montant total        |
+| Total TTC            |
+| Total de la commande |
+| Gesamtsumme          |
+| Total a pagar        |
+
+Read `cardText` from the card element only. Its case-insensitive grammar accepts
+an optional brand, optional words below, an optional single colon after the final
+prefix word, masks (`• * · x X . -`), then exactly four trailing ASCII digits.
+Whitespace is allowed. Unlisted words, including expiry/month names, refuse.
+
+| Card prefix            | Allowed values                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| Optional brand         | Visa, Mastercard, American Express, Amex, Discover, CB, Carte Bancaire, JCB, Maestro    |
+| Optional words/phrases | card, carte, credit, debit, ending, ending in, ends in, se terminant par, finissant par |
+
+Both fields refuse 13+ Unicode decimal digits, including single space, NBSP,
+narrow NBSP, dash, dot, comma, or apostrophe separators, even without `last4`.
+Mismatch amounts with more than nine integer digits are redacted as `unsupported`.
+Call `assertBeforeSubmit(approved, { totalText, cardText })` with the transaction's
+`purchase.total` and placeholder's `last4`. On mismatch, do not submit.
+Stop for the human. Keep merchant selectors in your own code.
 
 ## Typing the card
 

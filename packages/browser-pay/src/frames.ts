@@ -5,18 +5,78 @@ export interface FramedPage {
 
 export interface FrameLike {
   parentFrame(): FrameLike | null;
-  frameElement(): Promise<{ isVisible(): Promise<boolean> }>;
+  frameElement(): Promise<ElementLike>;
   getByRole(
     role: string,
     options: { name: string | RegExp; exact?: boolean },
   ): LocatorLike;
 }
 
-export interface LocatorLike {
+interface Point {
+  x: number;
+  y: number;
+}
+
+interface HitRoot {
+  host?: HitElement;
+  elementFromPoint(x: number, y: number): HitElement | null;
+}
+
+interface HitElement {
+  getBoundingClientRect(): {
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  };
+  getRootNode(): HitRoot;
+  ownerDocument: HitRoot;
+  clientLeft: number;
+  clientTop: number;
+  offsetWidth?: number;
+  offsetHeight?: number;
+  contains(element: HitElement): boolean;
+}
+
+interface ElementLike {
+  isVisible(): Promise<boolean>;
+  evaluate(
+    read: (element: unknown, point: Point | null) => Point | null,
+    point: Point | null,
+  ): Promise<Point | null>;
+}
+
+export interface LocatorLike extends ElementLike {
   first(): LocatorLike;
   nth(index: number): LocatorLike;
-  isVisible(): Promise<boolean>;
   count(): Promise<number>;
+}
+
+function hitPoint(node: unknown, child: Point | null): Point | null {
+  const element = node as HitElement;
+  const box = element.getBoundingClientRect();
+  if (!box.width || !box.height) return null;
+  let x = box.left + box.width / 2;
+  let y = box.top + box.height / 2;
+  if (child) {
+    if (!element.offsetWidth || !element.offsetHeight) return null;
+    x =
+      box.left +
+      ((element.clientLeft + child.x) * box.width) / element.offsetWidth;
+    y =
+      box.top +
+      ((element.clientTop + child.y) * box.height) / element.offsetHeight;
+  }
+  let target = element;
+  let root = target.getRootNode();
+  while (root.host) {
+    const hit = root.elementFromPoint(x, y);
+    if (!hit || !target.contains(hit)) return null;
+    target = root.host;
+    root = target.getRootNode();
+  }
+  const hit = element.ownerDocument.elementFromPoint(x, y);
+  return hit && target.contains(hit) ? { x, y } : null;
 }
 
 export class ElementNotFoundError extends Error {
@@ -57,14 +117,23 @@ export async function findInFrames(
         for (let index = 0; index < count; index++) {
           const locator = matches.nth(index);
           if (!(await probe(() => locator.isVisible()))) continue;
+          const owners: ElementLike[] = [];
           let visible = true;
           let ancestor = frame;
           while (visible && ancestor.parentFrame()) {
             const owner = await probe(() => ancestor.frameElement());
             visible = await probe(() => owner.isVisible());
+            owners.push(owner);
             ancestor = ancestor.parentFrame()!;
           }
-          if (visible && performance.now() < deadline) return locator;
+          if (!visible) continue;
+          let point = await probe(() => locator.evaluate(hitPoint, null));
+          for (const owner of owners) {
+            if (!point) break;
+            const child = point;
+            point = await probe(() => owner.evaluate(hitPoint, child));
+          }
+          if (point && performance.now() < deadline) return locator;
         }
       } catch (error) {
         // A frame may disappear between enumeration and the visibility check.
