@@ -131,16 +131,28 @@ async function readElements(
     pinned,
     clickTarget,
     requirePaint = false,
+    includeOutcomeText = false,
   }: {
     pinned?: PinnedElement;
     clickTarget?: PinnedElement;
     requirePaint?: boolean;
+    includeOutcomeText?: boolean;
   } = {},
 ) {
   const key = `browserPayPaint_${randomUUID().replace(/-/g, "")}`;
   const snapshot = () =>
     locator.evaluateAll(
-      (elements, { selectors, pinned, clickTarget, requirePaint, key }) => {
+      (
+        elements,
+        {
+          selectors,
+          pinned,
+          clickTarget,
+          requirePaint,
+          includeOutcomeText,
+          key,
+        },
+      ) => {
         const parent = (node: Node): Node | null =>
           (node instanceof Element || node instanceof Text
             ? node.assignedSlot
@@ -249,13 +261,11 @@ async function readElements(
             node: Element,
             bounds = node.getBoundingClientRect(),
             textNode?: Node,
+            paint = requirePaint,
           ): boolean => {
-            if (
-              !rendered(node, bounds) ||
-              (requirePaint && !textPaintsInk(node))
-            )
+            if (!rendered(node, bounds) || (paint && !textPaintsInk(node)))
               return false;
-            if (requirePaint) {
+            if (paint) {
               checks.push({
                 index: probes.length,
                 x: Math.floor(bounds.x + bounds.width / 2),
@@ -265,12 +275,12 @@ async function readElements(
             }
             return true;
           };
-          const text = (root: Element): string =>
+          const text = (root: Element, paint = requirePaint): string =>
             composed(root)
               .filter((node) => node.nodeType === Node.TEXT_NODE)
               .map((node) => {
                 if (!node.textContent?.trim()) return "";
-                if (requirePaint && !textPaintsInk(node)) return "";
+                if (paint && !textPaintsInk(node)) return "";
                 const range = document.createRange();
                 range.selectNodeContents(node);
                 let owner: Node | null = parent(node);
@@ -283,7 +293,7 @@ async function readElements(
                   owner = parent(owner);
                 }
                 return owner instanceof Element &&
-                  probe(owner, range.getBoundingClientRect(), node)
+                  probe(owner, range.getBoundingClientRect(), node, paint)
                   ? node.textContent
                   : "";
               })
@@ -326,6 +336,7 @@ async function readElements(
             ),
             humanControls,
             text: text(element),
+            outcomeText: includeOutcomeText ? text(document.body, false) : "",
             innerText: nodes.some(
               (node) =>
                 node instanceof Element &&
@@ -348,6 +359,7 @@ async function readElements(
         pinned,
         clickTarget,
         requirePaint,
+        includeOutcomeText,
         key,
       },
     );
@@ -492,15 +504,25 @@ async function main(): Promise<void> {
   const cdpUrl = process.env.CDP_URL ?? "http://127.0.0.1:9222";
   const browser = await chromium.connectOverCDP(cdpUrl);
   let handle: InterceptorHandle | undefined;
-  const challenge: {
-    status: "idle" | "open" | "timed_out";
-    done?: Promise<void>;
-    finish?: () => void;
-  } = { status: "idle" };
+  // Missing pageId events share one unknown owner, separate from known pages.
+  const challenges = new Map<
+    string | undefined,
+    { done: Promise<void>; finish: () => void }
+  >();
+  let challengeTimedOut = false;
+  let stopForChallengeTimeout!: () => void;
+  const challengeTimeout = new Promise<void>((resolve) => {
+    stopForChallengeTimeout = resolve;
+  });
 
   const waitForChallenge = async (): Promise<void> => {
-    while (challenge.status === "open") await challenge.done;
-    if (challenge.status === "timed_out") {
+    while (!challengeTimedOut && challenges.size > 0) {
+      await Promise.race([
+        challengeTimeout,
+        ...[...challenges.values()].map((entry) => entry.done),
+      ]);
+    }
+    if (challengeTimedOut) {
       throw new HumanRequired(
         "3-D Secure timed out; buyer must inspect the window before continuing",
       );
@@ -553,7 +575,7 @@ async function main(): Promise<void> {
         "Checkout control is covered; inspect the window",
       );
     await validate?.(target);
-    if (challenge.status !== "idle") {
+    if (challengeTimedOut || challenges.size > 0) {
       await waitForChallenge();
       throw new HumanRequired(
         "Checkout changed before dispatch; inspect the window",
@@ -621,21 +643,29 @@ async function main(): Promise<void> {
       challengeTimeoutMs: 120_000,
     });
     handle.on((event) => {
-      if (challenge.status === "timed_out") return;
-      if (event.type === "challenge" && challenge.status !== "open") {
-        challenge.status = "open";
-        challenge.done = new Promise<void>((resolve) => {
-          challenge.finish = resolve;
+      if (challengeTimedOut) return;
+      if (event.type === "challenge") {
+        if (challenges.has(event.pageId)) return;
+        let finish!: () => void;
+        const done = new Promise<void>((resolve) => {
+          finish = resolve;
         });
+        challenges.set(event.pageId, { done, finish });
         process.stderr.write(
           "Buyer must complete 3-D Secure in the window; waiting for completion\n",
         );
-      } else if (event.type === "challenge_ended") {
-        challenge.status = "idle";
-        challenge.finish?.();
-      } else if (event.type === "challenge_timeout") {
-        challenge.status = "timed_out";
-        challenge.finish?.();
+      } else if (
+        event.type === "challenge_ended" ||
+        event.type === "challenge_timeout"
+      ) {
+        const entry = challenges.get(event.pageId);
+        if (!entry) return;
+        challenges.delete(event.pageId);
+        if (event.type === "challenge_timeout") {
+          challengeTimedOut = true;
+          stopForChallengeTimeout();
+        }
+        entry.finish();
       }
     });
     await checkHuman(page);
@@ -730,8 +760,16 @@ async function main(): Promise<void> {
           }
           const candidates = await readElements(
             page.locator(AMAZON_FR.selectors.confirmationRef),
-            { requirePaint: true },
+            { requirePaint: true, includeOutcomeText: true },
           );
+          for (const candidate of candidates) {
+            const warning = AMAZON_FR.outcomes.find(
+              (rule) =>
+                rule.kind !== "placed" && rule.text.test(candidate.outcomeText),
+            );
+            if (warning && warning.kind !== "placed")
+              return { kind: warning.kind, reason: warning.reason };
+          }
           const refs = new Set<string>();
           for (const candidate of candidates) {
             if (!candidate.painted || !rule.text.test(candidate.confirmation))
