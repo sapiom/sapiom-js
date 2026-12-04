@@ -16,6 +16,35 @@ describe("classifyBlockedPage", () => {
       "challenge",
     ],
     ['<div id="cf-chl-widget">Checking your browser</div>', "challenge"],
+    [
+      '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>',
+      undefined,
+    ],
+    [
+      '<form title="Wait > verify" id="cf-chl-form" action="/verify">Checking</form>',
+      "challenge",
+    ],
+    [
+      '<form title="Security > verification" action="/errors/validateCaptcha"></form>',
+      "captcha",
+    ],
+    ['<form action="/errors/validate&#67;aptcha"></form>', "captcha"],
+    [
+      '<iframe src="https://www.google.com/recaptcha/api2/&#x62;frame?k=test"></iframe>',
+      "captcha",
+    ],
+    [
+      '<iframe src="https:&sol;&sol;www.google.com&sol;recaptcha&sol;api2&sol;bframe?k=test"></iframe>',
+      "captcha",
+    ],
+    [
+      '<title>Just a moment...</title><form action="/verify"></form>',
+      "challenge",
+    ],
+    [
+      '<title>Shop</title><script src="/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1"></script>',
+      undefined,
+    ],
     ["<title>Just a moment…</title>", undefined],
     [
       "<script>window._cf_chl_opt = { cType: 'managed' };</script>",

@@ -1,11 +1,10 @@
 import { lstat, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
-  classifyBlockedPage,
   MAX_DIAGNOSTIC_BODY_BYTES,
   type BlockedPageKind,
 } from "./blocked-page.js";
-import { isCleanDiagnosticEvidence } from "./diagnostic-evidence.js";
+import { createDiagnosticNote } from "./diagnostic-note.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -337,7 +336,12 @@ interface DiagnosticPage {
   mainFrameId: string;
   documents: Map<
     string,
-    { frameId: string; origin: string; sizeAllowed: boolean }
+    {
+      frameId: string;
+      origin: string;
+      httpStatus: number | null;
+      sizeAllowed: boolean;
+    }
   >;
 }
 
@@ -1866,6 +1870,13 @@ class PaymentInterceptor {
     page.documents.set(requestId, {
       frameId,
       origin: eventUrl(response.url, this.number),
+      httpStatus:
+        typeof response.status === "number" &&
+        Number.isInteger(response.status) &&
+        response.status >= 100 &&
+        response.status <= 599
+          ? response.status
+          : null,
       sizeAllowed: diagnosticContentLengthAllowed(response.headers),
     });
   }
@@ -1885,13 +1896,19 @@ class PaymentInterceptor {
     )
       return;
     // Network bodies are available only after loading; this never pauses Fetch.
-    void this.readDiagnosticBody(sessionId, requestId, document.origin);
+    void this.readDiagnosticBody(
+      sessionId,
+      requestId,
+      document.origin,
+      document.httpStatus,
+    );
   }
 
   private async readDiagnosticBody(
     sessionId: string,
     requestId: string,
     origin: string,
+    httpStatus: number | null,
   ): Promise<void> {
     try {
       const response = await this.connection.send(
@@ -1907,29 +1924,31 @@ class PaymentInterceptor {
           ? Math.ceil(MAX_DIAGNOSTIC_BODY_BYTES / 3) * 4
           : MAX_DIAGNOSTIC_BODY_BYTES;
       if (response.body.length > encodedLimit) return;
-      const html =
+      const body =
         response.base64Encoded === true
-          ? Buffer.from(response.body, "base64").toString("utf8")
+          ? Buffer.from(response.body, "base64")
           : response.body;
-      if (!diagnosticSizeAllowed(Buffer.byteLength(html, "utf8"))) return;
-      const kind = classifyBlockedPage(html);
-      if (!kind) return;
+      if (!diagnosticSizeAllowed(Buffer.byteLength(body))) return;
+      const note = createDiagnosticNote(body, origin, httpStatus);
+      if (!note) return;
+      const { kind } = note;
       let path: string | undefined;
       try {
-        if (isCleanDiagnosticEvidence(html, this.number)) {
-          const dir = await (this.diagnosticDirectory ??=
-            this.createDiagnosticDirectory());
-          this.lastDiagnosticTimestamp = Math.max(
-            Date.now(),
-            this.lastDiagnosticTimestamp + 1,
-          );
-          const destination = resolve(
-            dir,
-            `blocked-${this.lastDiagnosticTimestamp}-${kind}.html`,
-          );
-          await writeFile(destination, html, { mode: 0o600, flag: "wx" });
-          path = destination;
-        }
+        const dir = await (this.diagnosticDirectory ??=
+          this.createDiagnosticDirectory());
+        this.lastDiagnosticTimestamp = Math.max(
+          Date.now(),
+          this.lastDiagnosticTimestamp + 1,
+        );
+        const destination = resolve(
+          dir,
+          `blocked-${this.lastDiagnosticTimestamp}-${kind}.json`,
+        );
+        await writeFile(destination, JSON.stringify(note), {
+          mode: 0o600,
+          flag: "wx",
+        });
+        path = destination;
       } catch {
         this.warn("diagnostics step failed");
       }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   mkdtemp,
   mkdir,
@@ -32,6 +33,16 @@ import {
 const NUMBER = "4242424242424242";
 const FORMS = [
   NUMBER,
+  "٤٢٤٢٤٢٤٢٤٢٤٢٤٢٤٢",
+  "４２４２４２４２４２４２４２４２",
+  "4242%C2%A0%C2%A04242%C2%A0%C2%A04242%C2%A0%C2%A04242",
+  "4242%F0%9F%92%B34242%F0%9F%92%B34242%F0%9F%92%B34242",
+  "4242%C2%A0%C2%A04242%C2%A0%C2%A04242%C2%A0%C2%A04",
+  "4242%C2%A0&nbsp;4242%C2%A0&nbsp;4242%C2%A0&nbsp;4242",
+  '<iframe srcdoc="<span>4242</span><span>4242</span><span>4242</span><span>4242</span>"></iframe>',
+  '<input value="4242<span>4242</span>4242<span>4242</span>">',
+  "NDI0MjQyNDI0MjQyNDI0Mg==",
+  "abcdefghijklmnop",
   "4242 4242 4242 4242",
   "4242-4242-4242-4242",
   "4242+4242+4242+4242",
@@ -269,7 +280,7 @@ describe("opt-in diagnostics", () => {
     expect(await readdir(root)).toEqual([]);
   });
 
-  it("saves clean main-frame HTML in a private attach directory with an origin-only event", async () => {
+  it("saves a derived JSON note in a private attach directory with an origin-only event", async () => {
     await attach();
     await target();
     response();
@@ -289,7 +300,7 @@ describe("opt-in diagnostics", () => {
       type: "blocked_page",
       origin: "https://shop.example",
       kind: "anti_bot",
-      path: expect.stringMatching(/blocked-\d+-anti_bot\.html$/),
+      path: expect.stringMatching(/blocked-\d+-anti_bot\.json$/),
     });
     if (event?.type !== "blocked_page" || !event.path)
       throw new Error("missing evidence");
@@ -298,20 +309,28 @@ describe("opt-in diagnostics", () => {
     expect((await stat(dir)).mode & 0o777).toBe(0o700);
     expect(dirname(event.path)).not.toBe(dir);
     expect((await stat(dirname(event.path))).mode & 0o777).toBe(0o700);
-    for (const form of FORMS) expect(saved).not.toContain(form);
-    expect(saved).not.toMatch(/\d{13,}/);
-    expect(saved).toBe(HTML);
-    expect(saved).toContain("Toutes nos excuses");
+    const note = JSON.parse(saved);
+    expect(note).toEqual({
+      kind: "anti_bot",
+      origin: "https://shop.example",
+      httpStatus: 200,
+      matchedMarkers: ["amazon_cs", "amazon_automated_access"],
+      title: "",
+      textExcerpt: "Toutes nos excuses Home",
+      bytes: Buffer.byteLength(HTML),
+      sha256: createHash("sha256").update(HTML).digest("hex"),
+    });
+    expect(saved).not.toContain("<!--");
     expect(saved).not.toContain("secret-cookie");
     expect(warnings).toEqual([]);
   });
 
   it.each(FORMS)(
-    "refuses evidence containing recoverable digits (%s)",
+    "writes a digit-free token-bounded note for encoded page text (%s)",
     async (form) => {
       await attach(true, (command) =>
         command.method === "Network.getResponseBody"
-          ? { body: `${HTML}<p>${form}</p>` }
+          ? { body: `${HTML}<title>${form}</title><p>${form}</p>` }
           : undefined,
       );
       await target();
@@ -319,16 +338,23 @@ describe("opt-in diagnostics", () => {
       complete();
       await waitFor(
         () => events.some((event) => event.type === "blocked_page"),
-        "pathless event",
+        "sanitized note",
       );
-      expect(events).toEqual([
-        {
-          type: "blocked_page",
-          origin: "https://shop.example",
-          kind: "anti_bot",
-        },
+      const event = events.find((event) => event.type === "blocked_page");
+      if (event?.type !== "blocked_page" || !event.path)
+        throw new Error("missing note");
+      const note = JSON.parse(await readFile(event.path, "utf8"));
+      for (const text of [note.title, note.textExcerpt]) {
+        expect(text).not.toMatch(/\p{Nd}/u);
+        expect(text).not.toMatch(/[A-Za-z0-9+/=_%-]{16,}/);
+        expect(Buffer.byteLength(text)).toBeLessThanOrEqual(2048);
+      }
+      expect(note.matchedMarkers).toEqual([
+        "amazon_cs",
+        "amazon_automated_access",
       ]);
-      expect(await readdir(root)).toEqual([]);
+      expect(note.textExcerpt).toContain("Toutes nos excuses");
+      expect(note).not.toHaveProperty("html");
       expect(warnings).toEqual([]);
     },
   );
