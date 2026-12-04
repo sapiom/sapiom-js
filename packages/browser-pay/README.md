@@ -143,7 +143,7 @@ For a local Chrome, start it once with its own profile directory and a debugging
   --remote-debugging-port=9222
 ```
 
-Then call `attachInterceptor("http://127.0.0.1:9222", …)` and connect the agent's driver to the same URL. Reuse the same `--user-data-dir` for every checkout.
+Then call `attachInterceptor("http://127.0.0.1:9222", …)` and connect the agent's driver to the same URL. Reuse the same `--user-data-dir` for every checkout, and quit Chrome normally (or send CDP `Browser.close`): killing the process can drop the profile's last writes.
 
 ## What an agent does
 
