@@ -3,12 +3,29 @@ import {
   checkBeforeSubmit,
   SubmitMismatchError,
   type ApprovedCheckout,
+  type SeenCheckout,
+  type SubmitMismatch,
 } from "./index";
 
 const approved: ApprovedCheckout = {
   total: { amount: "13.59", currency: "EUR" },
   last4: "4242",
 };
+
+function expectRefusal(
+  approval: ApprovedCheckout,
+  seen: SeenCheckout,
+  field: SubmitMismatch["field"],
+  value: string | ReturnType<typeof expect.any> = expect.any(String),
+) {
+  expect(checkBeforeSubmit(approval, seen)).toMatchObject({
+    ok: false,
+    mismatches: expect.arrayContaining([
+      expect.objectContaining({ field, seen: value }),
+    ]),
+  });
+  expect(() => assertBeforeSubmit(approval, seen)).toThrow(SubmitMismatchError);
+}
 
 describe("checkBeforeSubmit through public exports", () => {
   test.each([
@@ -24,6 +41,12 @@ describe("checkBeforeSubmit through public exports", () => {
     ["US$1,234.56", "1234.56", "USD"],
     ["¥1,235", "1235", "JPY"],
     ["Total : 13,59 €", "13.59", "EUR"],
+    ["  Total d'achat: 13,59 €  ", "13.59", "EUR"],
+    ["Montant T.T.C. : EUR 13.59", "13.59", "EUR"],
+    ["EUR 1,234,567.89", "1234567.89", "EUR"],
+    ["EUR 1.234.567,89", "1234567.89", "EUR"],
+    ["EUR 1 234 567,89", "1234567.89", "EUR"],
+    ["EUR 1,234", "1234", "EUR"],
     ["KWD 1.234", "1.234", "KWD"],
     ["£13.59", "13.59", "GBP"],
     ["¥13.59", "13.59", "CNY"],
@@ -47,77 +70,27 @@ describe("checkBeforeSubmit through public exports", () => {
     ["13.59 EUR $", "currency"],
     ["13.59 13.60 EUR", "total"],
   ])("rejects %s on %s", (totalText, field) => {
-    expect(
-      checkBeforeSubmit({ total: approved.total }, { totalText }),
-    ).toMatchObject({
-      ok: false,
-      mismatches: expect.arrayContaining([expect.objectContaining({ field })]),
-    });
+    expectRefusal(
+      { total: approved.total },
+      { totalText },
+      field as SubmitMismatch["field"],
+    );
   });
 
   test("rejects euro symbol for USD", () => {
-    expect(
-      checkBeforeSubmit(
-        { total: { amount: "13.59", currency: "USD" } },
-        { totalText: "13,59 €" },
-      ),
-    ).toEqual({
-      ok: false,
-      mismatches: [{ field: "currency", expected: "USD", seen: "EUR" }],
-    });
-  });
-
-  test("reports ambiguous amounts without raw text", () => {
-    expect(
-      checkBeforeSubmit(
-        { total: approved.total },
-        {
-          totalText: "private label 13.59 EUR and 14.59 EUR",
-        },
-      ),
-    ).toEqual({
-      ok: false,
-      mismatches: [
-        { field: "total", expected: "13.59 EUR", seen: "ambiguous" },
-      ],
-    });
+    expectRefusal(
+      { total: { amount: "13.59", currency: "USD" } },
+      { totalText: "13,59 €" },
+      "currency",
+      "EUR",
+    );
   });
 
   test.each([
     ["JPY", "1235", "¥1,236"],
     ["KWD", "1.234", "KWD 1.235"],
   ])("rejects a one-minor-unit change in %s", (currency, amount, totalText) => {
-    expect(
-      checkBeforeSubmit({ total: { amount, currency } }, { totalText }),
-    ).toMatchObject({
-      ok: false,
-      mismatches: [expect.objectContaining({ field: "total" })],
-    });
-  });
-
-  test("allows repeated equal amounts", () => {
-    expect(
-      checkBeforeSubmit(
-        { total: approved.total },
-        {
-          totalText: "13.59 EUR (13,59 €)",
-        },
-      ),
-    ).toEqual({ ok: true });
-  });
-
-  test("US$ specifically requires USD", () => {
-    expect(
-      checkBeforeSubmit(
-        { total: { amount: "13.59", currency: "CAD" } },
-        {
-          totalText: "US$13.59",
-        },
-      ),
-    ).toEqual({
-      ok: false,
-      mismatches: [{ field: "currency", expected: "CAD", seen: "USD" }],
-    });
+    expectRefusal({ total: { amount, currency } }, { totalText }, "total");
   });
 
   test.each(["Visa •••• 4242", "se terminant par 4242", "ending in 4242"])(
@@ -132,10 +105,10 @@ describe("checkBeforeSubmit through public exports", () => {
   test.each([
     ["Visa •••• 1234", "1234"],
     [undefined, "missing"],
-    ["Visa", "missing"],
-    ["4242 and 1234", "ambiguous"],
-    ["Visa 4242 trailing words", "missing"],
-    ["Visa 14242", "missing"],
+    ["Visa", "unsupported"],
+    ["4242 and 1234", "unsupported"],
+    ["Visa 4242 trailing words", "unsupported"],
+    ["Visa 14242", "unsupported"],
   ])("rejects card %s", (cardText, seen) => {
     expect(
       checkBeforeSubmit(approved, { totalText: "13,59 €", cardText }),
@@ -184,26 +157,23 @@ describe("checkBeforeSubmit through public exports", () => {
       checkBeforeSubmit({ total: { amount: "13.59", currency } }, seen),
     ).toEqual({ ok: true });
     const wrongCurrency = currency === "USD" ? "CAD" : "USD";
-    expect(
-      checkBeforeSubmit(
-        { total: { amount: "13.59", currency: wrongCurrency } },
-        seen,
-      ),
-    ).toMatchObject({
-      ok: false,
-      mismatches: [{ field: "currency", seen: currency }],
-    });
+    expectRefusal(
+      { total: { amount: "13.59", currency: wrongCurrency } },
+      seen,
+      "currency",
+      currency,
+    );
   });
 
   test.each(["USD13.59 EUR", "13.59USD EUR", "EUR13.59USD"])(
     "rejects adjacent conflicting codes %s",
     (totalText) => {
-      expect(
-        checkBeforeSubmit({ total: approved.total }, { totalText }),
-      ).toMatchObject({
-        ok: false,
-        mismatches: [{ field: "currency", seen: "ambiguous" }],
-      });
+      expectRefusal(
+        { total: approved.total },
+        { totalText },
+        "currency",
+        "unsupported",
+      );
     },
   );
 
@@ -219,23 +189,36 @@ describe("checkBeforeSubmit through public exports", () => {
     "EUR .59",
     "EUR ,59",
     "13.59 EUR + .59 shipping",
+    "Subtotal €13.59 + shipping €13.59",
+    "€13.59 + €13.59",
+    "€13.59 (13,59 €)",
+    "13,59 € TTC",
+    "Total 2: 13.59 EUR",
+    "Total €: 13.59 EUR",
+    "Total+: 13.59 EUR",
+    "(13.59 EUR)",
+    "EUR 1 23,59",
+    "EUR 1.234.56",
+    "EUR 1,234,56",
+    "EUR 1 234.567,89",
+    "EUR 1.234 567,89",
+    "EUR 12 34",
+    "EUR 13.59 text",
+    "EUR 13.59\nprivate",
+    "13.59 EUR EUR",
+    "EUR 13.59 €",
+    ...["-", "−", "－", "‐", "‑", "‒", "–", "—", "―", "+"].flatMap((sign) => [
+      `Total: EUR 13,59${sign}`,
+      `${sign}13.59 EUR`,
+    ]),
   ])("rejects unsupported numeric evidence %s", (totalText) => {
-    expect(
-      checkBeforeSubmit(
-        {
-          total: {
-            amount: /^EUR [.,]59$/.test(totalText) ? "59" : "13.59",
-            currency: "EUR",
-          },
-        },
-        { totalText },
-      ),
-    ).toMatchObject({
-      ok: false,
-      mismatches: expect.arrayContaining([
-        { field: "total", expected: expect.any(String), seen: "unsupported" },
-      ]),
-    });
+    const amount = /^EUR [.,]59$/.test(totalText) ? "59" : "13.59";
+    expectRefusal(
+      { total: { amount, currency: "EUR" } },
+      { totalText },
+      "total",
+      "unsupported",
+    );
   });
 
   test.each([
@@ -249,27 +232,78 @@ describe("checkBeforeSubmit through public exports", () => {
     "valid 2042",
     "expiry 04/42",
   ])("excludes expiry from suffix evidence %s", (date) => {
-    expect(
-      checkBeforeSubmit(
-        { ...approved, last4: "2042" },
-        { totalText: "13.59 EUR", cardText: `Visa ${date}` },
-      ),
-    ).toEqual({
-      ok: false,
-      mismatches: [{ field: "last4", expected: "2042", seen: "missing" }],
-    });
+    expectRefusal(
+      { ...approved, last4: "2042" },
+      { totalText: "13.59 EUR", cardText: `Visa ${date}` },
+      "last4",
+      "unsupported",
+    );
   });
 
+  test.each([
+    ["NT$13.59", "USD"],
+    ["EC$13.59", "CAD"],
+    ["USD$13.59", "USD"],
+    ["AR$13.59", "USD"],
+    ["CN¥13", "JPY"],
+    ["EG£13.59", "GBP"],
+    ["ZZZ 13.59", "EUR"],
+    ["USD $13.59", "USD"],
+  ])("rejects unknown or glued currency %s", (totalText, currency) => {
+    const approval = { total: { amount: "13.59", currency } };
+    expectRefusal(approval, { totalText }, "total", "unsupported");
+    expectRefusal(approval, { totalText }, "currency", "unsupported");
+  });
+
+  test.each([
+    "Visa 11111 4242",
+    "Visa 123456789012",
+    "Visa ٤ 4242",
+    "Visa expiry 04/2042 •••• 4242",
+    "Visa expires 04/42 ending in 4242",
+    "Visa expiry 04/2042 ending in 4242",
+    "Visa 04/2042 ending in 4242",
+    "Visa 4242 4242",
+    "Visa +4242",
+    "Visa ４２４２",
+  ])("rejects card outside suffix grammar %s", (cardText) => {
+    expectRefusal(
+      approved,
+      { totalText: "13.59 EUR", cardText },
+      "last4",
+      "unsupported",
+    );
+  });
+
+  test.each(["Visa ending 4242", "Visa **··xxXX..-- 4242"])(
+    "accepts card element grammar %s",
+    (cardText) => {
+      expect(
+        checkBeforeSubmit(approved, { totalText: "13.59 EUR", cardText }),
+      ).toEqual({ ok: true });
+    },
+  );
+
   test.each(
-    ["", " ", "\u00a0", "-"].flatMap((separator) =>
-      ["totalText", "cardText"].flatMap((field) =>
-        [undefined, "4242"].map((last4) => ({ separator, field, last4 })),
+    [0x30, 0x660, 0x966, 0xff10].flatMap((zero) =>
+      ["", " ", "\u00a0", "\u202f", "-"].flatMap((separator) =>
+        ["totalText", "cardText"].flatMap((field) =>
+          [undefined, "4242"].map((last4) => ({
+            zero,
+            separator,
+            field,
+            last4,
+          })),
+        ),
       ),
     ),
   )(
-    "redacts unsafe digits $field separator=$separator last4=$last4",
-    ({ separator, field, last4 }) => {
-      const digits = ["4242", "4242", "4242", "4242"].join(separator);
+    "redacts unsafe digits $field zero=$zero separator=$separator last4=$last4",
+    ({ zero, separator, field, last4 }) => {
+      const group = Array.from("4242", (digit) =>
+        String.fromCodePoint(zero + Number(digit)),
+      ).join("");
+      const digits = [group, group, group, group].join(separator);
       const seen = {
         totalText: "13.59 EUR",
         cardText: "Visa 4242",
@@ -288,7 +322,7 @@ describe("checkBeforeSubmit through public exports", () => {
       });
       expect(JSON.stringify(result)).not.toContain(digits);
       expect(JSON.stringify(result)).not.toContain(
-        digits.replace(/[^0-9]/g, ""),
+        digits.split(separator || " ").join(""),
       );
       expect(() => assertBeforeSubmit(approval, seen)).toThrow(
         SubmitMismatchError,

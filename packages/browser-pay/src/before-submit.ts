@@ -4,7 +4,9 @@ export interface ApprovedCheckout {
 }
 
 export interface SeenCheckout {
+  /** Text of the TOTAL element only, not a paragraph containing other amounts. */
   totalText: string;
+  /** Text of the card element only, with one trailing last4 and no other digits. */
   cardText?: string;
 }
 
@@ -53,45 +55,30 @@ const explicitSymbols: Record<string, string> = {
   "€": "EUR",
   "£": "GBP",
 };
-const symbolPattern = new RegExp(
-  Object.keys(explicitSymbols)
-    .sort((a, b) => b.length - a.length)
-    .map((symbol) => symbol.replace(/\$/g, "\\$"))
-    .join("|") + "|¥|\\$",
-  "g",
+const markerPattern = [
+  ...currencyCodes,
+  ...Object.keys(explicitSymbols),
+  "¥",
+  "$",
+]
+  .sort((a, b) => b.length - a.length)
+  .map((marker) => marker.replace(/\$/g, "\\$"))
+  .join("|");
+const totalPattern = new RegExp(
+  `^(?:([\\p{L} .']*?(?:\\s+|:\\s*)))?(?:(${markerPattern})\\s*([0-9]+(?:[ .,][0-9]+)*)|([0-9]+(?:[ .,][0-9]+)*)\\s*(${markerPattern}))$`,
+  "u",
 );
 
-function currencyEvidence(text: string, expected: string): string[] {
-  const codes = (text.match(/(?<!\p{L})[A-Z]{3}(?!\p{L})/gu) ?? []).filter(
-    (code) => currencyCodes.has(code) || code === expected,
-  );
-  for (const symbol of text.match(symbolPattern) ?? []) {
-    codes.push(
-      explicitSymbols[symbol] ??
-        (symbol === "¥"
-          ? ["JPY", "CNY"].includes(expected)
-            ? expected
-            : "JPY/CNY"
-          : dollarCurrencies.has(expected)
-            ? expected
-            : "dollar"),
-    );
-  }
-  return [...new Set(codes)];
+function currencyEvidence(marker: string, expected: string): string {
+  if (marker === "¥")
+    return ["JPY", "CNY"].includes(expected) ? expected : "JPY/CNY";
+  if (marker === "$")
+    return dollarCurrencies.has(expected) ? expected : "dollar";
+  return explicitSymbols[marker] ?? marker;
 }
 
 function hasUnsafeDigits(text: string): boolean {
-  return /[0-9](?:[ \u00a0\u202f\-\u2010-\u2015]?[0-9]){12}/.test(text);
-}
-
-function hasUnsupportedNumbers(text: string): boolean {
-  return (
-    /[^0-9]/u.test((text.match(/\p{Nd}/gu) ?? []).join("")) ||
-    /[-\u2212\uff0d\u2010-\u2015]\s*(?:\p{Sc}|[A-Z]{1,3}|[.,]?[0-9])/u.test(
-      text,
-    ) ||
-    /(?<![0-9])[.,][0-9]/.test(text)
-  );
+  return /\p{Nd}(?:[ \u00a0\u202f\-\u2010-\u2015]?\p{Nd}){12}/u.test(text);
 }
 
 function minorUnits(decimal: string, exponent: number): bigint | undefined {
@@ -102,10 +89,9 @@ function minorUnits(decimal: string, exponent: number): bigint | undefined {
 }
 
 function parseAmount(token: string, exponent: number): bigint | undefined {
-  const compact = token.replace(/[ \u00a0\u202f]/g, "");
-  const separators = compact.match(/[.,]/g) ?? [];
-  const last = Math.max(compact.lastIndexOf("."), compact.lastIndexOf(","));
-  const fractionalDigits = compact.length - last - 1;
+  const separators = token.match(/[.,]/g) ?? [];
+  const last = Math.max(token.lastIndexOf("."), token.lastIndexOf(","));
+  const fractionalDigits = token.length - last - 1;
   const decimal =
     separators.length > 0 &&
     (new Set(separators).size === 2 ||
@@ -113,16 +99,16 @@ function parseAmount(token: string, exponent: number): bigint | undefined {
         fractionalDigits === exponent &&
         exponent > 0) ||
       fractionalDigits !== 3);
-  const whole = decimal ? compact.slice(0, last) : compact;
+  const whole = decimal ? token.slice(0, last) : token;
   if (
-    !/^-?\d+$/.test(whole) &&
-    !/^-?\d{1,3}([.,])\d{3}(?:\1\d{3})*$/.test(whole)
-  ) {
+    !/^(?:[0-9]+|[0-9]{1,3}([ .,])[0-9]{3}(?:\1[0-9]{3})*)$/.test(whole) ||
+    (decimal && whole.includes(token[last]))
+  )
     return undefined;
-  }
-  const normalized =
-    whole.replace(/[.,]/g, "") + (decimal ? `.${compact.slice(last + 1)}` : "");
-  return minorUnits(normalized, exponent);
+  return minorUnits(
+    whole.replace(/[ .,]/g, "") + (decimal ? `.${token.slice(last + 1)}` : ""),
+    exponent,
+  );
 }
 
 function formatAmount(
@@ -145,16 +131,14 @@ export function checkBeforeSubmit(
   seen: SeenCheckout,
 ): SubmitCheck {
   const mismatches: SubmitMismatch[] = [];
+  const expectedLast4 = approved.last4?.match(/^[0-9]{4}$/)?.[0] ?? "invalid";
   if (hasUnsafeDigits(seen.totalText)) {
     mismatches.push({ field: "total", expected: "redacted", seen: "unsafe" });
   }
   if (hasUnsafeDigits(seen.cardText ?? "")) {
     mismatches.push({
       field: "last4",
-      expected:
-        approved.last4 !== undefined && /^\d{4}$/.test(approved.last4)
-          ? approved.last4
-          : "invalid",
+      expected: expectedLast4,
       seen: "unsafe",
     });
   }
@@ -172,62 +156,48 @@ export function checkBeforeSubmit(
   }).resolvedOptions().maximumFractionDigits;
   if (exponent === undefined) throw new Error("Currency precision unavailable");
   const expected = minorUnits(approved.total.amount, exponent);
-  const unsupported = hasUnsupportedNumbers(seen.totalText);
-  const tokens =
-    (unsupported ? "" : seen.totalText).match(
-      /-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)*/g,
-    ) ?? [];
-  const amounts = tokens.map((token) => parseAmount(token, exponent));
-  const distinct = new Set(amounts.map((amount) => amount?.toString()));
-  if (
-    unsupported ||
-    expected === undefined ||
-    amounts.length === 0 ||
-    distinct.size !== 1 ||
-    amounts[0] === undefined ||
-    amounts[0] !== expected
-  ) {
+  const match = totalPattern.exec(
+    seen.totalText.replace(/[\u00a0\u202f]/g, " ").trim(),
+  );
+  const supported =
+    match !== null &&
+    !(match[1]?.match(/\p{L}+/gu) ?? []).some((word) =>
+      currencyCodes.has(word.toUpperCase()),
+    );
+  const amount = supported
+    ? parseAmount(match[3] ?? match[4], exponent)
+    : undefined;
+  if (expected === undefined || amount === undefined || amount !== expected) {
     mismatches.push({
       field: "total",
       expected:
         expected === undefined
           ? "invalid"
           : formatAmount(expected, exponent, currency),
-      seen: unsupported
-        ? "unsupported"
-        : distinct.size > 1
-          ? "ambiguous"
-          : amounts[0] === undefined
-            ? "missing"
-            : formatAmount(amounts[0], exponent, currency),
+      seen:
+        amount === undefined
+          ? "unsupported"
+          : formatAmount(amount, exponent, currency),
     });
   }
-  const currencies = currencyEvidence(seen.totalText, currency);
-  if (currencies.length !== 1 || currencies[0] !== currency) {
-    mismatches.push({
-      field: "currency",
-      expected: currency,
-      seen: currencies.length > 1 ? "ambiguous" : (currencies[0] ?? "missing"),
-    });
+  const marker = supported ? (match[2] ?? match[5]) : undefined;
+  const evidence =
+    marker === undefined ? "unsupported" : currencyEvidence(marker, currency);
+  if (evidence !== currency) {
+    mismatches.push({ field: "currency", expected: currency, seen: evidence });
   }
   if (approved.last4 !== undefined) {
-    const card = (seen.cardText ?? "")
-      .replace(
-        /(?<![0-9])(?:0[1-9]|1[0-2])[/.-](?:[0-9]{4}|[0-9]{2})(?![0-9])/g,
-        " ",
-      )
-      .replace(/\b(?:exp|expiry|expires|expire|valid)\b[^0-9]*[0-9]+/gi, " ");
-    const groups = card.match(/\d+/g) ?? [];
-    const suffixes = groups.filter((group) => group.length === 4);
-    const trailing = /(?:^|\D)(\d{4})\s*$/.exec(card)?.[1];
-    const last4 = suffixes.length > 1 ? "ambiguous" : (trailing ?? "missing");
-    if (last4 !== approved.last4 || !/^\d{4}$/.test(approved.last4 ?? "")) {
+    const card = seen.cardText?.trim() ?? "";
+    const last4 =
+      card === ""
+        ? "missing"
+        : /\b(?:exp|expiry|expires|expire|valid)\b/i.test(card)
+          ? "unsupported"
+          : (/^[\p{L}\s•*·.-]*([0-9]{4})$/u.exec(card)?.[1] ?? "unsupported");
+    if (last4 !== expectedLast4) {
       mismatches.push({
         field: "last4",
-        expected:
-          approved.last4 !== undefined && /^\d{4}$/.test(approved.last4)
-            ? approved.last4
-            : "invalid",
+        expected: expectedLast4,
         seen: last4,
       });
     }

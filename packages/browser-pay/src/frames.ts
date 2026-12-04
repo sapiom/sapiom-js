@@ -4,6 +4,8 @@ export interface FramedPage {
 }
 
 export interface FrameLike {
+  parentFrame(): FrameLike | null;
+  frameElement(): Promise<{ isVisible(): Promise<boolean> }>;
   getByRole(
     role: string,
     options: { name: string | RegExp; exact?: boolean },
@@ -28,15 +30,41 @@ export async function findInFrames(
   page: FramedPage,
   query: { role: string; name: string | RegExp; timeoutMs?: number },
 ): Promise<LocatorLike> {
-  const deadline = Date.now() + (query.timeoutMs ?? 10_000);
+  const deadline = performance.now() + (query.timeoutMs ?? 10_000);
+  const timeout = () => new ElementNotFoundError(query.role, query.name);
+  async function probe<T>(read: () => Promise<T>): Promise<T> {
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) throw timeout();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        read(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(timeout()), remaining);
+        }),
+      ]);
+      if (performance.now() >= deadline) throw timeout();
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   do {
     for (const frame of page.frames()) {
       try {
         const matches = frame.getByRole(query.role, { name: query.name });
-        const count = await matches.count();
+        const count = await probe(() => matches.count());
         for (let index = 0; index < count; index++) {
           const locator = matches.nth(index);
-          if (await locator.isVisible()) return locator;
+          if (!(await probe(() => locator.isVisible()))) continue;
+          let visible = true;
+          let ancestor = frame;
+          while (visible && ancestor.parentFrame()) {
+            const owner = await probe(() => ancestor.frameElement());
+            visible = await probe(() => owner.isVisible());
+            ancestor = ancestor.parentFrame()!;
+          }
+          if (visible && performance.now() < deadline) return locator;
         }
       } catch (error) {
         // A frame may disappear between enumeration and the visibility check.
@@ -48,11 +76,11 @@ export async function findInFrames(
         }
       }
     }
-    const remaining = deadline - Date.now();
+    const remaining = deadline - performance.now();
     if (remaining <= 0) break;
     await new Promise((resolve) =>
       setTimeout(resolve, Math.min(200, remaining)),
     );
-  } while (Date.now() <= deadline);
-  throw new ElementNotFoundError(query.role, query.name);
+  } while (performance.now() < deadline);
+  throw timeout();
 }
