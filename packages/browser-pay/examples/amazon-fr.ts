@@ -9,9 +9,11 @@
  * HUMAN_CONFIRMED_RETRY=<transactionId> after inspecting the previous attempt.
  * A 3-D Secure challenge pauses driving for up to two minutes; timeout stops.
  */
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import {
   chromium,
+  type CDPSession,
   type ElementHandle,
   type Locator,
   type Page,
@@ -125,107 +127,269 @@ type PinnedElement = ElementHandle<Node>;
 
 async function readElements(
   locator: Locator,
-  pinned?: PinnedElement,
-  clickTarget?: PinnedElement,
+  {
+    pinned,
+    clickTarget,
+    requirePaint = false,
+  }: {
+    pinned?: PinnedElement;
+    clickTarget?: PinnedElement;
+    requirePaint?: boolean;
+  } = {},
 ) {
+  const key = `browserPayPaint_${randomUUID().replace(/-/g, "")}`;
   const snapshot = () =>
     locator.evaluateAll(
-      (elements, { selectors, pinned, clickTarget }) => {
-        const { confirmationHeading, confirmationSibling, captcha, signIn } =
-          selectors;
-        const receivesHit = (
+      (elements, { selectors, pinned, clickTarget, requirePaint, key }) => {
+        const parent = (node: Node): Node | null =>
+          (node instanceof Element || node instanceof Text
+            ? node.assignedSlot
+            : null) ??
+          node.parentNode ??
+          (node instanceof ShadowRoot ? node.host : null);
+        const contains = (element: Element, node: Node | null): boolean => {
+          for (; node; node = parent(node)) if (node === element) return true;
+          return false;
+        };
+        const composed = (root: Node): Node[] => {
+          const children =
+            root instanceof HTMLSlotElement && root.assignedNodes().length
+              ? root.assignedNodes({ flatten: true })
+              : Array.from(
+                  (root instanceof Element && root.shadowRoot
+                    ? root.shadowRoot
+                    : root
+                  ).childNodes,
+                );
+          return [root, ...children.flatMap(composed)];
+        };
+        const query = (root: Node, selector: string): Element[] =>
+          composed(root).filter(
+            (node): node is Element =>
+              node instanceof Element && node.matches(selector),
+          );
+        const rendered = (
           element: Element,
           bounds = element.getBoundingClientRect(),
-        ): boolean => {
-          const hit = document.elementFromPoint(
-            bounds.x + bounds.width / 2,
-            bounds.y + bounds.height / 2,
-          );
-          return element.isConnected && hit !== null && element.contains(hit);
-        };
-        const visible = (
-          element: Element,
-          bounds = element.getBoundingClientRect(),
-        ): boolean => {
-          if (
-            !element.checkVisibility({
-              checkOpacity: true,
-              checkVisibilityCSS: true,
-            }) ||
-            bounds.width <= 0 ||
-            bounds.height <= 0
-          )
-            return false;
-          return receivesHit(element, bounds);
-        };
-        const text = (element: Element): string => {
-          const walker = document.createTreeWalker(
-            element,
-            NodeFilter.SHOW_TEXT,
-          );
-          const parts: string[] = [];
-          while (walker.nextNode()) {
-            const node = walker.currentNode;
-            const range = document.createRange();
-            range.selectNodeContents(node);
-            if (
-              node.parentElement &&
-              visible(node.parentElement, range.getBoundingClientRect())
-            ) {
-              parts.push(node.textContent ?? "");
-            }
+        ): boolean =>
+          element.isConnected &&
+          element.checkVisibility({
+            checkOpacity: true,
+            checkVisibilityCSS: true,
+          }) &&
+          bounds.width > 0 &&
+          bounds.height > 0;
+        const receivesHit = (element: Element): boolean => {
+          const bounds = element.getBoundingClientRect();
+          const x = bounds.x + bounds.width / 2;
+          const y = bounds.y + bounds.height / 2;
+          let hit = document.elementFromPoint(x, y);
+          while (hit?.shadowRoot) {
+            const inner = hit.shadowRoot.elementFromPoint(x, y);
+            if (!inner || inner === hit) break;
+            hit = inner;
           }
-          return parts.join(" ").replace(/\s+/g, " ").trim();
+          return element.isConnected && contains(element, hit);
         };
+        // CDP and Playwright share DOM identities through this temporary array.
+        const probes: { element: Element; text?: Node }[] = [];
+        Object.defineProperty(globalThis, key, {
+          value: probes,
+          configurable: true,
+        });
+        const humanControls =
+          query(document, `${selectors.captcha}, ${selectors.signIn}`).length >
+          0;
         return elements.map((element) => {
-          let heading = element.previousElementSibling;
-          while (heading?.matches(confirmationSibling))
-            heading = heading.previousElementSibling;
+          const checks: { index: number; x: number; y: number }[] = [];
+          const probe = (
+            node: Element,
+            bounds = node.getBoundingClientRect(),
+            textNode?: Node,
+          ): boolean => {
+            if (!rendered(node, bounds)) return false;
+            if (requirePaint) {
+              checks.push({
+                index: probes.length,
+                x: Math.floor(bounds.x + bounds.width / 2),
+                y: Math.floor(bounds.y + bounds.height / 2),
+              });
+              probes.push({ element: node, text: textNode });
+            }
+            return true;
+          };
+          const text = (root: Element): string =>
+            composed(root)
+              .filter((node) => node.nodeType === Node.TEXT_NODE)
+              .map((node) => {
+                if (!node.textContent?.trim()) return "";
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                let owner: Node | null = parent(node);
+                while (owner) {
+                  if (owner instanceof Element) {
+                    const style = getComputedStyle(owner);
+                    if (style.visibility !== "visible") return "";
+                    if (style.display !== "contents") break;
+                  }
+                  owner = parent(owner);
+                }
+                return owner instanceof Element &&
+                  probe(owner, range.getBoundingClientRect(), node)
+                  ? node.textContent
+                  : "";
+              })
+              .join(" ")
+              .replace(/\s+/g, " ")
+              .trim();
+          const siblings = parent(element);
+          const previous = siblings
+            ? composed(siblings).filter(
+                (node): node is Element =>
+                  node instanceof Element && parent(node) === siblings,
+              )
+            : [];
+          let index = previous.indexOf(element) - 1;
+          while (previous[index]?.matches(selectors.confirmationSibling))
+            index--;
+          const heading = previous[index];
+          let busy = query(element, selectors.busy).length > 0;
+          for (let node = parent(element); node; node = parent(node))
+            if (node instanceof Element && node.matches(selectors.busy))
+              busy = true;
+          const nodes = composed(element);
           return {
-            visible: visible(element),
+            rendered: probe(element),
+            painted: false,
+            checks,
             pinned: !pinned || element === pinned,
             receivesClick:
               !clickTarget ||
               (clickTarget instanceof Element && receivesHit(clickTarget)),
-            busy: Boolean(
-              element.closest(selectors.busy) ||
-              element.querySelector(selectors.busy),
+            busy,
+            emptyOrders: query(element, selectors.emptyOrders).some((node) =>
+              probe(node),
             ),
-            emptyOrders:
-              (element.matches(selectors.emptyOrders) && visible(element)) ||
-              Array.from(element.querySelectorAll(selectors.emptyOrders)).some(
-                (node) => visible(node),
-              ),
-            loadedEmptyOrders: [
-              element,
-              ...Array.from(element.querySelectorAll(selectors.loadedOrders)),
-            ].some(
+            loadedEmptyOrders: query(element, selectors.loadedOrders).some(
               (node) =>
-                node.matches(selectors.loadedOrders) &&
-                visible(node) &&
-                !node.querySelector(selectors.orderEntry) &&
+                probe(node) &&
+                !query(node, selectors.orderEntry).length &&
                 !text(node),
             ),
-            humanControls: Boolean(
-              document.querySelector(captcha) || document.querySelector(signIn),
-            ),
+            humanControls,
             text: text(element),
-            innerText: (element as HTMLElement).innerText,
+            innerText: nodes.some(
+              (node) =>
+                node instanceof Element &&
+                (node.shadowRoot || node instanceof HTMLSlotElement),
+            )
+              ? nodes
+                  .filter((node) => node.nodeType === Node.TEXT_NODE)
+                  .map((node) => node.textContent ?? "")
+                  .join(" ")
+              : (element as HTMLElement).innerText,
             confirmation:
-              heading?.matches(confirmationHeading) && visible(heading)
+              heading?.matches(selectors.confirmationHeading) && probe(heading)
                 ? text(heading)
                 : "",
           };
         });
       },
-      { selectors: AMAZON_FR.selectors, pinned, clickTarget },
+      {
+        selectors: AMAZON_FR.selectors,
+        pinned,
+        clickTarget,
+        requirePaint,
+        key,
+      },
     );
+  const [anchor] = await locator.elementHandles();
+  if (!anchor) return [];
+  const frame = await anchor.ownerFrame();
+  if (!frame) throw new HumanRequired("Page state cannot be inspected");
+  let session: CDPSession | undefined;
   try {
-    return await snapshot();
-  } catch (error) {
-    if (!(error as Error)?.message?.includes("Execution context was destroyed"))
-      throw error;
-    return snapshot();
+    let candidates;
+    try {
+      candidates = await snapshot();
+    } catch (error) {
+      if (
+        !(error as Error)?.message?.includes("Execution context was destroyed")
+      )
+        throw error;
+      candidates = await snapshot();
+    }
+    if (!requirePaint) return candidates;
+    try {
+      session = await frame.page().context().newCDPSession(frame);
+      const { result } = await session.send("Runtime.evaluate", {
+        expression: `globalThis[${JSON.stringify(key)}]`,
+        objectGroup: key,
+      });
+      if (!result.objectId) throw new Error("Paint probes are unavailable");
+      for (const candidate of candidates) {
+        candidate.painted = candidate.rendered;
+        for (const { index, x, y } of candidate.checks) {
+          const hit = await session.send("DOM.getNodeForLocation", {
+            x,
+            y,
+            includeUserAgentShadowDOM: true,
+            ignorePointerEventsNone: true,
+          });
+          const { object } = await session.send("DOM.resolveNode", {
+            backendNodeId: hit.backendNodeId,
+            objectGroup: key,
+          });
+          const { result: match } = await session.send(
+            "Runtime.callFunctionOn",
+            {
+              objectId: result.objectId,
+              functionDeclaration: `function(i, hit) {
+              const probe = this[i];
+              const target = probe.element;
+              if (!target.isConnected) return false;
+              if (probe.text) {
+                // Chrome may hit an assigned Text's physical parent.
+                return probe.text.isConnected && (
+                  hit === probe.text || hit === target ||
+                  (Boolean(probe.text.assignedSlot) && hit === probe.text.parentElement)
+                );
+              }
+              for (let node = hit; node; node = node.assignedSlot || node.parentNode || node.host) {
+                if (node === target) return true;
+              }
+              return false;
+            }`,
+              arguments: [{ value: index }, { objectId: object.objectId }],
+              returnByValue: true,
+            },
+          );
+          if (match.value !== true) candidate.painted = false;
+        }
+      }
+      return candidates;
+    } catch {
+      throw new HumanRequired(
+        "Page painting cannot be verified; inspect the window",
+      );
+    }
+  } finally {
+    try {
+      await frame.evaluate(
+        (key) => Reflect.deleteProperty(globalThis, key),
+        key,
+      );
+    } finally {
+      if (session) {
+        try {
+          await session.send("Runtime.releaseObjectGroup", {
+            objectGroup: key,
+          });
+        } finally {
+          await session.detach();
+        }
+      }
+    }
   }
 }
 
@@ -240,10 +404,14 @@ async function checkoutText(
   if (elements.length !== 1)
     throw new HumanRequired("Checkout evidence is missing or competing");
   const element = elements[0];
-  const candidates = await readElements(locator, element, clickTarget);
+  const candidates = await readElements(locator, {
+    pinned: element,
+    clickTarget,
+    requirePaint: true,
+  });
   if (
     candidates.length !== 1 ||
-    !candidates[0].visible ||
+    !candidates[0].painted ||
     !candidates[0].pinned ||
     !candidates[0].receivesClick ||
     !candidates[0].text ||
@@ -328,15 +496,11 @@ async function main(): Promise<void> {
     validate?: (target: PinnedElement) => Promise<void>,
   ): Promise<void> => {
     const target = await prepareClick(page, locator);
-    const receivesClick = await target.evaluate((element) => {
-      const bounds = element.getBoundingClientRect();
-      const hit = document.elementFromPoint(
-        bounds.x + bounds.width / 2,
-        bounds.y + bounds.height / 2,
-      );
-      return element.isConnected && hit !== null && element.contains(hit);
+    const [control] = await readElements(locator, {
+      pinned: target,
+      clickTarget: target,
     });
-    if (!receivesClick)
+    if (!control?.pinned || !control.receivesClick)
       throw new HumanRequired(
         "Checkout control is covered; inspect the window",
       );
@@ -518,10 +682,11 @@ async function main(): Promise<void> {
           }
           const candidates = await readElements(
             page.locator(AMAZON_FR.selectors.confirmationRef),
+            { requirePaint: true },
           );
           const refs = new Set<string>();
           for (const candidate of candidates) {
-            if (!candidate.visible || !rule.text.test(candidate.confirmation))
+            if (!candidate.painted || !rule.text.test(candidate.confirmation))
               continue;
             if (AMAZON_FR.text.previousRef.test(candidate.text)) {
               return {
@@ -554,13 +719,14 @@ async function main(): Promise<void> {
         );
         const lists = await readElements(
           history.locator(AMAZON_FR.selectors.orders),
+          { requirePaint: true },
         );
         if (
           AMAZON_FR.text.historyError.test(body?.text ?? "") ||
           AMAZON_FR.text.historyLoading.test(body?.text ?? "") ||
           body?.busy ||
           lists.length !== 1 ||
-          !lists[0].visible ||
+          !lists[0].painted ||
           lists[0].busy
         ) {
           throw new Error("Order history is unavailable or unrecognised");
