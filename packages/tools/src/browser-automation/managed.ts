@@ -473,45 +473,54 @@ async function recoverFromEitherHost(
   signal?: AbortSignal,
 ): Promise<BrowserCreationRecovery> {
   const path = route("/sessions/recovery/:idempotencyKey", { idempotencyKey });
-  // Ends both requests: the caller's signal, or the grace running out.
-  const requestsEnd = new AbortController();
-  const end = () => requestsEnd.abort();
-  if (signal?.aborted) end();
-  else signal?.addEventListener("abort", end, { once: true });
   const hosts = [requests.automation, requests.sessions];
   const settled: Array<RecoveryAnswer | undefined> = hosts.map(() => undefined);
-  try {
-    await new Promise<void>((resolve) => {
-      let unanswered = hosts.length;
-      let grace: ReturnType<typeof setTimeout> | undefined;
-      hosts.forEach((host, index) => {
-        void host
-          .call<BrowserCreationRecovery>(
-            "GET",
-            path,
-            undefined,
-            undefined,
-            requestsEnd.signal,
-          )
-          .then(
-            (recovery): RecoveryAnswer => ({ recovery }),
-            (error: unknown): RecoveryAnswer => ({ error }),
-          )
-          .then((answer) => {
-            settled[index] = answer;
-            if (--unanswered === 0) {
-              clearTimeout(grace);
-              resolve();
-            } else if (grace === undefined && confirmsSession(answer)) {
-              grace = setTimeout(resolve, RECOVERY_PEER_GRACE_MS);
-            }
-          });
+  const confirmed = () =>
+    settled.some((answer) => answer !== undefined && confirmsSession(answer));
+  // Ends both requests: the caller's signal, or the grace running out.
+  const requestsEnd = new AbortController();
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  // The other host's request may ignore the abort, so a session already confirmed
+  // is returned at once rather than after the grace.
+  const onCallerAbort = () => {
+    requestsEnd.abort();
+    if (confirmed()) finish();
+  };
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  let unanswered = hosts.length;
+  if (signal?.aborted) onCallerAbort();
+  else signal?.addEventListener("abort", onCallerAbort, { once: true });
+  hosts.forEach((host, index) => {
+    void host
+      .call<BrowserCreationRecovery>(
+        "GET",
+        path,
+        undefined,
+        undefined,
+        requestsEnd.signal,
+      )
+      .then(
+        (recovery): RecoveryAnswer => ({ recovery }),
+        (error: unknown): RecoveryAnswer => ({ error }),
+      )
+      .then((answer) => {
+        settled[index] = answer;
+        if (--unanswered === 0) finish();
+        else if (confirmsSession(answer)) {
+          // Once the caller has given up, a confirmation can't wait for the grace.
+          if (signal?.aborted) finish();
+          else grace ??= setTimeout(finish, RECOVERY_PEER_GRACE_MS);
+        }
       });
-    });
+  });
+  try {
+    await finished;
   } finally {
-    signal?.removeEventListener("abort", end);
-    // Cancels a host still unanswered after the grace; a no-op once both answered.
-    end();
+    clearTimeout(grace);
+    signal?.removeEventListener("abort", onCallerAbort);
+    // Cancels a host still unanswered; a no-op once both answered.
+    requestsEnd.abort();
   }
   const answers = settled.filter(
     (answer): answer is RecoveryAnswer => answer !== undefined,

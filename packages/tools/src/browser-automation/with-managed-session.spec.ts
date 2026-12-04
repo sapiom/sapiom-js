@@ -10,12 +10,14 @@ import {
 import { BrowserAutomationHttpError } from "./errors.js";
 
 const HANG = Symbol("hang");
+/** Never answers, and ignores the abort signal too. */
+const DEAF = Symbol("deaf");
 /** Answers after `after` milliseconds, or fails with an abort error if aborted first. */
 interface Delayed {
   after: number;
   response: Response;
 }
-type FixtureResponse = Response | typeof HANG | Delayed;
+type FixtureResponse = Response | typeof HANG | typeof DEAF | Delayed;
 
 const createPath = "/v1/capabilities/browser.session.create";
 const SESSIONS_HOST = "sessions.fixture.test";
@@ -77,6 +79,7 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
         return failure(404, { code: "not_found" });
       if (!queue?.length) throw new Error(`Unexpected request: ${key}`);
       const response = queue.length === 1 ? queue[0] : queue.shift()!;
+      if (response === DEAF) return new Promise<Response>(() => undefined);
       if (response === HANG || !(response instanceof Response)) {
         return new Promise<Response>((resolve, reject) => {
           const signal = init?.signal;
@@ -433,6 +436,43 @@ it("closes a session a host confirms just before the request timeout while the o
     ),
   ).toHaveLength(1);
   expect(fn).not.toHaveBeenCalled();
+});
+
+it("closes a session confirmed just before the request timeout while the other host ignores the abort", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      {
+        after: 29_500,
+        response: success({
+          status: "cleanup_only",
+          sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+        }),
+      },
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [DEAF],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(40_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
 });
 
 it("still reports a timeout when a request never answers", async () => {

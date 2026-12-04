@@ -223,7 +223,12 @@ it("recovers a creation read-only from both hosts with the original API key", as
 });
 
 describe("recovery across both hosts", () => {
-  type HostAnswer = Record<string, unknown> | number | Error | "hang";
+  type HostAnswer =
+    | Record<string, unknown>
+    | number
+    | Error
+    | "hang"
+    | "ignores-abort";
   /**
    * Answer each host's recovery with a `{ data }` body, an error status, a thrown
    * network error, or no answer until the request is aborted.
@@ -237,6 +242,8 @@ describe("recovery across both hosts", () => {
         new URL(String(url)).host === "sessions.fixture.test"
           ? answers.sessions
           : answers.automation;
+      if (host === "ignores-abort")
+        return new Promise<Response>(() => undefined);
       if (host === "hang")
         return new Promise<Response>((_resolve, reject) =>
           init?.signal?.addEventListener("abort", () =>
@@ -306,6 +313,72 @@ describe("recovery across both hosts", () => {
         ({ url }) => new URL(url).host === "sessions.fixture.test",
       );
       expect(silent?.signal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("returns a confirmed session as soon as the caller aborts, even when the other host ignores the abort", async () => {
+    jest.useFakeTimers();
+    try {
+      const { transport } = recoveryFixture({
+        automation: { status: "completed", sessions: [lost("session-1")] },
+        sessions: "ignores-abort",
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(500);
+      expect(outcome).toBe("pending");
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("returns a confirmation that arrives after the caller aborted without waiting out the grace", async () => {
+    jest.useFakeTimers();
+    try {
+      let confirm!: () => void;
+      const { transport } = fixture(async (url) => {
+        if (new URL(String(url)).host === "sessions.fixture.test")
+          return new Promise<Response>(() => undefined);
+        // Answers only when told to, ignoring the abort like the other host.
+        return new Promise<Response>((resolve) => {
+          confirm = () =>
+            resolve(
+              json({
+                data: { status: "completed", sessions: [lost("session-1")] },
+              }),
+            );
+        });
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(0);
+      controller.abort();
+      confirm();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
     } finally {
       jest.useRealTimers();
     }
