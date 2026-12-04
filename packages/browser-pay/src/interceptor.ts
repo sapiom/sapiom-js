@@ -69,6 +69,11 @@ export interface AttachOptions {
    * wait is `timeoutMs`.
    */
   attemptTimeoutMs?: number;
+  /**
+   * How long to wait for a 3-D Secure response after a challenge starts.
+   * Defaults to 600,000 milliseconds (10 minutes).
+   */
+  challengeTimeoutMs?: number;
   /** Defaults to a logger that discards every line. */
   logger?: PayLogger;
 }
@@ -125,6 +130,9 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * included.
  */
 export type InterceptorEvent =
+  | { type: "challenge"; origin: string }
+  | { type: "challenge_ended"; origin: string }
+  | { type: "challenge_timeout"; origin: string }
   | { type: "paused"; url: string; method: string; targetType: string }
   | { type: "relayed"; url: string; status: number }
   | { type: "relayed_unfulfilled"; url: string; status: number }
@@ -188,6 +196,11 @@ export type InterceptorTarget =
 
 const DEFAULT_ATTEMPT_TIMEOUT_MS = 25_000;
 const DEFAULT_TIMEOUT_MS = 55_000;
+const DEFAULT_CHALLENGE_TIMEOUT_MS = 600_000;
+const CHALLENGE_FIELDS = [
+  { start: "creq", end: "cres" },
+  { start: "pareq", end: "pares" },
+];
 const RELAY_POLL_INITIAL_MS = 200;
 const RELAY_POLL_MAX_MS = 2_000;
 
@@ -467,6 +480,10 @@ class PaymentInterceptor {
   private backlog: InterceptorEvent[] | null = [];
   private buffering = true;
   private closed = false;
+  private challenge?: {
+    acsOrigin: string;
+    timer: ReturnType<typeof setTimeout>;
+  };
 
   constructor(
     private readonly connection: CdpConnection,
@@ -1044,6 +1061,7 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    this.observeChallenge(request, read.body);
     const adyen =
       read.kind === "miss" && isAdyenSecuredFieldsPayment(read.body);
     // A watched redirect already belongs to its original challenge.
@@ -1528,6 +1546,48 @@ class PaymentInterceptor {
     }
   }
 
+  private observeChallenge(request: PausedRequest, body: string): void {
+    if (this.closed || request.method.toUpperCase() !== "POST") return;
+    const contentType = headerValue(request.headers, "content-type")
+      ?.split(";", 1)[0]
+      .trim()
+      .toLowerCase();
+    if (contentType && contentType !== "application/x-www-form-urlencoded") {
+      return;
+    }
+    if (!contentType) {
+      try {
+        JSON.parse(body);
+        return;
+      } catch {
+        // URLSearchParams accepts JSON with ampersands, so exclude JSON first.
+      }
+    }
+    const names = new Set(
+      [...new URLSearchParams(body).keys()].map((name) => name.toLowerCase()),
+    );
+    const origin = eventUrl(request.url, this.number);
+    if (CHALLENGE_FIELDS.some((fields) => names.has(fields.start))) {
+      if (this.challenge) return;
+      const timer = setTimeout(() => {
+        const open = this.challenge;
+        this.challenge = undefined;
+        if (open) {
+          this.emit({ type: "challenge_timeout", origin: open.acsOrigin });
+        }
+      }, this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS);
+      this.challenge = { acsOrigin: origin, timer };
+      this.emit({ type: "challenge", origin });
+    } else if (
+      this.challenge &&
+      CHALLENGE_FIELDS.some((fields) => names.has(fields.end))
+    ) {
+      clearTimeout(this.challenge.timer);
+      this.challenge = undefined;
+      this.emit({ type: "challenge_ended", origin });
+    }
+  }
+
   private async readHeld(
     sessionId: string,
     request: PausedRequest,
@@ -1714,6 +1774,8 @@ class PaymentInterceptor {
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.challenge) clearTimeout(this.challenge.timer);
+    this.challenge = undefined;
     this.buffering = false;
     this.backlog = null;
     this.adyenDetailsWatches.clear();
@@ -1752,7 +1814,10 @@ class PaymentInterceptor {
   // Callers pass the raw request URL. It is cut to the origin here, once, so
   // no event leaves with a path, query, or held number.
   private emit(event: InterceptorEvent): void {
-    const safe = { ...event, url: eventUrl(event.url, this.number) };
+    const safe =
+      "origin" in event
+        ? { ...event, origin: eventUrl(event.origin, this.number) }
+        : { ...event, url: eventUrl(event.url, this.number) };
     if (this.buffering && this.backlog) {
       this.backlog.push(safe);
       return;
