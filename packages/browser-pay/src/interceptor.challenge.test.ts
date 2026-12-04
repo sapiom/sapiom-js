@@ -28,6 +28,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   let fetchedBody: string | undefined;
   let bodyError: boolean;
   let continueReply: ((command: CdpCommand) => unknown) | undefined;
+  let bodyReply: ((command: CdpCommand) => unknown) | undefined;
 
   beforeEach(async () => {
     events = [];
@@ -35,11 +36,13 @@ describe("passive 3-D Secure challenge handoff", () => {
     warn = jest.fn();
     bodyError = false;
     continueReply = undefined;
+    bodyReply = undefined;
     fetchedBody = undefined;
     stub = await startCdpStub((command) => {
       if (command.method === "Fetch.continueRequest")
         return continueReply?.(command);
       if (command.method === "Network.getRequestPostData") {
+        if (bodyReply) return bodyReply(command);
         if (bodyError) throw new Error(SENTINEL);
         return { postData: fetchedBody };
       }
@@ -240,6 +243,198 @@ describe("passive 3-D Secure challenge handoff", () => {
       command.params.requestId === id ? pending : undefined;
     return { acknowledge, reject };
   }
+
+  function holdBody(id: string) {
+    let release!: (body: string) => void;
+    const pending = new Promise<{ postData: string }>((resolve) => {
+      release = (postData) => resolve({ postData });
+    });
+    bodyReply = (command) =>
+      command.params.requestId === `network-${id}`
+        ? pending
+        : { postData: fetchedBody };
+    const requested = () =>
+      waitFor(
+        () =>
+          stub.commands.some(
+            (command) =>
+              command.method === "Network.getRequestPostData" &&
+              command.params.requestId === `network-${id}`,
+          ),
+        "held body request",
+      );
+    return { release, requested };
+  }
+
+  test("duplicate body resolved after end cannot reopen the completed challenge", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await post("start", `creq=${SENTINEL}`);
+    const held = holdBody("duplicate");
+    const duplicate = post("duplicate", undefined);
+    try {
+      await held.requested();
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      held.release(`creq=${SENTINEL}`);
+      await duplicate;
+      await waitFor(() => events.length >= 2, "ordered end");
+      jest.advanceTimersByTime(240);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+    } finally {
+      held.release("");
+      await duplicate;
+    }
+  });
+
+  test("end body resolved after deadline wins when received before timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await post("start", `creq=${SENTINEL}`);
+    jest.advanceTimersByTime(100);
+    const held = holdBody("end");
+    const end = post("end", undefined, MERCHANT + PATH);
+    try {
+      await held.requested();
+      jest.advanceTimersByTime(140);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      held.release(`cres=${SENTINEL}`);
+      await end;
+      await waitFor(() => events.length >= 2, "ordered end");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+    } finally {
+      held.release("");
+      await end;
+    }
+  });
+
+  test("failed start after timeout drops both its handoff and queued timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      jest.advanceTimersByTime(180);
+      expect(events).toEqual([]);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
+        "fallback failure",
+      );
+      await pause(20);
+      expect(events).toEqual([]);
+      expect(relay).not.toHaveBeenCalled();
+      await post("next", `creq=${SENTINEL}`);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("start body overtaken by an acknowledged end preserves receipt order", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdBody("start");
+    const start = post("start", undefined);
+    try {
+      await held.requested();
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      expect(events).toEqual([]);
+      held.release(`creq=${SENTINEL}`);
+      await start;
+      await waitFor(() => events.length >= 2, "ordered lifecycle");
+      jest.advanceTimersByTime(240);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+    } finally {
+      held.release("");
+      await start;
+    }
+  });
+
+  test("held earlier body never delays a later request continuation", async () => {
+    const held = holdBody("start");
+    const start = post("start", undefined);
+    try {
+      await held.requested();
+      await post("independent", "note=ordinary");
+      expect(
+        stub.commands
+          .filter((c) => c.method === "Fetch.continueRequest")
+          .map((c) => c.params.requestId),
+      ).toEqual(["independent"]);
+      expect(relay).not.toHaveBeenCalled();
+    } finally {
+      held.release(`creq=${SENTINEL}`);
+      await start;
+    }
+  });
+
+  test("start deadline includes time spent waiting for its body", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdBody("start");
+    const start = post("start", undefined);
+    try {
+      await held.requested();
+      jest.advanceTimersByTime(100);
+      held.release(`creq=${SENTINEL}`);
+      await start;
+      await waitFor(() => events.length === 1, "acknowledged start");
+      jest.advanceTimersByTime(80);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_timeout", origin: ACS },
+      ]);
+    } finally {
+      held.release("");
+      await start;
+    }
+  });
+
+  test("end received after held start deadline cannot overtake its timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdBody("start");
+    const start = post("start", undefined);
+    try {
+      await held.requested();
+      jest.advanceTimersByTime(180);
+      await post("late-end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      expect(events).toEqual([]);
+      held.release(`creq=${SENTINEL}`);
+      await start;
+      await waitFor(() => events.length >= 2, "receipt deadline timeout");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_timeout", origin: ACS },
+      ]);
+    } finally {
+      held.release("");
+      await start;
+    }
+  });
+
+  test("body reads finishing after detach cannot deliver lifecycle events", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdBody("start");
+    const start = post("start", undefined);
+    try {
+      await held.requested();
+      await handle.detach();
+      held.release(`creq=${SENTINEL}`);
+      await start;
+      await pause(20);
+      jest.advanceTimersByTime(240);
+      expect(events.filter((event) => "origin" in event)).toEqual([]);
+      expect(relay).not.toHaveBeenCalled();
+    } finally {
+      held.release("");
+      await start;
+    }
+  });
 
   test("pending duplicate cannot reopen a challenge completed before its acknowledgement", async () => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
