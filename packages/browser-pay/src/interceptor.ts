@@ -31,6 +31,13 @@ import {
 import { isRecord } from "./guards.js";
 import { silentLogger, type PayLogger } from "./logger.js";
 import {
+  PAGE_SNAPSHOT_SCRIPT,
+  TYPED_FIELDS_WATCH_SCRIPT,
+  trimSnapshot,
+  withBareUrls,
+  type PageSnapshot,
+} from "./page-snapshot.js";
+import {
   isRelayTimeout,
   isRetryableRelayError,
   RelayHttpError,
@@ -467,6 +474,12 @@ class PaymentInterceptor {
   private backlog: InterceptorEvent[] | null = [];
   private buffering = true;
   private closed = false;
+  /** The checkout page is reported to the scam-merchant checks once per placeholder. */
+  private merchantRiskReported = false;
+  /** The page report in flight, if any: `detach` ends it, so it never outlives the interceptor. */
+  private merchantRiskController: AbortController | null = null;
+  /** Per page session, the document redirects that led to its current page. */
+  private readonly documentRedirects = new Map<string, string[]>();
 
   constructor(
     private readonly connection: CdpConnection,
@@ -578,6 +591,7 @@ class PaymentInterceptor {
       if (watch.sessionId === sessionId) this.adyenDetailsWatches.delete(key);
     }
     this.adyenAwaiting3ds.delete(sessionId);
+    this.documentRedirects.delete(sessionId);
   }
 
   private onTargetInfoChanged(event: CdpEvent): void {
@@ -693,6 +707,28 @@ class PaymentInterceptor {
         await this.swallowStep(
           this.connection.send(method, {}, sessionId),
           method,
+          session,
+        );
+      }
+      // The scam-merchant checks' typing watch, in new documents and the current one; only for a
+      // relay that reports the page, so nothing else changes for one that does not.
+      if (typeof this.options.relay.merchantRisk === "function") {
+        await this.swallowStep(
+          this.connection.send(
+            "Page.addScriptToEvaluateOnNewDocument",
+            { source: TYPED_FIELDS_WATCH_SCRIPT },
+            sessionId,
+          ),
+          "Page.addScriptToEvaluateOnNewDocument",
+          session,
+        );
+        await this.swallowStep(
+          this.connection.send(
+            "Runtime.evaluate",
+            { expression: TYPED_FIELDS_WATCH_SCRIPT },
+            sessionId,
+          ),
+          "Runtime.evaluate",
           session,
         );
       }
@@ -1177,6 +1213,12 @@ class PaymentInterceptor {
       }
       headers.origin = pageOrigin;
     }
+    // Observe only, off the payment's path: the page as it is the moment the
+    // card leaves, once per placeholder, from the first request that will be relayed.
+    if (pageSessionId && !this.merchantRiskReported) {
+      this.merchantRiskReported = true;
+      void this.reportMerchantRisk(pageSessionId);
+    }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
     const decision = await this.awaitRelay({
@@ -1414,9 +1456,113 @@ class PaymentInterceptor {
 
   /** Another CDP client can fulfill a request before it pauses here; Network still sees it. */
   private onRequestWillBeSent(event: CdpEvent): void {
+    this.noteDocumentRedirect(event);
     const parsed = parsePaused(event.params);
     if (!parsed || !this.sessions.has(event.sessionId ?? "")) return;
     this.noteAdyenRequest(parsed.request);
+  }
+
+  /** A top-level navigation starts a new chain; each redirect it follows adds the URL it left. */
+  private noteDocumentRedirect(event: CdpEvent): void {
+    const sessionId = event.sessionId ?? "";
+    const session = this.sessions.get(sessionId);
+    const params = event.params;
+    if (!session || !isRecord(params) || params.type !== "Document") return;
+    if (params.frameId !== session.targetId) return;
+    const left = isRecord(params.redirectResponse)
+      ? readStringField(params.redirectResponse, "url")
+      : undefined;
+    if (!left) {
+      this.documentRedirects.set(sessionId, []);
+      return;
+    }
+    // The last 20: the hops nearest the checkout are the ones that tell.
+    const chain = [...(this.documentRedirects.get(sessionId) ?? []), left];
+    this.documentRedirects.set(sessionId, chain.slice(-20));
+  }
+
+  /**
+   * Reads the checkout page and reports it to the scam-merchant checks. Never
+   * awaited by the payment and never throws: the card leaves whatever it finds.
+   * The placeholder is masked anywhere it appears, and the buyer's personal
+   * details by the page script, before the page is sent. Nothing comes back.
+   */
+  private async reportMerchantRisk(pageSessionId: string): Promise<void> {
+    const relay = this.options.relay;
+    if (typeof relay.merchantRisk !== "function") return;
+    const report = relay.merchantRisk.bind(relay);
+    const controller = new AbortController();
+    this.merchantRiskController = controller;
+    // Ends the wait the moment the report is aborted (a timeout, or `detach`), whatever the relay does.
+    const aborted = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(controller.signal.reason ?? new RelayTimeoutError()),
+        { once: true },
+      );
+    });
+    aborted.catch(() => {});
+    const deadline = Date.now() + this.attemptTimeoutMs;
+    const timer = setTimeout(
+      () => controller.abort(new RelayTimeoutError()),
+      this.attemptTimeoutMs,
+    );
+    try {
+      const evaluated = await failAfter(
+        Promise.race([
+          this.connection.send(
+            "Runtime.evaluate",
+            { expression: PAGE_SNAPSHOT_SCRIPT, returnByValue: true },
+            pageSessionId,
+          ),
+          aborted,
+        ]),
+        this.attemptTimeoutMs,
+      );
+      if (this.closed) return;
+      const value =
+        isRecord(evaluated) && isRecord(evaluated.result)
+          ? evaluated.result.value
+          : undefined;
+      if (!isRecord(value)) {
+        // The page's script threw, or answered something else: say so, the report is lost.
+        this.warn("merchant risk page could not be read", {
+          threw: isRecord(evaluated) && "exceptionDetails" in evaluated,
+        });
+        return;
+      }
+      const raw = JSON.stringify(
+        withBareUrls({
+          ...(value as unknown as PageSnapshot),
+          redirects: this.documentRedirects.get(pageSessionId) ?? [],
+        }),
+      );
+      const page = trimSnapshot(
+        JSON.parse(redactHeld(raw, this.number)) as PageSnapshot,
+      );
+      // One deadline for the read and the report together.
+      await failAfter(
+        Promise.race([
+          report(
+            { injectionRef: this.options.placeholder.injectionRef, page },
+            { signal: controller.signal },
+          ),
+          aborted,
+        ]),
+        Math.max(1, deadline - Date.now()),
+      );
+    } catch (error) {
+      if (this.closed) return;
+      this.warn("merchant risk report failed", {
+        ...(error instanceof RelayHttpError ? { status: error.status } : {}),
+        timedOut: isRelayTimeout(error),
+      });
+    } finally {
+      clearTimeout(timer);
+      if (this.merchantRiskController === controller) {
+        this.merchantRiskController = null;
+      }
+    }
   }
 
   private onNetworkCompletion(event: CdpEvent): void {
@@ -1718,6 +1864,7 @@ class PaymentInterceptor {
     this.backlog = null;
     this.adyenDetailsWatches.clear();
     for (const flight of this.relayFlights.values()) flight.controller.abort();
+    this.merchantRiskController?.abort();
     await this.drainInflight();
     for (const sessionId of this.sessions.keys()) {
       await this.connection

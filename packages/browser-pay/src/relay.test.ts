@@ -679,3 +679,49 @@ describe("httpPaymentRelay adyenResult", () => {
     }
   });
 });
+
+describe("httpPaymentRelay merchantRisk", () => {
+  it("POSTs the page to the merchant-risk path and reads nothing back", async () => {
+    const seen: { url?: string; body?: string; key?: string } = {};
+    const server = await listen((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        seen.url = req.url;
+        seen.key = req.headers["x-api-key"] as string;
+        seen.body = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(204);
+        res.end();
+      });
+    });
+    try {
+      const relay = httpPaymentRelay({
+        baseUrl: origin(server),
+        apiKey: "test-key",
+        transactionId: "tx_risk",
+      });
+      const page = {
+        url: "https://shop.example/checkout",
+        title: "",
+        frames: [],
+        scripts: [],
+        forms: [],
+        links: [],
+        fields: [],
+        texts: [],
+        redirects: [],
+      };
+      await expect(
+        relay.merchantRisk!({ injectionRef: "inj_risk", page }),
+      ).resolves.toBeUndefined();
+      expect(seen.url).toBe("/v1/transactions/tx_risk/payment/merchant-risk");
+      expect(seen.key).toBe("test-key");
+      expect(JSON.parse(seen.body ?? "")).toStrictEqual({
+        injectionRef: "inj_risk",
+        page,
+      });
+    } finally {
+      server.close();
+    }
+  });
+});

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { PlaceholderBlobHashes } from "./adyen-blobs.js";
 import { isRecord } from "./guards.js";
+import type { PageSnapshot } from "./page-snapshot.js";
 
 export interface RelayHttpRequest {
   method: string;
@@ -219,4 +220,14 @@ export function adyenResultRefusal(
       ? { retryable: value.retryable }
       : {}),
   };
+}
+
+/**
+ * The checkout page reported to Sapiom's scam-merchant checks just before the card leaves
+ * (`POST /v1/transactions/:id/payment/merchant-risk`). Observe only: it changes nothing about the payment,
+ * and nothing comes back.
+ */
+export interface MerchantRiskRequest {
+  injectionRef: string;
+  page: PageSnapshot;
 }
