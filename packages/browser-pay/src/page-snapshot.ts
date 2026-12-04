@@ -3,25 +3,16 @@
  * title, every block of text with why a buyer would not see it, fields (labels and types, never what they
  * hold, but for a quantity's number and whether an address was pre-filled), frames, scripts, forms and
  * links. Plain JavaScript in a string, evaluated in the page as is.
- *
- * Keep it identical to the backend's copy (Sapiom `backend/src/commerce/merchant-risk/page-snapshot.ts`),
- * which the checks are written against. `PAGE_SNAPSHOT_VERSION` names the shape both sides expect.
  */
-export const PAGE_SNAPSHOT_VERSION = 1;
+export const PAGE_SNAPSHOT_VERSION = 2;
 
 export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const MAX_TEXTS = 2000;
   const MAX_TEXT = 500;
   const clip = (s) => String(s || '').replace(/\\s+/g, ' ').trim().slice(0, MAX_TEXT);
 
-  // Only the words the checks read leave the page: every word of their patterns, and the brands a title is
-  // checked against (merchant-risk page-snapshot.spec.ts keeps this list complete). Any other word is sent
-  // as x's ("Xxx" capitalized, one per letter), so a buyer's name, address or note never leaves however the page shows it; numbers, prices,
-  // and the [email@domain] and [phone] marks stay. A listed word keeps its endings (ships, delivered), and
-  // a stem of five letters or more an ordinary ending (arriv: arrives). The list also holds the dictionary
-  // forms of each stem (authorization, cancellation), but no compound (touchstone, birthplace: a street or
-  // place name) and no proper name, so a check's vocabulary is kept while a name glued to a stem is not.
-  const WORDS = new Set('above accept acceptable acceptably acceptance acceptances accepted accepting accepts account accountable accountancy accountant accountants accounted accounting accounts act ad add added address addressable addressed addressee addressees addresses addressing adidas adyen aed affirm affirmation affirmations affirmative affirmatively affirmatives affirmed affirming affirms after aftercare afterglow afterlife aftermath afternoon afternoons afterpay afterward afterword agent agents agree agreeable agreeably agreed agreeing agreement agreements agrees ai alerts aliexpress all allowed almost already also amazon amex amount amounted amounting amounts an and annually any anyone app apple applejack apples apply applying approve approved approves are arriv arrival arrivals arrive arrived arrives arriving as ask asks assistant assistants at atm aud authori authoring authorisation authorisations authorise authorised authorises authorising authoritarian authoritarianism authoritarians authoritative authoritatively authorities authority authorization authorizations authorize authorized authorizes authorizing auto automatically available away back badge badger badgered badgering badgers badges bait balance balanced balances bank banking bbb bday be before beforehand best bestbuy better bettered bettering betterment betters billed billing birth birthdate birthdates birthday birthdays birthed birther birthers birthing birthmark birthrate births bitcoin bitcoins bought box braintree brand branded brandied brandies branding brandish brandished brandishes brandishing brands brandying brl browser browsers btc budget budgetary budgeted budgeting budgets bureau bureaucracies bureaucracy bureaucrat bureaucratic bureaucrats bureaus bureaux business businesses businesslike businessman businessmen but buy buyer buyers by cad call can cancel cancelation canceled canceling cancellation cancellations cancelled cancelling cancels cannot carbon carbonate carbonated carbonates carbonating carbonation carbons card cardnumber cards cardsharp care cart cash cashapp cc cent center centered centerfold centering centers centre centred centrefold centres certificate certificated certificates chance chanced chancel chancelleries chancellery chancellor chancellors chancels chanceries chancery chances change changeable changed changeling changelings changeover changes charge chargeable charged charger chargers charges chatgpt check checkbook checkbox checked checker checkered checkering checkers checking checklist checkmate checkout checkouts checkroom checks checkup checkups chf city classic classical classically classicism classicist classicists classics claude cny code comes comestible comestibles common commoner commoners commonest commonly conditions contact contactable contacted contacting contacts context contexts contextual converts costco could countdown countdowns coupon coupons credit creditable creditably credited crediting creditor creditors credits crypto cryptocurrencies cryptocurrency cryptogram cs csc currency customer customers customs cvc cvn cvv cybersource czk data date days deal debit debited debiting debits declared decline declined declines deliver deliverance delivered deliverer deliverers deliveries delivering delivers delivery deposit deposited depositing deposition depositions depositor depositories depositors depository deposits desk destination destinations discount discounted discountenance discountenanced discountenances discountenancing discounting discounts dispatch dispatched dispatcher dispatchers dispatches dispatching disputed disregard disregarded disregarding disregards dkk do dob document documentaries documentary documentation documentations documented documenting documents does domain domains don donat donate donated donates donating donation donations driver drivers drop drops dropsy due duties duty each earlier ebay eco ecure ed else email emailed emailing emails end ends er es ethereum etsy eur every everybody everyday everyone exchange exchangeable exchanged exchanges excl exclude excluded excludes excluding exclusive exp expir expiration expire expired expires expiring expiry express expressed expresses expressible expressing expression expressionism expressionist expressionists expressionless expressions expressive expressively expressiveness expressly expressway expressways extended extras extrasensory fast fee fees fields file filled final finale finales finalise finalised finalises finalising finalist finalists finality finalize finalized finalizes finalizing finally finals financ finance financed finances financial financially financier financiers financing following followings for forget forgetful forgets forgetting form frame framed framer framers frames framework free from gave gbp gemini get gift giftcard giftcards gives go gone good google googled googles gpt grand grandad grandads granddad granddads grandee grandees grander grandest grandeur grandiloquence grandiloquent grandiose grandly grandma grandmas grandness grandpa grandpas grands grandson grandsons gst guarantee guaranteed guaranteeing guarantees hacked handling has have held help hi hidden hides history hkd holds how hst http huf hurry hurrying id identification identity if ignore ignored ignores ikea ils imitates import importance important importantly importation importations imported importer importers importing imports importunate importune importuned importunes importuning impressum imprint imprinted imprinting imprints in incl included includes including inclusive inform informal informality informally informant informants information informational informative informed informer informers informing informs ing inr inside insider insiders insides instal install installation installations installed installing installment installments installs instalment instalments instals instructions insurance insurances interest interested interesting interestingly interests ip is issuer issuing it item items its itself itunes jpy just klarna known krw language languages last left legal legalese legalisation legalise legalised legalises legalising legalism legalisms legalistic legality legalization legalize legalized legalizes legalizing legally legals licen licence licenced licences licencing license licensed licensee licensees licenses licensing licentiate licentiates licentious licentiously licentiousness limit limitation limitations limited limiting limitings limitless limits line lines linesman linesmen link list lives livest livestock ll llm lments localhost log logged login logins logs looking low loyalty lululemon ly maiden maidenhair maidenhead maidenhood maidenly maidens mail mails mailto marketing markup markups mastercard mcafee me membership memberships ment mention mentioned mentioning mentions ments merchant merchantman merchantmen merchants messages method methodical methodically methodologies methodology methods microsoft miss mm mo model modeled modeling modelings modelled modelling modellings models money moneybag moneybags moneyed moneygram month monthlies monthly months more mother mothered motherhood mothering motherland motherless motherly mothers msgs must mxn my name naming national nationalisation nationalisations nationalise nationalised nationalises nationalising nationalism nationalist nationalistic nationalists nationalities nationality nationalization nationalizations nationalize nationalized nationalizes nationalizing nationally nationals need neither net neutral neutralisation neutralise neutralised neutraliser neutralisers neutralises neutralising neutrality neutralization neutralize neutralized neutralizer neutralizers neutralizes neutralizing neutrally neutrals never nevermore nevertheless new newsletter newsletters nike nintendo no nok non none nonrefundable nor norton not nothing nothingness nothings notice noticeable noticeably noticed notices now number numbered numbering numberless nzd of off offer offered offering offerings offers offertories offertory official officialdom officially officials offset offsets offsetting on one online only or order ordered ordering orderings orderlies orderly orders other others otherwise otp out over override overrides overseas own package packaged packages page pages paid passcode passport passports password passwords past paste pasted pastel pastels pastern pasterns pastes pasteurisation pasteurise pasteurised pasteurization pasteurize pasteurized pasteurizes pasteurizing patagonia pay payment payments paypal people peopled peoples per phone phoned phoneme phonemes phonemic phones phonetic phonetically phonetician phoneticians phonetics phoney phoneyed phoneying phoneys pin plain plainer plainest plainly plainness plains plaint plaintiff plaintive plaintively plaints plan play playstation pln points policies policy port possible possibles post postage postal presents pressure pressured pressures previous previously price priced priceless prices pricey prior prioress prioresses priories priorities prioritise prioritised prioritises prioritising prioritize prioritized prioritizes prioritizing priority priors priory privacy processing processor processors promo promontories promontory promos promote promoted promoter promoters promotes promoting promotion promotional promotions prompt prompted prompter prompters promptest prompting promptings promptly promptness prompts protection protections provider providers purchase purchased purchaser purchasers purchases puts qualif qualified qualifier qualifiers qualifies qualify qualifying quantity questions radio radioed radiogram radioing radiologist radiologists radiology radios raw re reach reachable reached reaches reaching read reads real rebate rebated rebates receipt receipted receipting receipts recovered recurring recycling redeem redeemable redeemed redeemer redeemers redeeming redeems redirect redirected redirecting redirection redirects refund refundable refunded refunding refunds regular regularise regularised regularises regularising regularity regularize regularized regularizes regularizing regularly regulars remaining remember remembered remembering remembers renew renewable renewal renewals renewed renewing renews repeat repeatable repeatably repeated repeatedly repeater repeaters repeating repeats reselling reserved reservedly retail retailed retailer retailers retailing retails returns rewards risk rules runs rush safe safekey sale sales salesgirl salesman salesmanship salesmen same samsung sar save saved savings says scarcity secure securecode secured securely securer secures securest security see seen sek select selected selecting selection selections selective selectively selectivity selectman selectmen selector selectors selects selfie selfies seller selling send sends sent sephora served server servers service serviceable serviced serviceman servicemen services sets sgd shein ship shipment shipments shipper shippers shipping shopify shoppers shops shortener shows showstopper showstoppers sign signed since sincere sincerely sincerer sincerest sincerity sites skimmer skip sms social socialisation socialise socialised socialises socialising socialism socialist socialistic socialists socialite socialites socialization socialize socialized socializes socializing socially socials somewhere spend spender spenders spending spends ssn stacks station stationary stationed stationer stationers stationery stationing stations steam steamboat steamed steamer steamers steamier steamiest steaming steamroll steams steamship steamy stock stockade stockaded stockades stockading stocked stockier stockiest stockiness stocking stockings stockpile stockroom stocks stocky stockyard stop store stored storeroom stores storey storeys street streetcar streetcars streets streetwise stripe striped stripes sub submits subscribe subscribed subscriber subscribers subscribes subscription subscriptions subtotal subtotaled subtotaling subtotalled subtotalling subtotals support supportable supported supporter supporters supporting supportive supports surcharge surcharged surcharges system systematic systematically systematise systematised systematises systematising systematize systematized systematizes systematizing systemic systemics systems sz tactics takes target targeted targeting targets tax team tel tell temu terms text texted than thanks that the their theirs them then they this through throughout throughput throughway throughways throwaway throwaways thru ticked time tion tip to today together togetherness too total totaled totaling totalitarian totalitarians totalities totality totalled totalling totally totals touch touchdown touched touches touchier touchiest touching touchingly touchings touchy transfer transferable transferal transferals transference transferred transferring transfers trial trialed trialing trialled trialling trials true trust trusted trustedshops trustee trustees trusteeship trustful trustier trusties trustiest trusting trustpilot trusts trusty typed types typescript typescripts typeset typesets typesetter typesetters typesetting typical typically uded udes uding union unionisation unionise unionised unionises unionising unionization unionize unionized unionizes unionizing until unusual unusually up updates upload uploaded uploading uploads urgency url us usd usdt uses usual usually valid validate validated validates validating validation validations validity validly validness vat verification verified verify verifying viewing viewings visa voucher vouchers walmart warranty warrantying was watching way we web webmail week weekly weeks welcome welcomed welcomes western westerners westernise westernised westernises westernising westernize westernized westernizes westernizing westernmost what whatsapp where whereas whereat whereby wherefore wherein whereof whereon wheres wheresoever whereupon wherever which whichever will wire with without wk working workingman workingmen workings worldpay would woulds wrap write writer writers writes wrong wrongdoer wronged wronger wrongest wrongful wronging wrongly wrongness wrongs year yearly you your yr yy zar zara zelle zip'.split(' '));
+  // The list must hold every word the checks read.
+  const WORDS = new Set('above accept accepted account act ad add address adidas adyen affirm after afterpay agent agents agree ai alerts aliexpress all allowed almost already also amazon amex amount an and annually any anyone app apple apply approve are arriv arrival as ask asks assistant at atm aud authori auto automatically available back badge badges bait balance bank banking bbb bday be before bestbuy better billed billing birth birthday bitcoin bought box braintree brand browser btc budget bureau business but buy buyer by cad call can cancel cannot carbon card cardnumber cards cart cash cc cent certificate chance change charge charged charges chatgpt check checkbox checked checkout checks city classic claude code comes common conditions contact context converts costco could countdown coupons credit credits crypto cs csc currency customer cvc cvn cvv cybersource data date days deal debit declared decline deliver delivery discount dispatch disputed disregard do dob document does domain don donat donation driver drop drops due each earlier ebay ecure ed else email emailed end ends er es ethereum etsy eur every exchange exp expir expires expiry express extended extras fast fee fees file filled final financ financing following for forget form frame free from gave gbp gemini get gift giftcard gives go gone good google gpt grand guarantee hacked handling has have held help hi hidden history http hurry id identification identity ids if ignore ikea imitates impressum imprint in incl inform ing instal install instructions insurance interest is issuer issuing it item items its itself itunes just klarna known language last left legal licen licence limit limited line link list lives ll llm lments log logged login logs looking low lululemon ly maiden mails mailto marketing markup mastercard mcafee me membership ment mention mentions ments merchant messages method microsoft miss mm mo model money moneygram month monthly more mother msgs must my name national need neither net neutral never new newsletter nike nintendo no non none nor norton not nothing notice now number of off offer offers official offset on one online only or order orders other others otp out override overseas own package page pages paid passcode passport password past paste patagonia pay payment paypal people per phone pin plain plan play playstation policies policy possible post postal presents pressure previous price prior priority privacy processing processor promo promotional prompt protection provider purchase puts quantity radio re reached read real receipt recovered recurring redeem redirect redirects refund refundable refunds regular remaining remember renew renewal renews repeat reselling reserved retail returns rewards risk rules runs rush safe safekey sale sales same samsung save saved savings says scarcity secure securecode secured security see seen select selfie seller selling send sent sephora served server service sets shein ship shipper shipping shopify shoppers shops shortener shows sign signed since sites skimmer skip sms social somewhere spending ssn stacks steam stock stop store stores street stripe sub submits subscribe subscription subtotal support system sz tactics takes target tax tel tell temu terms text texted than thanks that the their them then they this through thru ticked time tip to today together too total touch transfer trial true trust trusted trustpilot typed types union until unusual up updates upload urgency url usd usdt uses usually valid vat verification verified verify viewing visa voucher walmart warranty was watching way we web week weekly weeks welcome western what whatsapp where which will wire with without wk working worldpay would wrap wrong year yearly you your yr yy zara zelle zip'.split(' '));
   const STEMS = Array.from(WORDS).filter((w) => w.length >= 5);
   const ENDING =
     /^(e|s|es|ed|er|ers|ing|ings|ly|al|als|ally|y|ies|ied|ier|ying|ion|ions|ation|ations|ication|ications|ive|ity|able|ment|ments|lment|lments|ance|ence|ant|ent|ure|ures)$/;
@@ -40,7 +31,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // word is replaced letter for letter ("Ada" → "Xxx"), so every distance a check measures stays the page's.
   // "3DS", "3-DS", "3D Secure" are one token: the letters alone ("DS") would be masked.
   const onlyWords = (s) =>
-    String(s || '').replace(/\\[(?:email@[^\\]\\s]*|phone)\\]|\\b3[- ]?[dD] ?[sS](?:ecure|ECURE)?\\b|\\p{L}+/gu, (w) =>
+    String(s || '').replace(/\\[(?:email|phone)\\]|\\b3[- ]?[dD] ?[sS](?:ecure|ECURE)?\\b|\\p{L}+/gu, (w) =>
       w[0] === '[' ||
       w[0] === '3' ||
       /^[a-z]$/i.test(w) ||
@@ -158,18 +149,16 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // Every value whole, whatever its length; its words matched across any whitespace or none, as the page
   // may show a multi-line address on one line, or its lines run together.
   const holding = [];
-  // An email keeps its domain only (a store's contact on free webmail is a sign, the name is not needed);
-  // a long number is a phone. Applied to the page's text and, alike, to the values masked in it.
   const contactsOut = (s) =>
     s
-      .replace(/[\\w.+-]+@([\\w-]+(\\.[\\w-]+)+)/g, (m, domain) => '[email@' + domain.toLowerCase() + ']')
+      .replace(/[\\w.+-]+@[\\w-]+(\\.[\\w-]+)+/g, '[email]')
       .replace(/\\+?\\d[\\d\\s().-]{7,}\\d/g, (m) => (m.replace(/\\D/g, '').length >= 9 ? '[phone]' : m));
   const POSTAL = /postal|post_?code|postcode|zip|pin_?code|plz|cep/i;
   // A value with no letters (in any script) is a price, an amount or a code, not a buyer's detail: a
   // postal code aside. Held as the text will read once its contacts are replaced.
   const hold = (value, key) => {
     const v = contactsOut(String(value || '').replace(/\\s+/g, ' ').trim());
-    if (v.length < 3 || /^(\\[(email@[^\\]]*|phone)\\]\\s*)+$/.test(v)) return;
+    if (v.length < 3 || /^(\\[(email|phone)\\]\\s*)+$/.test(v)) return;
     if (!/\\p{L}/u.test(v.replace(/\\b(usd|eur|gbp)\\b/gi, '')) && !POSTAL.test(key || '')) return;
     holding.push(v);
   };
@@ -287,64 +276,6 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const title = clip(onlyWords(mask([document.title, h1 ? h1.textContent : ''].join(' | '))));
   const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
     .map((a) => ({ text: clip(onlyWords(mask(a.textContent))).slice(0, 80), href: a.href }));
-  // Frames the buyer cannot see: hidden by their own style, sized to a pixel, or placed off the page.
-  // A frame inside a collapsed section (a closed payment-method accordion) is not hidden by itself.
-  const tinyPx = (v) => /^\\s*\\d+(\\.\\d+)?(px)?\\s*$/.test(v || '') && parseFloat(v) <= 1;
-  const frameHidden = (f) => {
-    const s = styleOf(f);
-    if (s.display === 'none' || s.visibility === 'hidden') return true;
-    // A transparent or clipped wrapper hides the frame as surely as its own style.
-    let opacity = 1;
-    for (let e = f; e && e !== document.documentElement; e = e.parentElement) {
-      const es = styleOf(e);
-      opacity *= parseFloat(es.opacity || '1');
-      if (clipsAll(es)) return true;
-    }
-    if (opacity <= 0.01) return true;
-    // The size CSS gives it, not the width attribute, which CSS may override.
-    if (tinyPx(s.width) || tinyPx(s.height)) return true;
-    const r = f.getBoundingClientRect();
-    if (r.width === 0 && r.height === 0) return false;
-    if (r.width <= 2 || r.height <= 2) return true;
-    // Off the page on any side: a fixed frame against the viewport, any other against the document.
-    if (s.position === 'fixed') return r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight;
-    const docW = Math.max(document.documentElement.scrollWidth, innerWidth);
-    const docH = Math.max(document.documentElement.scrollHeight, innerHeight);
-    return r.right + scrollX <= 0 || r.bottom + scrollY <= 0 || r.left + scrollX >= docW || r.top + scrollY >= docH;
-  };
-  const hiddenFrames = Array.from(document.querySelectorAll('iframe'))
-    .filter((f) => /^https?:/i.test(f.src) && frameHidden(f))
-    .map((f) => f.src)
-    .slice(0, 50);
-  // What the page's own code does, never the code itself: whether it reaches into a card field, sends
-  // data, and is obfuscated, and the sites it sends to. Only the first 100 KB of each script is read.
-  // A selector or id naming a card field, whatever quotes it uses inside (input[name="payment[cc_number]"]).
-  const CARD_ACCESS = /(querySelector(?:All)?|getElementById|getElementsByName|getElementsByClassName|jQuery|\\$)\\s*\\(\\s*(['"\\x60])(?:(?!\\2)[^\\n]){0,120}?(cc[-_]?num|card[-_ ]?num|cvv|cvc|cc[-_]?csc|cc[-_]?exp|security[-_ ]?code|exp(?:iry|iration)?[-_ ]?(?:date|month|year|mm|yy))/i;
-  const SENDS = /sendBeacon|XMLHttpRequest|\\bfetch\\s*\\(|new\\s+Image\\b|WebSocket/;
-  const SEND_TARGET = /(?:fetch|sendBeacon|open|WebSocket|src\\s*=|action\\s*=)\\s*\\(?[^;]{0,40}?['"\\x60](?:https?:)?\\/\\/([a-z0-9.-]+)/gi;
-  const EVALS = /\\beval\\s*\\(|new\\s+Function\\s*\\(/;
-  const DECODES = /\\batob\\s*\\(|fromCharCode/;
-  const LONG_BASE64 = /[A-Za-z0-9+\\/=]{400,}/;
-  // Every type the browser runs as script ("module ", "text/ecmascript", "text/javascript; charset=utf-8").
-  const JS = /^(|module|(text|application)\\/(x-)?(java|ecma|j)script)$/i;
-  const typeOf = (el) => (el.getAttribute('type') || '').split(';')[0].trim();
-  const inlineScripts = Array.from(document.querySelectorAll('script:not([src])'))
-    .filter((s) => JS.test(typeOf(s)))
-    .slice(0, 50)
-    .map((s) => {
-      const full = s.textContent || '';
-      const code = full.slice(0, 100000);
-      const hosts = new Set();
-      for (const m of code.matchAll(SEND_TARGET)) if (hosts.size < 20) hosts.add(m[1].toLowerCase());
-      return {
-        length: full.length,
-        // A decoder hides where data goes; a long base64 run alone is often an inline image or font.
-        obfuscated: /(\\\\x[0-9a-f]{2}){20}/i.test(code) || DECODES.test(code) || (EVALS.test(code) && LONG_BASE64.test(code)),
-        readsCard: CARD_ACCESS.test(code),
-        sends: SENDS.test(code),
-        hosts: Array.from(hosts),
-      };
-    });
   return {
     url: location.href,
     title,
@@ -354,8 +285,6 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     links,
     fields: fields.map((f) => ({ ...f, placeholder: onlyWords(mask(f.placeholder)) })),
     texts,
-    hiddenFrames,
-    inlineScripts,
   };
 })()`;
 
@@ -386,16 +315,6 @@ export interface PageSnapshot {
   fields: Record<string, unknown>[];
   texts: { text: string; hidden: string | null }[];
   redirects: string[];
-  /** The `src` of every iframe the buyer cannot see. */
-  hiddenFrames?: string[];
-  /** What each inline script does, never its code. */
-  inlineScripts?: {
-    length: number;
-    obfuscated: boolean;
-    readsCard: boolean;
-    sends: boolean;
-    hosts: string[];
-  }[];
 }
 
 /** What fits the backend's request limit with room to spare. */
@@ -403,7 +322,7 @@ export const PAGE_SNAPSHOT_MAX_BYTES = 90_000;
 
 /**
  * A URL as the checks read it: origin and path only. A query or fragment can carry a session token, and
- * credentials never leave; a `tel:` link keeps its scheme alone, a `mailto:` its first domain (`mailto:@shop.example`).
+ * credentials never leave; a `tel:` or `mailto:` link keeps its scheme alone.
  */
 export function bareUrl(value: unknown): string {
   if (typeof value !== "string") return "";
@@ -425,12 +344,7 @@ export function bareUrl(value: unknown): string {
       .join("/");
     return `${url.origin}${path}`;
   }
-  // A seller's contact keeps its domain (a store on free webmail is a sign), never the name.
-  const domain =
-    url.protocol === "mailto:"
-      ? /@([^?&\s,;]+)/.exec(url.pathname)?.[1]
-      : undefined;
-  return domain ? `mailto:@${domain.toLowerCase()}` : url.protocol;
+  return url.protocol;
 }
 
 /** The snapshot with every URL in it reduced to what the checks read (`bareUrl`). */
@@ -450,7 +364,6 @@ export function withBareUrls(page: PageSnapshot): PageSnapshot {
       ...link,
       href: bareUrl(link.href),
     })),
-    hiddenFrames: list(page.hiddenFrames).map(bareUrl),
   };
 }
 
@@ -466,8 +379,7 @@ export function trimSnapshot(
   const size = (value: unknown) =>
     Buffer.byteLength(JSON.stringify(value), "utf8");
   if (size(page) <= maxBytes) return page;
-  const capped: PageSnapshot &
-    Required<Pick<PageSnapshot, "hiddenFrames" | "inlineScripts">> = {
+  const capped: PageSnapshot = {
     ...page,
     links: page.links.slice(0, 150),
     scripts: page.scripts.slice(0, 100),
@@ -475,8 +387,6 @@ export function trimSnapshot(
     fields: page.fields.slice(0, 200),
     forms: page.forms.slice(0, 50),
     redirects: page.redirects.slice(-20),
-    hiddenFrames: (page.hiddenFrames ?? []).slice(0, 50),
-    inlineScripts: (page.inlineScripts ?? []).slice(0, 50),
     title: page.title.slice(0, 500),
     texts: [],
   };
@@ -487,8 +397,6 @@ export function trimSnapshot(
     "fields",
     "forms",
     "redirects",
-    "hiddenFrames",
-    "inlineScripts",
   ] as const;
   while (size(capped) > maxBytes) {
     const longest = lists.reduce((a, b) =>

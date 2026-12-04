@@ -51,13 +51,11 @@ describe("withBareUrls", () => {
     expect(bareUrl("https://u:p@shop.example/checkout?token=abc#step=2")).toBe(
       "https://shop.example/checkout",
     );
-    expect(bareUrl("mailto:help@shop.example?subject=x")).toBe(
-      "mailto:@shop.example",
-    );
+    expect(bareUrl("mailto:help@shop.example?subject=x")).toBe("mailto:");
     expect(bareUrl("tel:+14155550134")).toBe("tel:");
-    expect(bareUrl("mailto:help@shop.example,ada@gmail.com")).toBe(
-      "mailto:@shop.example",
-    );
+    // No domain either: a `%2C`-separated list would otherwise be sent whole.
+    expect(bareUrl("mailto:help@shop.example,ada@gmail.com")).toBe("mailto:");
+    expect(bareUrl("mailto:help@shop.example%2Cada@gmail.com")).toBe("mailto:");
     expect(
       bareUrl("https://shop.example/orders/ada@gmail.com/confirm?x=1"),
     ).toBe("https://shop.example/orders/[email]/confirm");
