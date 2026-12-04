@@ -254,6 +254,190 @@ const executablePath = [
     ).toBe("nested");
   });
 
+  test.each([
+    ["padding", "none", "padding:20px", ""],
+    ["rotation", "rotate(30deg)", "", ""],
+    ["reflection", "scale(-1,1)", "", ""],
+    [
+      "fractional border and padding",
+      "rotate(-23deg) scale(-0.8,1.2)",
+      "border:3.5px solid;padding:11.25px 19.5px;box-sizing:border-box;transform-origin:73% 21%",
+      "",
+    ],
+    [
+      "transformed wrapper",
+      "rotate(-17deg)",
+      "padding:7px 13px;border:5px solid",
+      "transform:rotate(31deg) scale(-0.9,0.8);transform-origin:20px 30px",
+    ],
+    ["inline wrapper", "none", "", "display:inline;transform:rotate(30deg)"],
+    [
+      "contents wrapper",
+      "none",
+      "",
+      "display:contents;transform:rotate(30deg)",
+    ],
+    [
+      "individual transforms",
+      "none",
+      "rotate:25deg;scale:-1 0.8;padding:9px",
+      "",
+    ],
+  ])(
+    "maps %s centre to Chrome native quad without events",
+    async (_label, transform, extraStyle, wrapperStyle) => {
+      await page.setViewportSize({ width: 1200, height: 900 });
+      await page.setContent(
+        `<div style="position:absolute;left:600px;top:350px"><span style="display:block;${wrapperStyle}"><iframe id="bad" style="width:300px;height:150px;border:0;transform:${transform};transform-origin:0 0;${extraStyle}"></iframe></span></div><iframe id="good" style="position:absolute;left:0;top:0;width:180px;height:100px;border:0"></iframe>`,
+      );
+      await page
+        .frames()[1]
+        .setContent(
+          '<button id="blocked" style="position:absolute;left:20px;top:20px;width:100px;height:40px;padding:0;border:0">Continue</button>',
+        );
+      await page
+        .frames()[2]
+        .setContent('<button id="usable">Continue</button>');
+      await page.frames()[1].locator("button").boundingBox();
+      const cdp = await page.context().newCDPSession(page);
+      try {
+        const { result } = await cdp.send("Runtime.evaluate", {
+          expression:
+            'document.querySelector("#bad").contentDocument.querySelector("#blocked")',
+        });
+        const { quads } = await cdp.send("DOM.getContentQuads", {
+          objectId: result.objectId!,
+        });
+        await cdp.send("Runtime.releaseObject", { objectId: result.objectId! });
+        const quad = quads[0];
+        const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
+        const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
+        await page.evaluate(`{
+          const cover = document.createElement("div");
+          cover.id = "cover";
+          cover.style.cssText = "position:absolute;left:${x - 10}px;top:${y - 10}px;width:20px;height:20px;background:white;z-index:999";
+          document.body.append(cover);
+          window.points = [];
+          const hit = document.elementFromPoint.bind(document);
+          document.elementFromPoint = (x, y) => {
+            window.points.push({x, y});
+            return hit(x, y);
+          };
+        }`);
+        expect(
+          await page.evaluate(`document.elementFromPoint(${x}, ${y}).id`),
+        ).toBe("cover");
+        await page.evaluate("window.points = []");
+        for (const frame of page.frames()) {
+          await frame.evaluate(`{
+            window.events = [];
+            for (const type of ["click", "mousedown", "pointerdown", "mousemove", "pointermove", "scroll", "focus"]) {
+              document.addEventListener(type, () => window.events.push(type), true);
+            }
+          }`);
+        }
+        const found = await findInFrames(page, {
+          role: "button",
+          name: "Continue",
+          timeoutMs: 1500,
+        });
+        expect(
+          await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+        ).toBe("usable");
+        const [point] =
+          await page.evaluate<{ x: number; y: number }[]>("window.points");
+        expect(point.x).toBeCloseTo(x, 1);
+        expect(point.y).toBeCloseTo(y, 1);
+        await page.locator("#cover").evaluate((element) => element.remove());
+        const uncovered = await findInFrames(page, {
+          role: "button",
+          name: "Continue",
+          timeoutMs: 1500,
+        });
+        expect(
+          await (uncovered as ReturnType<Page["getByRole"]>).getAttribute("id"),
+        ).toBe("blocked");
+        for (const frame of page.frames()) {
+          expect(await frame.evaluate("window.events")).toEqual([]);
+          expect(await frame.evaluate("scrollX + scrollY")).toBe(0);
+        }
+      } finally {
+        await cdp.detach();
+      }
+    },
+  );
+
+  test.each([
+    ["native disabled", '<button disabled id="blocked">Continue</button>'],
+    [
+      "disabled fieldset",
+      '<fieldset disabled><button id="blocked">Continue</button></fieldset>',
+    ],
+    [
+      "second legend",
+      '<fieldset disabled><legend>First</legend><legend><button id="blocked">Continue</button></legend></fieldset>',
+    ],
+    [
+      "nested fieldset",
+      '<fieldset disabled><fieldset><button id="blocked">Continue</button></fieldset></fieldset>',
+    ],
+    [
+      "aria-disabled candidate",
+      '<button aria-disabled="true" id="blocked">Continue</button>',
+    ],
+    [
+      "aria-disabled ancestor",
+      '<div aria-disabled="true"><button id="blocked">Continue</button></div>',
+    ],
+    [
+      "aria-disabled inherited through false",
+      '<div aria-disabled="true"><button aria-disabled="false" id="blocked">Continue</button></div>',
+    ],
+    [
+      "aria-disabled shadow ancestor",
+      '<div aria-disabled="true"><template shadowrootmode="open"><button id="blocked">Continue</button></template></div>',
+    ],
+  ])("skips %s without events", async (_label, markup) => {
+    await page.setContent(`${markup}<button id="usable">Continue</button>`);
+    await page.evaluate(`{
+      window.events = [];
+      for (const type of ["click", "mousedown", "pointerdown", "mousemove", "pointermove", "scroll", "focus"]) {
+        document.addEventListener(type, () => window.events.push(type), true);
+      }
+    }`);
+    const found = await findInFrames(page, {
+      role: "button",
+      name: "Continue",
+      timeoutMs: 1000,
+    });
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("usable");
+    expect(await page.evaluate("window.events")).toEqual([]);
+    expect(await page.evaluate("scrollX + scrollY")).toBe(0);
+  });
+
+  test.each([
+    [
+      "first legend",
+      '<fieldset disabled><legend><button id="enabled">Continue</button></legend><button>Continue</button></fieldset>',
+    ],
+    [
+      "aria-disabled false",
+      '<div aria-disabled="false"><button id="enabled">Continue</button></div>',
+    ],
+  ])("retains enabled %s in DOM order", async (_label, markup) => {
+    await page.setContent(`${markup}<button id="usable">Continue</button>`);
+    const found = await findInFrames(page, {
+      role: "button",
+      name: "Continue",
+      timeoutMs: 1000,
+    });
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("enabled");
+  });
+
   test("enforces deadline while scanning matches", async () => {
     await page.setContent(
       '<button aria-label="Continue" style="width:0;height:0;padding:0;border:0;overflow:hidden"></button>'.repeat(

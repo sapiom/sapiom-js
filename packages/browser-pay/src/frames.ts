@@ -22,6 +22,26 @@ interface HitRoot {
   elementFromPoint(x: number, y: number): HitElement | null;
 }
 
+interface HitMatrix {
+  is2D: boolean;
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  multiply(other: HitMatrix): HitMatrix;
+  rotate(angle: number): HitMatrix;
+  scale(x: number, y: number): HitMatrix;
+  inverse(): HitMatrix;
+  transformPoint(point: Point): Point;
+}
+
+interface HitDocument extends HitRoot {
+  defaultView: {
+    getComputedStyle(element: HitElement): Record<string, string>;
+    DOMMatrix: new (transform?: string | number[]) => HitMatrix;
+  } | null;
+}
+
 interface HitElement {
   getBoundingClientRect(): {
     left: number;
@@ -30,11 +50,18 @@ interface HitElement {
     height: number;
   };
   getRootNode(): HitRoot;
-  ownerDocument: HitRoot;
-  clientLeft: number;
-  clientTop: number;
-  offsetWidth?: number;
-  offsetHeight?: number;
+  ownerDocument: HitDocument;
+  namespaceURI: string | null;
+  parentElement: HitElement | null;
+  assignedSlot?: HitElement | null;
+  matches(selector: string): boolean;
+  getAttribute(name: string): string | null;
+  getBoxQuads?(options: { box: "content" }): {
+    p1: Point;
+    p2: Point;
+    p3: Point;
+    p4: Point;
+  }[];
   contains(element: HitElement): boolean;
 }
 
@@ -54,18 +81,122 @@ export interface LocatorLike extends ElementLike {
 
 function hitPoint(node: unknown, child: Point | null): Point | null {
   const element = node as HitElement;
+  const parent = (current: HitElement) =>
+    current.assignedSlot ??
+    current.parentElement ??
+    current.getRootNode().host ??
+    null;
+  if (element.matches(":disabled")) return null;
+  for (
+    let current: HitElement | null = element;
+    current;
+    current = parent(current)
+  ) {
+    if (current.getAttribute("aria-disabled")?.toLowerCase() === "true")
+      return null;
+  }
   const box = element.getBoundingClientRect();
   if (!box.width || !box.height) return null;
   let x = box.left + box.width / 2;
   let y = box.top + box.height / 2;
   if (child) {
-    if (!element.offsetWidth || !element.offsetHeight) return null;
-    x =
-      box.left +
-      ((element.clientLeft + child.x) * box.width) / element.offsetWidth;
-    y =
-      box.top +
-      ((element.clientTop + child.y) * box.height) / element.offsetHeight;
+    const view = element.ownerDocument.defaultView;
+    if (!view) return null;
+    const style = view.getComputedStyle(element);
+    const pixels = (value: string) => Number.parseFloat(value) || 0;
+    const left = pixels(style.borderLeftWidth) + pixels(style.paddingLeft);
+    const top = pixels(style.borderTopWidth) + pixels(style.paddingTop);
+    const horizontal =
+      left + pixels(style.paddingRight) + pixels(style.borderRightWidth);
+    const vertical =
+      top + pixels(style.paddingBottom) + pixels(style.borderBottomWidth);
+    const width =
+      pixels(style.width) - (style.boxSizing === "border-box" ? horizontal : 0);
+    const height =
+      pixels(style.height) - (style.boxSizing === "border-box" ? vertical : 0);
+    if (width <= 0 || height <= 0) return null;
+    const quad = element.getBoxQuads?.({ box: "content" })[0];
+    let mapped: Point;
+    if (quad) {
+      if (
+        Math.abs(quad.p3.x - quad.p2.x - quad.p4.x + quad.p1.x) > 0.01 ||
+        Math.abs(quad.p3.y - quad.p2.y - quad.p4.y + quad.p1.y) > 0.01
+      )
+        return null;
+      mapped = new view.DOMMatrix([
+        (quad.p2.x - quad.p1.x) / width,
+        (quad.p2.y - quad.p1.y) / width,
+        (quad.p4.x - quad.p1.x) / height,
+        (quad.p4.y - quad.p1.y) / height,
+        quad.p1.x,
+        quad.p1.y,
+      ]).transformPoint(child);
+    } else {
+      let matrix = new view.DOMMatrix();
+      for (
+        let current: HitElement | null = element;
+        current;
+        current = parent(current)
+      ) {
+        const computed = view.getComputedStyle(current);
+        let transform = new view.DOMMatrix();
+        // Non-replaced inline ancestors expose transforms that layout ignores.
+        const transformable =
+          current === element ||
+          computed.display !== "inline" ||
+          current.namespaceURI !== "http://www.w3.org/1999/xhtml";
+        if (transformable) {
+          if (computed.perspective !== "none") return null;
+          if (computed.rotate !== "none") {
+            const rotation = computed.rotate.split(/\s+/);
+            if (rotation.length > 1 && rotation.slice(0, -1).join(" ") !== "z")
+              return null;
+            const angle = rotation[rotation.length - 1];
+            const degrees =
+              pixels(angle) *
+              (angle.endsWith("grad")
+                ? 0.9
+                : angle.endsWith("rad")
+                  ? 180 / Math.PI
+                  : angle.endsWith("turn")
+                    ? 360
+                    : 1);
+            transform = transform.rotate(degrees);
+          }
+          if (computed.scale !== "none") {
+            const scales = computed.scale.split(/\s+/).map(Number);
+            if (scales.length > 2) return null;
+            transform = transform.scale(scales[0], scales[1] ?? scales[0]);
+          }
+          transform = transform.multiply(
+            new view.DOMMatrix(computed.transform),
+          );
+          if (!transform.is2D) return null;
+        }
+        const zoom = Number.parseFloat(computed.zoom);
+        if (Number.isFinite(zoom))
+          transform = new view.DOMMatrix()
+            .scale(zoom, zoom)
+            .multiply(transform);
+        matrix = transform.multiply(matrix);
+      }
+      const inverse = matrix.inverse();
+      if (![inverse.a, inverse.b, inverse.c, inverse.d].every(Number.isFinite))
+        return null;
+      const corners = [
+        { x: 0, y: 0 },
+        { x: width + horizontal, y: 0 },
+        { x: 0, y: height + vertical },
+        { x: width + horizontal, y: height + vertical },
+      ].map((point) => matrix.transformPoint(point));
+      // Native bounds account for layout, scroll, and transform-origin translation.
+      mapped = matrix.transformPoint({ x: left + child.x, y: top + child.y });
+      mapped.x += box.left - Math.min(...corners.map((point) => point.x));
+      mapped.y += box.top - Math.min(...corners.map((point) => point.y));
+    }
+    x = mapped.x;
+    y = mapped.y;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   }
   let target = element;
   let root = target.getRootNode();
