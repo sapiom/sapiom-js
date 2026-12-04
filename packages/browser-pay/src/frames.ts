@@ -81,16 +81,25 @@ export interface LocatorLike extends ElementLike {
 
 function hitPoint(node: unknown, child: Point | null): Point | null {
   const element = node as HitElement;
-  const parent = (current: HitElement) =>
-    current.assignedSlot ??
-    current.parentElement ??
-    current.getRootNode().host ??
-    null;
+  // Methods keep serialized page code free of keepNames bundler helpers.
+  const dom = {
+    parent(current: HitElement) {
+      return (
+        current.assignedSlot ??
+        current.parentElement ??
+        current.getRootNode().host ??
+        null
+      );
+    },
+    pixels(value: string) {
+      return Number.parseFloat(value) || 0;
+    },
+  };
   if (element.matches(":disabled")) return null;
   for (
     let current: HitElement | null = element;
     current;
-    current = parent(current)
+    current = dom.parent(current)
   ) {
     if (current.getAttribute("aria-disabled")?.toLowerCase() === "true")
       return null;
@@ -103,17 +112,23 @@ function hitPoint(node: unknown, child: Point | null): Point | null {
     const view = element.ownerDocument.defaultView;
     if (!view) return null;
     const style = view.getComputedStyle(element);
-    const pixels = (value: string) => Number.parseFloat(value) || 0;
-    const left = pixels(style.borderLeftWidth) + pixels(style.paddingLeft);
-    const top = pixels(style.borderTopWidth) + pixels(style.paddingTop);
+    const left =
+      dom.pixels(style.borderLeftWidth) + dom.pixels(style.paddingLeft);
+    const top = dom.pixels(style.borderTopWidth) + dom.pixels(style.paddingTop);
     const horizontal =
-      left + pixels(style.paddingRight) + pixels(style.borderRightWidth);
+      left +
+      dom.pixels(style.paddingRight) +
+      dom.pixels(style.borderRightWidth);
     const vertical =
-      top + pixels(style.paddingBottom) + pixels(style.borderBottomWidth);
+      top +
+      dom.pixels(style.paddingBottom) +
+      dom.pixels(style.borderBottomWidth);
     const width =
-      pixels(style.width) - (style.boxSizing === "border-box" ? horizontal : 0);
+      dom.pixels(style.width) -
+      (style.boxSizing === "border-box" ? horizontal : 0);
     const height =
-      pixels(style.height) - (style.boxSizing === "border-box" ? vertical : 0);
+      dom.pixels(style.height) -
+      (style.boxSizing === "border-box" ? vertical : 0);
     if (width <= 0 || height <= 0) return null;
     const quad = element.getBoxQuads?.({ box: "content" })[0];
     let mapped: Point;
@@ -136,7 +151,7 @@ function hitPoint(node: unknown, child: Point | null): Point | null {
       for (
         let current: HitElement | null = element;
         current;
-        current = parent(current)
+        current = dom.parent(current)
       ) {
         const computed = view.getComputedStyle(current);
         let transform = new view.DOMMatrix();
@@ -153,7 +168,7 @@ function hitPoint(node: unknown, child: Point | null): Point | null {
               return null;
             const angle = rotation[rotation.length - 1];
             const degrees =
-              pixels(angle) *
+              dom.pixels(angle) *
               (angle.endsWith("grad")
                 ? 0.9
                 : angle.endsWith("rad")
