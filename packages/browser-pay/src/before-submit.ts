@@ -62,7 +62,7 @@ const markerPattern = [
   "$",
 ]
   .sort((a, b) => b.length - a.length)
-  .map((marker) => marker.replace(/\$/g, "\\$"))
+  .map((marker) => marker.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&"))
   .join("|");
 const totalLabels = [
   "Total",
