@@ -1,5 +1,5 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { startCdpStub, type CdpStub } from "../test/cdp-stub";
+import { startCdpStub, type CdpStub, type CdpCommand } from "../test/cdp-stub";
 import {
   attachInterceptor,
   type InterceptorEvent,
@@ -27,7 +27,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   let warn: jest.Mock;
   let fetchedBody: string | undefined;
   let bodyError: boolean;
-  let continueReply: (() => unknown) | undefined;
+  let continueReply: ((command: CdpCommand) => unknown) | undefined;
 
   beforeEach(async () => {
     events = [];
@@ -37,7 +37,8 @@ describe("passive 3-D Secure challenge handoff", () => {
     continueReply = undefined;
     fetchedBody = undefined;
     stub = await startCdpStub((command) => {
-      if (command.method === "Fetch.continueRequest") return continueReply?.();
+      if (command.method === "Fetch.continueRequest")
+        return continueReply?.(command);
       if (command.method === "Network.getRequestPostData") {
         if (bodyError) throw new Error(SENTINEL);
         return { postData: fetchedBody };
@@ -226,6 +227,200 @@ describe("passive 3-D Secure challenge handoff", () => {
     );
     expect(events).toEqual([]);
     expect(relay).not.toHaveBeenCalled();
+  });
+
+  function holdContinuation(id: string) {
+    let acknowledge!: () => void;
+    let reject!: (error: Error) => void;
+    const pending = new Promise<void>((resolve, fail) => {
+      acknowledge = resolve;
+      reject = fail;
+    });
+    continueReply = (command) =>
+      command.params.requestId === id ? pending : undefined;
+    return { acknowledge, reject };
+  }
+
+  test("pending duplicate cannot reopen a challenge completed before its acknowledgement", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("duplicate");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("duplicate", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+      held.acknowledge();
+      await pause(20);
+      jest.advanceTimersByTime(240);
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge_ended",
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("end received before the deadline cancels timeout before its acknowledgement", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      jest.advanceTimersByTime(100);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      jest.advanceTimersByTime(140);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      held.acknowledge();
+      await waitFor(() => events.length === 2, "acknowledged end");
+      expect(events[1]).toEqual({ type: "challenge_ended", origin: MERCHANT });
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("end acknowledged before start waits and preserves the received lifecycle", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      jest.advanceTimersByTime(240);
+      expect(events).toEqual([]);
+      held.acknowledge();
+      await waitFor(() => events.length === 2, "received lifecycle");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("FIFO delivery holds a later lifecycle behind an earlier pending end", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      await post("next", `PaReq=${SENTINEL}`);
+      await post("next-end", `PaRes=${SENTINEL}`, MERCHANT + PATH);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      held.acknowledge();
+      await waitFor(() => events.length === 4, "FIFO lifecycle delivery");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+        { type: "challenge", origin: ACS },
+        { type: "challenge_ended", origin: MERCHANT },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("timeout starts at receipt and queues behind the pending start", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      jest.advanceTimersByTime(180);
+      expect(events).toEqual([]);
+      held.acknowledge();
+      await waitFor(() => events.length > 0, "acknowledged start");
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge_timeout", origin: ACS },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("failed start clears its timer and permits a new challenge", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
+        "fallback failure",
+      );
+      await pause(20);
+      jest.advanceTimersByTime(180);
+      expect(events).toEqual([]);
+      await post("next", `creq=${SENTINEL}`);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("failed older start preserves a newer challenge and releases FIFO delivery", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      await post("next", `creq=${SENTINEL}`);
+      held.reject(new Error("continuation refused"));
+      await waitFor(() => events.length >= 2, "delivery after failed start");
+      jest.advanceTimersByTime(180);
+      expect(events).toEqual([
+        { type: "challenge_ended", origin: MERCHANT },
+        { type: "challenge", origin: ACS },
+        { type: "challenge_timeout", origin: ACS },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("failed end drops its event and leaves the slot idle", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () => stub.commands.some((c) => c.method === "Fetch.failRequest"),
+        "fallback failure",
+      );
+      await pause(20);
+      jest.advanceTimersByTime(180);
+      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      await post("next", `creq=${SENTINEL}`);
+      expect(events).toEqual([
+        { type: "challenge", origin: ACS },
+        { type: "challenge", origin: ACS },
+      ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("detach clears pending deliveries even when their acknowledgements arrive later", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("start");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
+      const detached = handle.detach();
+      held.acknowledge();
+      await detached;
+      jest.advanceTimersByTime(240);
+      expect(events).toEqual([]);
+      expect(stub.commands.some((c) => c.method === "Fetch.failRequest")).toBe(
+        false,
+      );
+    } finally {
+      held.acknowledge();
+    }
   });
 
   test("lifecycle events follow their continue command", async () => {
