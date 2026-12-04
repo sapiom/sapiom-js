@@ -29,6 +29,71 @@ The relay swaps only blobs this browser's secured fields produced. On every page
 
 After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `ChallengeShopper`, the agent completes 3-D Secure in the page; the SDK never drives it. The next `POST` from the same tab to Adyen's own `/sessions/{id}/paymentDetails` for that session is relayed the same way (`adyen-checkout`, the same client key, no card fields), so the relay records the final answer and the page gets it. A merchant's own `/payments/details` (or `/sessions/{id}/paymentDetails` on its origin) on the same origin is sent on by its server, out of the relay's sight: that one request is continued unchanged with CDP's `interceptResponse`, the page gets its answer unchanged, and only a final code is posted to `POST /v1/transactions/{transactionId}/payment/adyen/result` with `x-api-key` and `{ "injectionRef", "resultCode", "pspReference"? }` through the optional `PaymentRelay.adyenResult`, then emitted as `adyen_result` with `resultCode`, the page's HTTP `status` and `reported`. `reported` is `false` when the backend refuses, answers `pending` (it did not accept the result), the call fails or outlasts `attemptTimeoutMs`, or the relay has no `adyenResult`; the page is never affected, and the answer's body is never logged or put in an event. Challenges are tracked per tab and checkout, with each details call bound to the challenge that admitted it; a stale answer cannot close a newer challenge. Only `Authorised`, `Refused`, `Error` and `Cancelled` close a challenge; `Pending`, `Received`, action codes and unknown answers leave it open for a later details call. Merchant details watches follow same-origin HTTP redirects to the final response, including when a redirect changes the method to `GET`; redirect bodies are not read or reported. A hop to another origin drops the watch and takes the ordinary request path. Each challenged payment's final merchant answer is reported once, and a final answer to another payment closes none. A details call with no open challenge, from another tab, or once `detach()` starts, goes on untouched; `detach()` waits for an answer that already paused. A challenging Pay answer Chrome refused to hand the page opens no challenge; one whose hand-off Chrome never confirmed may have reached the page and opens one. Both emit `relayed_unfulfilled`. If no details answer comes, nothing more is reported.
 
+## Report the order
+
+A relay at add-card does not mean the purchase was charged.
+After the merchant's confirmation shows an order number, report it:
+
+```ts
+import { reportOrder } from "@sapiom/browser-pay";
+
+const order = await reportOrder({
+  baseUrl,
+  apiKey,
+  transactionId,
+  status: "placed",
+  orderNumber: "ORDER-123",
+  charged: { amount: "19.95", currency: "EUR" }, // Optional actual charge.
+  screenshot: { page }, // Optional Playwright page or page-scoped CDP session.
+  signal: AbortSignal.timeout(25_000),
+});
+```
+
+Alternatively, use `not_placed` only when you know no order exists:
+
+```ts
+await reportOrder({ baseUrl, apiKey, transactionId, status: "not_placed" });
+```
+
+Only one report per purchase is accepted. A second different report returns
+HTTP 409 `report_conflict`. `not_placed` keeps the purchase in progress.
+`placed` requires a trimmed, non-blank `orderNumber` of at most 128 characters.
+`charged` is optional and only valid with `placed`. Use a positive decimal string
+(up to 12 integer and 4 fractional digits) and a three-letter uppercase ISO 4217 currency.
+The SDK checks only the shape of the code; the backend refuses codes that are not
+ISO 4217 with HTTP 400 `invalid_report`.
+A different currency is accepted with `matchesPaymentCurrency: false` and
+`exceedsAuthorized: null`. The same currency reports whether the amount exceeds
+the authorization. Reporting changes no spend, budget, or amount label.
+The result is `{ status, orderNumber, charged, screenshot, reportedAt }`.
+`orderNumber`, `charged`, and `screenshot` can be null. `reportedAt` is an ISO timestamp.
+`charged` includes `amount`, `currency`, `matchesPaymentCurrency`, and `exceedsAuthorized`.
+`screenshot` includes only `contentType`, `bytes`, and `sha256`, never a storage key.
+
+Capture ONLY the merchant's order confirmation page after the order number shows.
+Never capture the payment form or any page with card fields.
+Sapiom does not OCR or scrub pixels. Confirmation pages normally show only a masked card.
+Accepts PNG/JPEG up to 2 MiB. The SDK checks only the file signature,
+matching `contentType`, and size. The backend fully decodes and re-encodes images,
+strips metadata, and may reject them with `invalid_screenshot`.
+The tenant reads the image through `GET /v1/transactions/:id/order/screenshot`.
+
+For existing bytes, pass `screenshot: { contentType: "image/png", data }` with
+`Uint8Array`, `Buffer`, or canonical base64 `data`. JPEG uses `"image/jpeg"`.
+`{ page }` captures the visible viewport as PNG. For a CDP connection, pass
+`{ page: connection, sessionId }` for the selected page session.
+Invalid reports and screenshots with unsupported type, signature mismatch or oversize
+throw `TypeError` before any HTTP request.
+Identical repeats return the first stored answer. Corrections require a human in the dashboard.
+Reports are not retried automatically. HTTP failures throw `RelayHttpError` with
+`status`, sanitized lowercase `code`, and `retryable` when the server supplies it.
+Screenshot failures include `invalid_screenshot` and `screenshot_storage_unavailable`.
+The latter is retryable and records nothing.
+After two hours without a report, the purchase reads outcome unknown.
+A late `placed` report changes it to paid.
+Never retry Place order on silence. Check the merchant's order history and stop for the human.
+The former `outcome` and `merchantOrderRef` names were unreleased and have no aliases.
+
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:
