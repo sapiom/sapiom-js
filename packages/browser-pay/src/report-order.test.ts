@@ -244,11 +244,18 @@ describe("reportOrder public API", () => {
     "https://api.example?x=1",
     "https://api.example/#",
   ])("refuses unsafe base URL %s before fetch", async (baseUrl) => {
-    const fetchImpl = answering({});
-    await expect(
-      reportOrder({ ...OPTIONS, baseUrl, fetchImpl }),
-    ).rejects.toThrow();
-    expect(fetchImpl).not.toHaveBeenCalled();
+    const previous = process.env.SAPIOM_ALLOW_INSECURE_HTTP;
+    delete process.env.SAPIOM_ALLOW_INSECURE_HTTP;
+    try {
+      const fetchImpl = answering({});
+      await expect(
+        reportOrder({ ...OPTIONS, baseUrl, fetchImpl }),
+      ).rejects.toThrow();
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      if (previous === undefined) delete process.env.SAPIOM_ALLOW_INSECURE_HTTP;
+      else process.env.SAPIOM_ALLOW_INSECURE_HTTP = previous;
+    }
   });
 
   it.each(["http://localhost", "http://127.0.0.1", "http://[::1]"])(
@@ -782,12 +789,54 @@ describe("locked order contract", () => {
     await rejectsWithoutRequest({ charged: { amount, currency: "USD" } });
   });
 
-  it.each(["usd", "US", "USDD", "US1", null, 123])(
+  it.each(["usd", "US", "USDD", "US1", "USQ", "ZZZ", null, 123])(
     "rejects invalid currency %p",
     async (currency) => {
       await rejectsWithoutRequest({ charged: { amount: "1", currency } });
     },
   );
+
+  it.each(["USD", "EUR", "JPY", "BHD"])(
+    "accepts supported currency %s",
+    async (currency) => {
+      const charged = {
+        amount: "1",
+        currency,
+        matchesPaymentCurrency: true,
+        exceedsAuthorized: false,
+      };
+      const fetchImpl = answering({ order: { ...PLACED, charged } });
+      await expect(
+        reportOrder({ ...OPTIONS, charged, fetchImpl }),
+      ).resolves.toMatchObject({ charged });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(requestBody(fetchImpl).charged).toEqual({ amount: "1", currency });
+    },
+  );
+
+  it("falls back to the currency regex when Intl.supportedValuesOf is missing", async () => {
+    const previous = Object.getOwnPropertyDescriptor(Intl, "supportedValuesOf");
+    Object.defineProperty(Intl, "supportedValuesOf", {
+      configurable: true,
+      value: undefined,
+    });
+    try {
+      const fetchImpl = answering({ order: PLACED });
+      await reportOrder({
+        ...OPTIONS,
+        charged: { amount: "1", currency: "ZZZ" },
+        fetchImpl,
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(requestBody(fetchImpl).charged.currency).toBe("ZZZ");
+      await rejectsWithoutRequest({
+        charged: { amount: "1", currency: "usd" },
+      });
+    } finally {
+      if (previous) Object.defineProperty(Intl, "supportedValuesOf", previous);
+      else Reflect.deleteProperty(Intl, "supportedValuesOf");
+    }
+  });
 
   it.each(["0.0001", "999999999999.9999", "0001"])(
     "accepts amount boundary %s",
@@ -824,6 +873,26 @@ describe("locked order contract", () => {
     null,
   ])("rejects invalid screenshot %p", async (screenshot) => {
     await rejectsWithoutRequest({ screenshot });
+  });
+
+  it("sends a signature-only PNG and surfaces backend invalid_screenshot", async () => {
+    const data = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]);
+    const fetchImpl = answering({ code: "invalid_screenshot" }, 400);
+    const result = reportOrder({
+      ...OPTIONS,
+      screenshot: { contentType: "image/png", data },
+      fetchImpl,
+    });
+    await expect(result).rejects.toBeInstanceOf(RelayHttpError);
+    await expect(result).rejects.toMatchObject({
+      status: 400,
+      code: "invalid_screenshot",
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(requestBody(fetchImpl).screenshot).toEqual({
+      contentType: "image/png",
+      data: Buffer.from(data).toString("base64"),
+    });
   });
 
   it.each([false, true])("accepts exactly 2 MiB, base64 %p", async (base64) => {

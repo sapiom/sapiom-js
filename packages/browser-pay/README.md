@@ -47,13 +47,21 @@ const order = await reportOrder({
   screenshot: { page }, // Optional Playwright page or page-scoped CDP session.
   signal: AbortSignal.timeout(25_000),
 });
+```
+
+Alternatively, use `not_placed` only when you know no order exists:
+
+```ts
 await reportOrder({ baseUrl, apiKey, transactionId, status: "not_placed" });
 ```
 
-Use `not_placed` only after you know no order exists. It keeps the purchase in progress.
+Only one report per purchase is accepted. A second different report returns
+HTTP 409 `report_conflict`. `not_placed` keeps the purchase in progress.
 `placed` requires a trimmed, non-blank `orderNumber` of at most 128 characters.
 `charged` is optional and only valid with `placed`. Use a positive decimal string
 (up to 12 integer and 4 fractional digits) and a three-letter uppercase ISO 4217 currency.
+Unknown currency codes are refused locally using `Intl.supportedValuesOf("currency")`.
+If that function is unavailable, local validation checks only three uppercase letters.
 A different currency is accepted with `matchesPaymentCurrency: false` and
 `exceedsAuthorized: null`. The same currency reports whether the amount exceeds
 the authorization. Reporting changes no spend, budget, or amount label.
@@ -65,16 +73,18 @@ The result is `{ status, orderNumber, charged, screenshot, reportedAt }`.
 Capture ONLY the merchant's order confirmation page after the order number shows.
 Never capture the payment form or any page with card fields.
 Sapiom does not OCR or scrub pixels. Confirmation pages normally show only a masked card.
-Accepts PNG/JPEG up to 2 MiB. The SDK does not re-encode images or strip metadata; the backend strips image metadata.
+Accepts PNG/JPEG up to 2 MiB. The SDK checks only the file signature,
+matching `contentType`, and size. The backend fully decodes and re-encodes images,
+strips metadata, and may reject them with `invalid_screenshot`.
 The tenant reads the image through `GET /v1/transactions/:id/order/screenshot`.
 
 For existing bytes, pass `screenshot: { contentType: "image/png", data }` with
 `Uint8Array`, `Buffer`, or canonical base64 `data`. JPEG uses `"image/jpeg"`.
 `{ page }` captures the visible viewport as PNG. For a CDP connection, pass
 `{ page: connection, sessionId }` for the selected page session.
-Invalid reports or screenshots throw `TypeError` before any HTTP request.
-One report is stored per purchase. Identical repeats return the first stored answer;
-changes return HTTP 409 `report_conflict`. Corrections require a human in the dashboard.
+Invalid reports and screenshots with unsupported type, signature mismatch or oversize
+throw `TypeError` before any HTTP request.
+Identical repeats return the first stored answer. Corrections require a human in the dashboard.
 Reports are not retried automatically. HTTP failures throw `RelayHttpError` with
 `status`, sanitized lowercase `code`, and `retryable` when the server supplies it.
 Screenshot failures include `invalid_screenshot` and `screenshot_storage_unavailable`.

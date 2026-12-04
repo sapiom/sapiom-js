@@ -77,6 +77,8 @@ export async function prepareOrderScreenshot(value: unknown): Promise<{
     }
   }
   const bytes = screenshotBytes(data);
+  // Check only signature, matching contentType, and size. The backend fully
+  // decodes and re-encodes images and may reject them with invalid_screenshot.
   const png = bytes
     .subarray(0, 8)
     .equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
