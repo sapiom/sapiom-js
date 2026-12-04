@@ -29,6 +29,43 @@ function expectRefusal(
 
 describe("checkBeforeSubmit through public exports", () => {
   test.each([
+    ["$13.59", "USD"],
+    ["$13.59", "CAD"],
+    ["$13.59", "AUD"],
+    ["13.59 $", "NZD"],
+    ["¥1,359", "JPY"],
+    ["¥13.59", "CNY"],
+  ])(
+    "bare symbol %s passes for %s, a currency it denotes",
+    (totalText, currency) => {
+      const amount = currency === "JPY" ? "1359" : "13.59";
+      expect(
+        checkBeforeSubmit({ total: { amount, currency } }, { totalText }),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  test.each([
+    ["$13.59", "EUR"],
+    ["$13.59", "GBP"],
+    ["$13.59", "MXN"],
+    ["$13.59", "BRL"],
+    ["$13.59", "JPY"],
+    ["¥13.59", "USD"],
+    ["¥1,359", "KRW"],
+    ["¥13.59", "EUR"],
+  ])(
+    "bare symbol %s is never a wildcard: refused for %s",
+    (totalText, currency) => {
+      expectRefusal(
+        { total: { amount: "13.59", currency } },
+        { totalText },
+        "currency",
+      );
+    },
+  );
+
+  test.each([
     ["13,59 €", "13.59", "EUR"],
     ["€13.59", "13.59", "EUR"],
     ["EUR 13,59", "13.59", "EUR"],
@@ -41,8 +78,6 @@ describe("checkBeforeSubmit through public exports", () => {
     ["US$1,234.56", "1234.56", "USD"],
     ["¥1,235", "1235", "JPY"],
     ["Total : 13,59 €", "13.59", "EUR"],
-    ["  Total d'achat: 13,59 €  ", "13.59", "EUR"],
-    ["Montant T.T.C. : EUR 13.59", "13.59", "EUR"],
     ["EUR 1,234,567.89", "1234567.89", "EUR"],
     ["EUR 1.234.567,89", "1234567.89", "EUR"],
     ["EUR 1 234 567,89", "1234567.89", "EUR"],
@@ -285,8 +320,29 @@ describe("checkBeforeSubmit through public exports", () => {
   );
 
   test.each(
-    [0x30, 0x660, 0x966, 0xff10].flatMap((zero) =>
-      ["", " ", "\u00a0", "\u202f", "-"].flatMap((separator) =>
+    [0x30, 0x660, 0x966, 0xff10, 0x1d7ce].flatMap((zero) =>
+      [
+        "",
+        " ",
+        "\u00a0",
+        "\u202f",
+        "-",
+        "‐",
+        "‑",
+        "‒",
+        "–",
+        "—",
+        "―",
+        ".",
+        ",",
+        "'",
+        "’",
+        "‘",
+        "ʼ",
+        "＇",
+        "−",
+        "－",
+      ].flatMap((separator) =>
         ["totalText", "cardText"].flatMap((field) =>
           [undefined, "4242"].map((last4) => ({
             zero,
@@ -332,6 +388,8 @@ describe("checkBeforeSubmit through public exports", () => {
       } catch (error) {
         expect(String(error)).not.toContain(digits);
         expect(JSON.stringify(error)).not.toContain(digits);
+        expect(String(error)).not.toContain(group.repeat(4));
+        expect(JSON.stringify(error)).not.toContain(group.repeat(4));
       }
     },
   );
@@ -372,6 +430,214 @@ describe("checkBeforeSubmit through public exports", () => {
       SubmitMismatchError,
     );
   });
+
+  test.each([",", ".", " "])(
+    "redacts grouped amount separator=%s",
+    (separator) => {
+      const digits = "4242".repeat(4);
+      const grouped = digits.replace(/\B(?=([0-9]{3})+(?![0-9]))/g, separator);
+      const seen = {
+        totalText: `EUR ${grouped}${separator === "." ? ",00" : ".00"}`,
+      };
+      const approval = { total: approved.total };
+      const result = checkBeforeSubmit(approval, seen);
+      expectRefusal(approval, seen, "total", "unsafe");
+      let error;
+      try {
+        assertBeforeSubmit(approval, seen);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(SubmitMismatchError);
+      for (const output of [
+        JSON.stringify(result),
+        String(error),
+        JSON.stringify(error),
+      ]) {
+        expect(output).not.toContain(digits);
+        expect(output).not.toContain(grouped);
+      }
+    },
+  );
+
+  test.each(
+    [12, 13, 19].flatMap((length) =>
+      ["totalText", "cardText"].map((field) => ({ length, field })),
+    ),
+  )(
+    "unsafe preflight threshold $length $field without last4",
+    ({ length, field }) => {
+      const digits = "4".repeat(length);
+      const seen = { totalText: "EUR 13.59", [field]: digits };
+      const result = checkBeforeSubmit({ total: approved.total }, seen);
+      if (length >= 13) {
+        expectRefusal(
+          { total: approved.total },
+          seen,
+          field === "totalText" ? "total" : "last4",
+          "unsafe",
+        );
+      } else if (field === "cardText") {
+        expect(result).toEqual({ ok: true });
+      } else {
+        expectRefusal({ total: approved.total }, seen, "total", "unsupported");
+      }
+      expect(JSON.stringify(result)).not.toContain(digits);
+    },
+  );
+
+  test.each(
+    [
+      "Total",
+      "Order total",
+      "Grand total",
+      "Total due",
+      "Amount due",
+      "Montant total",
+      "Total TTC",
+      "Total de la commande",
+      "Gesamtsumme",
+      "Total a pagar",
+    ].flatMap((label) => [label, label.toUpperCase(), label.toLowerCase()]),
+  )("accepts closed total label %s", (label) => {
+    for (const totalText of [`${label}: 13,59 €`, `${label} EUR 13.59`]) {
+      expect(
+        checkBeforeSubmit({ total: approved.total }, { totalText }),
+      ).toEqual({ ok: true });
+      expect(() =>
+        assertBeforeSubmit({ total: approved.total }, { totalText }),
+      ).not.toThrow();
+    }
+  });
+
+  test.each([
+    "Subtotal: 13.59 EUR",
+    "Promo total: 13.59 EUR",
+    "Savings: 13.59 EUR",
+    "Subtotal $13.59",
+    "Promo $13.59",
+    "Savings $13.59",
+    "Discount: 13.59 EUR",
+    "Shipping: 13.59 EUR",
+    "Not total: 13.59 EUR",
+    "Total savings: 13.59 EUR",
+    "Total after promo: 13.59 EUR",
+    "Total d'achat: 13,59 €",
+    "Montant T.T.C. : EUR 13.59",
+    "Total: 13.59 EUR savings",
+    "13.59 EUR Total",
+    "Total:: 13.59 EUR",
+    "Total in euros: 13.59 EUR",
+    "Canadian dollars: $13.59",
+  ])("rejects labels outside total whitelist %s", (totalText) => {
+    expectRefusal(
+      { total: approved.total },
+      { totalText },
+      "total",
+      "unsupported",
+    );
+  });
+
+  test.each([
+    ["CAD", "US $13.59"],
+    ["USD", "CA $13.59"],
+    ["USD", "Total in Canadian dollars: $13.59"],
+    ["USD", "Total: NZ $13.59"],
+    ["USD", "HK $13.59"],
+    ["JPY", "CN ¥13"],
+    ["GBP", "EG £13.59"],
+    ["CAD", "U.S. $13.59"],
+    ["EUR", "Total in USDollars: €13.59"],
+    ["USD", "Canadian dollars $13.59"],
+    ["EUR", "euros €13.59"],
+    ["USD", "$13.59 Canadian dollars"],
+  ])("refuses explicit currency qualifier %s %s", (currency, totalText) => {
+    const approval = {
+      total: { amount: currency === "JPY" ? "13" : "13.59", currency },
+    };
+    expectRefusal(approval, { totalText }, "total", "unsupported");
+    expectRefusal(approval, { totalText }, "currency", "unsupported");
+  });
+
+  test.each([
+    "Visa: •••• 4242",
+    "Card ending in: 4242",
+    "Visa ending in 4242",
+    "Visa •••• 4242",
+    "Mastercard credit card ending in: 4242",
+    "American Express debit card ends in 4242",
+    "Amex 4242",
+    "Discover 4242",
+    "CB carte 4242",
+    "Carte Bancaire se terminant par 4242",
+    "JCB 4242",
+    "Maestro finissant par 4242",
+    "4242",
+    "••••4242",
+    "cArD EnDiNg In: 4242",
+    "Visa\u00a0ending\u202fin: 4242",
+  ])("accepts closed card grammar %s", (cardText) => {
+    const seen = { totalText: "13.59 EUR", cardText };
+    expect(checkBeforeSubmit(approved, seen)).toEqual({ ok: true });
+    expect(() => assertBeforeSubmit(approved, seen)).not.toThrow();
+  });
+
+  test.each([
+    "Visa expiration April 2042",
+    "Visa Expiration Date 2042",
+    "Visa expiration 2042",
+    "Visa exp date 2042",
+    "Visa gültig bis 2042",
+    "Visa validité 2042",
+    "Visa expiración 2042",
+    "Visa CVV 4242",
+    "American Express security code 4242",
+    "Visa April 2042",
+    "Visa month 2042",
+    "Visa unknown 4242",
+    "Unknown card 4242",
+    ": 4242",
+    "Visa:: •••• 4242",
+    "Card ending in:: 4242",
+    "Visa Mastercard 4242",
+    "cardendingin 4242",
+  ])("refuses words outside card whitelist %s", (cardText) => {
+    expectRefusal(
+      { ...approved, last4: cardText.endsWith("2042") ? "2042" : "4242" },
+      { totalText: "13.59 EUR", cardText },
+      "last4",
+      "unsupported",
+    );
+  });
+
+  test.each([
+    ["999999999.98", "EUR 999,999,999.99", "999999999.99 EUR"],
+    ["13.59", "EUR 1,234,567,890.00", "unsupported"],
+    ["13.59", "EUR 123456789012", "unsupported"],
+    ["123456789012", "EUR 13.59", "13.59 EUR"],
+  ])(
+    "caps normalized numeric disclosure %s %s",
+    (amount, totalText, normalized) => {
+      const approval = { total: { amount, currency: "EUR" } };
+      const seen = { totalText };
+      const result = checkBeforeSubmit(approval, seen);
+      expectRefusal(approval, seen, "total", normalized);
+      let error;
+      try {
+        assertBeforeSubmit(approval, seen);
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toBeInstanceOf(SubmitMismatchError);
+      for (const output of [
+        JSON.stringify(result),
+        String(error),
+        JSON.stringify(error),
+      ]) {
+        expect(output).not.toMatch(/[0-9]{10,}/);
+      }
+    },
+  );
 
   test("assert accepts a matching checkout", () => {
     expect(() =>

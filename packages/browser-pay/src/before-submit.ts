@@ -64,9 +64,51 @@ const markerPattern = [
   .sort((a, b) => b.length - a.length)
   .map((marker) => marker.replace(/\$/g, "\\$"))
   .join("|");
+const totalLabels = [
+  "Total",
+  "Order total",
+  "Grand total",
+  "Total due",
+  "Amount due",
+  "Montant total",
+  "Total TTC",
+  "Total de la commande",
+  "Gesamtsumme",
+  "Total a pagar",
+];
 const totalPattern = new RegExp(
-  `^(?:([\\p{L} .']*?(?:\\s+|:\\s*)))?(?:(${markerPattern})\\s*([0-9]+(?:[ .,][0-9]+)*)|([0-9]+(?:[ .,][0-9]+)*)\\s*(${markerPattern}))$`,
-  "u",
+  `^(?:(?:${totalLabels.join("|")})(?:\\s+|\\s*:\\s*))?(?:(${markerPattern})\\s*([0-9]+(?:[ .,][0-9]+)*)|([0-9]+(?:[ .,][0-9]+)*)\\s*(${markerPattern}))$`,
+  "i",
+);
+const cardVocabulary = {
+  brands: [
+    "Visa",
+    "Mastercard",
+    "American Express",
+    "Amex",
+    "Discover",
+    "CB",
+    "Carte Bancaire",
+    "JCB",
+    "Maestro",
+  ],
+  words: [
+    "card",
+    "carte",
+    "credit",
+    "debit",
+    "ending",
+    "ending in",
+    "ends in",
+    "se terminant par",
+    "finissant par",
+  ],
+};
+const cardWord = `(?:${cardVocabulary.words.join("|")})\\b`;
+const cardPrefix = `(?:(?:${cardVocabulary.brands.join("|")})\\b|${cardWord})(?:\\s+${cardWord})*`;
+const cardPattern = new RegExp(
+  `^(?:${cardPrefix}\\s*:?)?[\\s•*·xX.\\-]*([0-9]{4})$`,
+  "i",
 );
 
 function currencyEvidence(marker: string, expected: string): string {
@@ -74,11 +116,11 @@ function currencyEvidence(marker: string, expected: string): string {
     return ["JPY", "CNY"].includes(expected) ? expected : "JPY/CNY";
   if (marker === "$")
     return dollarCurrencies.has(expected) ? expected : "dollar";
-  return explicitSymbols[marker] ?? marker;
+  return explicitSymbols[marker.toUpperCase()] ?? marker.toUpperCase();
 }
 
 function hasUnsafeDigits(text: string): boolean {
-  return /\p{Nd}(?:[ \u00a0\u202f\-\u2010-\u2015]?\p{Nd}){12}/u.test(text);
+  return /\p{Nd}(?:[ \u00a0\u202f\p{Pd}\u2212.,'’‘ʼ＇]?\p{Nd}){12}/u.test(text);
 }
 
 function minorUnits(decimal: string, exponent: number): bigint | undefined {
@@ -120,6 +162,7 @@ function formatAmount(
   const digits = (units < 0n ? -units : units)
     .toString()
     .padStart(exponent + 1, "0");
+  if (digits.length - exponent > 9) return "unsupported";
   const amount = exponent
     ? `${digits.slice(0, -exponent)}.${digits.slice(-exponent)}`
     : digits;
@@ -159,13 +202,8 @@ export function checkBeforeSubmit(
   const match = totalPattern.exec(
     seen.totalText.replace(/[\u00a0\u202f]/g, " ").trim(),
   );
-  const supported =
-    match !== null &&
-    !(match[1]?.match(/\p{L}+/gu) ?? []).some((word) =>
-      currencyCodes.has(word.toUpperCase()),
-    );
-  const amount = supported
-    ? parseAmount(match[3] ?? match[4], exponent)
+  const amount = match
+    ? parseAmount(match[2] ?? match[3], exponent)
     : undefined;
   if (expected === undefined || amount === undefined || amount !== expected) {
     mismatches.push({
@@ -180,20 +218,16 @@ export function checkBeforeSubmit(
           : formatAmount(amount, exponent, currency),
     });
   }
-  const marker = supported ? (match[2] ?? match[5]) : undefined;
+  const marker = match ? (match[1] ?? match[4]) : undefined;
   const evidence =
     marker === undefined ? "unsupported" : currencyEvidence(marker, currency);
   if (evidence !== currency) {
     mismatches.push({ field: "currency", expected: currency, seen: evidence });
   }
   if (approved.last4 !== undefined) {
-    const card = seen.cardText?.trim() ?? "";
+    const card = seen.cardText?.replace(/\s+/g, " ").trim() ?? "";
     const last4 =
-      card === ""
-        ? "missing"
-        : /\b(?:exp|expiry|expires|expire|valid)\b/i.test(card)
-          ? "unsupported"
-          : (/^[\p{L}\s•*·.-]*([0-9]{4})$/u.exec(card)?.[1] ?? "unsupported");
+      card === "" ? "missing" : (cardPattern.exec(card)?.[1] ?? "unsupported");
     if (last4 !== expectedLast4) {
       mismatches.push({
         field: "last4",
