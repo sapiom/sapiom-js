@@ -346,6 +346,42 @@ it("recovers and closes a session after creation remains uncertain, then rethrow
   ).toHaveLength(1);
 });
 
+it("closes a session one host confirms while the other host never answers recovery", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      success({
+        status: "cleanup_only",
+        sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+      }),
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [HANG],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(10_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  // The answer came after a short wait, not after the request timeout.
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
+  expect(fn).not.toHaveBeenCalled();
+});
+
 it("retries pending close results until they complete", async () => {
   const { requests, sessions } = fixture({
     [`POST ${createPath}`]: [sessionCreated()],

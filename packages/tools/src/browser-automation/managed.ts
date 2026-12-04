@@ -321,11 +321,9 @@ export function managedBrowserApi(
           ),
       /** Reuse the original key if deletion needs reconciliation. */
       delete: (input: BrowserProfileDelete) =>
-        requests
-          .forProfile(input.profileId)
-          .call<{
-            status: "deleted";
-          }>("DELETE", route("/profiles/:profileId", input), undefined, input.idempotencyKey),
+        requests.forProfile(input.profileId).call<{
+          status: "deleted";
+        }>("DELETE", route("/profiles/:profileId", input), undefined, input.idempotencyKey),
     },
     recordings: {
       list: (sessionId: string) =>
@@ -448,10 +446,23 @@ type RecoveryAnswer =
 const isNotFound = (error: unknown) =>
   error instanceof BrowserAutomationHttpError && error.status === 404;
 
+const confirmsSession = (answer: RecoveryAnswer) =>
+  "recovery" in answer &&
+  (answer.recovery?.status === "completed" ||
+    answer.recovery?.status === "cleanup_only");
+
+/**
+ * Once one host confirms a session, recovery waits this long for the other. A host
+ * that never answers must not hide a session the caller has to close: without the
+ * limit, the caller's request timeout would end recovery before it returned.
+ */
+const RECOVERY_PEER_GRACE_MS = 2_000;
+
 /**
  * Ask both hosts, because a creation key doesn't say which browser served the open.
  * A 404 means that host never saw the key. A session either host confirms wins, with
- * every session both listed. Otherwise a host that failed with anything but a 404
+ * every session both listed; a host still silent `RECOVERY_PEER_GRACE_MS` after the
+ * other confirmed is cancelled. Otherwise a host that failed with anything but a 404
  * fails the call, so the caller asks again; then any answer is `unknown`; and a 404
  * from both stays a 404.
  */
@@ -461,17 +472,49 @@ async function recoverFromEitherHost(
   signal?: AbortSignal,
 ): Promise<BrowserCreationRecovery> {
   const path = route("/sessions/recovery/:idempotencyKey", { idempotencyKey });
-  const ask = (host: BrowserRequests): Promise<RecoveryAnswer> =>
-    host
-      .call<BrowserCreationRecovery>("GET", path, undefined, undefined, signal)
-      .then(
-        (recovery) => ({ recovery }),
-        (error: unknown) => ({ error }),
-      );
-  const answers = await Promise.all([
-    ask(requests.automation),
-    ask(requests.sessions),
-  ]);
+  // Ends both requests: the caller's signal, or the grace running out.
+  const requestsEnd = new AbortController();
+  const end = () => requestsEnd.abort();
+  if (signal?.aborted) end();
+  else signal?.addEventListener("abort", end, { once: true });
+  const hosts = [requests.automation, requests.sessions];
+  const settled: Array<RecoveryAnswer | undefined> = hosts.map(() => undefined);
+  try {
+    await new Promise<void>((resolve) => {
+      let unanswered = hosts.length;
+      let grace: ReturnType<typeof setTimeout> | undefined;
+      hosts.forEach((host, index) => {
+        void host
+          .call<BrowserCreationRecovery>(
+            "GET",
+            path,
+            undefined,
+            undefined,
+            requestsEnd.signal,
+          )
+          .then(
+            (recovery): RecoveryAnswer => ({ recovery }),
+            (error: unknown): RecoveryAnswer => ({ error }),
+          )
+          .then((answer) => {
+            settled[index] = answer;
+            if (--unanswered === 0) {
+              clearTimeout(grace);
+              resolve();
+            } else if (grace === undefined && confirmsSession(answer)) {
+              grace = setTimeout(resolve, RECOVERY_PEER_GRACE_MS);
+            }
+          });
+      });
+    });
+  } finally {
+    signal?.removeEventListener("abort", end);
+    // Cancels a host still unanswered after the grace; a no-op once both answered.
+    end();
+  }
+  const answers = settled.filter(
+    (answer): answer is RecoveryAnswer => answer !== undefined,
+  );
   const recoveries = answers.flatMap((answer) =>
     "recovery" in answer ? [answer.recovery] : [],
   );

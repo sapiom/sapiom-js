@@ -1,7 +1,7 @@
 import { createClient } from "../client.js";
 import { createStubClient } from "../stub/index.js";
 import { Transport } from "../_client/index.js";
-import { managedBrowserApi } from "./managed.js";
+import { managedBrowserApi, managedSessionLifecycle } from "./managed.js";
 import { BrowserAutomationHttpError } from "./errors.js";
 
 const json = (body: unknown, status = 200) =>
@@ -45,6 +45,7 @@ function fixture(
   return {
     fetch,
     sent,
+    transport,
     api: managedBrowserApi(HOSTS, transport),
   };
 }
@@ -222,17 +223,28 @@ it("recovers a creation read-only from both hosts with the original API key", as
 });
 
 describe("recovery across both hosts", () => {
-  type HostAnswer = Record<string, unknown> | number | Error;
-  /** Answer each host's recovery with a `{ data }` body, an error status, or a thrown network error. */
+  type HostAnswer = Record<string, unknown> | number | Error | "hang";
+  /**
+   * Answer each host's recovery with a `{ data }` body, an error status, a thrown
+   * network error, or no answer until the request is aborted.
+   */
   const recoveryFixture = (answers: {
     automation: HostAnswer;
     sessions: HostAnswer;
   }) =>
-    fixture(async (url) => {
+    fixture(async (url, init) => {
       const host =
         new URL(String(url)).host === "sessions.fixture.test"
           ? answers.sessions
           : answers.automation;
+      if (host === "hang")
+        return new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () =>
+            reject(
+              new DOMException("The operation was aborted.", "AbortError"),
+            ),
+          ),
+        );
       if (host instanceof Error) throw host;
       if (typeof host === "number")
         return json({ statusCode: host, requestId: "request-1" }, host);
@@ -275,6 +287,53 @@ describe("recovery across both hosts", () => {
       status: "cleanup_only",
       sessions: [lost("session-1")],
     });
+  });
+
+  it("returns a confirmed session shortly after it, cancelling a host that never answers", async () => {
+    jest.useFakeTimers();
+    try {
+      const { api, sent } = recoveryFixture({
+        automation: { status: "completed", sessions: [lost("session-1")] },
+        sessions: "hang",
+      });
+      const recovered = api.sessions.recover("create-key");
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(recovered).resolves.toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
+      const silent = sent().find(
+        ({ url }) => new URL(url).host === "sessions.fixture.test",
+      );
+      expect(silent?.signal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("waits for a silent host until the caller's signal ends it, while no host has confirmed", async () => {
+    jest.useFakeTimers();
+    try {
+      const { transport } = recoveryFixture({
+        automation: 404,
+        sessions: "hang",
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(outcome).toBe("pending");
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toMatchObject({ name: "AbortError" });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it("answers unknown when one host is unsure and the other never saw the key", async () => {
