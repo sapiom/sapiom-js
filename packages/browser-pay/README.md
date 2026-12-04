@@ -13,6 +13,56 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
+## Before Place order
+
+Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
+It returns a visible, enabled candidate whose centre hit, by Chrome's own geometry
+and hit test through every frame, including OOPIFs, lands on the candidate or a
+non-interactive, non-embedded descendant.
+It does not run or inspect page script, so script that cancels or stops events
+is out of scope, as is anything inside a closed shadow root, which page script
+cannot see, and a role or disabled state that a custom element sets only through
+ElementInternals, which are not attributes.
+Embedded, disabled, covered, clipped, or pointer-blocked matches are skipped
+in DOM/frame order, within one deadline.
+Without Chrome CDP access, discovery fails closed with `ElementNotFoundError`.
+It never clicks, scrolls, focuses, or dispatches input.
+Read `totalText` from the TOTAL element only, not a paragraph.
+Accept one amount with one currency marker, optionally after one label below.
+Labels are case-insensitive, with optional trailing colon. No other words fit.
+Currency qualifiers such as `US $` or `Canadian dollars` are unsupported.
+A bare `$` passes only when the transaction is in a dollar currency (USD, CAD, AUD, NZD, SGD, HKD and other `$` dollars), and a bare `¥` only for JPY or CNY. A bare symbol never stands in for any other currency; otherwise it is a currency mismatch.
+
+| Total labels         |
+| -------------------- |
+| Total                |
+| Order total          |
+| Grand total          |
+| Total due            |
+| Amount due           |
+| Montant total        |
+| Total TTC            |
+| Total de la commande |
+| Gesamtsumme          |
+| Total a pagar        |
+
+Read `cardText` from the card element only. Its case-insensitive grammar accepts
+an optional brand, optional words below, an optional single colon after the final
+prefix word, masks (`• * · x X . -`), then exactly four trailing ASCII digits.
+Whitespace is allowed. Unlisted words, including expiry/month names, refuse.
+
+| Card prefix            | Allowed values                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| Optional brand         | Visa, Mastercard, American Express, Amex, Discover, CB, Carte Bancaire, JCB, Maestro    |
+| Optional words/phrases | card, carte, credit, debit, ending, ending in, ends in, se terminant par, finissant par |
+
+Both fields refuse 13+ Unicode decimal digits, including single space, NBSP,
+narrow NBSP, dash, dot, comma, or apostrophe separators, even without `last4`.
+Mismatch amounts with more than nine integer digits are redacted as `unsupported`.
+Call `assertBeforeSubmit(approved, { totalText, cardText })` with the transaction's
+`purchase.total` and placeholder's `last4`. On mismatch, do not submit.
+Stop for the human. Keep merchant selectors in your own code.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
