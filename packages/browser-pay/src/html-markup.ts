@@ -2,7 +2,7 @@ export interface PageTag {
   name: string;
   attributes: Map<string, string>;
   hidden: boolean;
-  cloudflareOptions: boolean;
+  scriptContent?: string;
 }
 
 export interface PageMarkup {
@@ -271,10 +271,10 @@ export function scanPageMarkup(html: string): PageMarkup {
       name,
       attributes,
       hidden: hidden || hiddenAncestors > 0,
-      cloudflareOptions:
-        name === "script" &&
-        !attributes.has("src") &&
-        /\bwindow\._cf_chl_opt\s*=/.test(lower.slice(cursor, contentEnd)),
+      scriptContent:
+        name === "script" && !attributes.has("src")
+          ? lower.slice(cursor, contentEnd)
+          : undefined,
     });
     if (name === "title")
       page.challengeTitle ||= decodeHtmlEntities(html.slice(cursor, contentEnd))
