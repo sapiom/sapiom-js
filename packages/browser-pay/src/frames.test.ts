@@ -19,9 +19,10 @@ const executablePath = [
 (executablePath ? describe : describe.skip)("findInFrames in Chromium", () => {
   let browser: Browser;
   let page: Page;
+  // A cold Chrome launch on CI runners can take longer than Jest's 5 s default.
   beforeAll(async () => {
     browser = await chromium.launch({ executablePath, headless: true });
-  });
+  }, 60_000);
   afterAll(async () => {
     await browser?.close();
   });
@@ -681,7 +682,9 @@ const executablePath = [
     "rejects matching embedded candidate %s without events or scrolling",
     async (tag, markup) => {
       await page.setContent(`${markup}<button id="usable">Continue</button>`);
-      expect(await page.getByRole("button", { name: "Continue" }).count()).toBe(2);
+      expect(await page.getByRole("button", { name: "Continue" }).count()).toBe(
+        2,
+      );
       expect(
         await page.locator("#blocked").evaluate((element) => {
           const box = element.getBoundingClientRect();
