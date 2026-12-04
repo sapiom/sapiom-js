@@ -389,42 +389,63 @@ function parseOrderResult(value: unknown): ReportOrderResult {
 export async function reportOrder(
   options: ReportOrderOptions,
 ): Promise<ReportOrderResult> {
+  if (!isRecord(options)) throw new TypeError("Invalid order report");
+  const {
+    status: orderStatus,
+    orderNumber,
+    charged: chargedInput,
+    screenshot: screenshotInput,
+    transactionId,
+    baseUrl,
+    apiKey,
+    fetchImpl,
+    signal,
+  } = options;
+  const charged = chargedInput && {
+    amount: chargedInput.amount,
+    currency: chargedInput.currency,
+  };
+  const screenshotOptions = isRecord(screenshotInput)
+    ? "page" in screenshotInput
+      ? { page: screenshotInput.page, sessionId: screenshotInput.sessionId }
+      : { contentType: screenshotInput.contentType, data: screenshotInput.data }
+    : screenshotInput;
   if (
-    !isRecord(options) ||
-    (options.status !== "placed" && options.status !== "not_placed") ||
-    (options.orderNumber !== undefined &&
-      !validOrderNumber(options.orderNumber)) ||
-    (options.status === "placed" &&
-      (!validOrderNumber(options.orderNumber) ||
-        !options.orderNumber.trim())) ||
-    (options.charged !== undefined &&
-      (options.status !== "placed" || !validCharged(options.charged)))
+    (orderStatus !== "placed" && orderStatus !== "not_placed") ||
+    (orderNumber !== undefined && !validOrderNumber(orderNumber)) ||
+    (orderStatus === "placed" &&
+      (!validOrderNumber(orderNumber) || !orderNumber.trim())) ||
+    (charged !== undefined &&
+      (orderStatus !== "placed" || !validCharged(charged)))
   )
     throw new TypeError("Invalid order report");
-  const config = requireHttpOptions(options);
+  const config = requireHttpOptions({
+    baseUrl,
+    apiKey,
+    transactionId,
+    fetchImpl,
+  });
   const screenshot =
-    options.screenshot === undefined
+    screenshotOptions === undefined
       ? undefined
-      : await prepareOrderScreenshot(options.screenshot);
+      : await prepareOrderScreenshot(screenshotOptions);
   const { status, text } = await postTransaction(
     config,
     "order",
     {
-      status: options.status,
-      ...(options.orderNumber !== undefined
-        ? { orderNumber: options.orderNumber.trim() }
-        : {}),
-      ...(options.charged !== undefined
+      status: orderStatus,
+      ...(orderNumber !== undefined ? { orderNumber: orderNumber.trim() } : {}),
+      ...(charged !== undefined
         ? {
             charged: {
-              amount: options.charged.amount,
-              currency: options.charged.currency,
+              amount: charged.amount,
+              currency: charged.currency,
             },
           }
         : {}),
       ...(screenshot !== undefined ? { screenshot } : {}),
     },
-    options.signal,
+    signal,
     true,
     (status) => new RelayHttpError(status, "unrecognized"),
   );

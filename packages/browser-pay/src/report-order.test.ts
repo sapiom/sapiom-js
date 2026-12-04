@@ -656,6 +656,50 @@ describe("locked order contract", () => {
     });
   });
 
+  it("snapshots report fields before awaiting page capture", async () => {
+    let finish!: (data: Uint8Array) => void;
+    const capture = new Promise<Uint8Array>((resolve) => {
+      finish = resolve;
+    });
+    const page = { screenshot: jest.fn().mockReturnValue(capture) };
+    const fetchImpl = answering({ order: PLACED });
+    const options: ReportOrderOptions = {
+      ...OPTIONS,
+      charged: { amount: "1", currency: "USD" },
+      screenshot: { page },
+      fetchImpl,
+    };
+    const pending = reportOrder(options);
+    expect(page.screenshot).toHaveBeenCalledTimes(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    Object.assign(options, {
+      status: "not_placed",
+      orderNumber: " ",
+      baseUrl: "https://changed.example",
+      apiKey: "changed-key",
+      transactionId: "changed-transaction",
+      screenshot: { contentType: "image/jpeg", data: "invalid" },
+    });
+    options.charged!.amount = "0";
+    options.charged!.currency = "eur";
+    finish(PNG);
+    await pending;
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe(
+      "https://api.example/prefix/v1/transactions/tx%2Forder/order",
+    );
+    expect(fetchImpl.mock.calls[0][1]!.headers).toHaveProperty(
+      "x-api-key",
+      OPTIONS.apiKey,
+    );
+    expect(requestBody(fetchImpl)).toEqual({
+      status: "placed",
+      orderNumber: "ORDER-123",
+      charged: { amount: "1", currency: "USD" },
+      screenshot: { contentType: "image/png", data: PNG_BASE64 },
+    });
+  });
+
   it("captures only the visible Playwright viewport as PNG", async () => {
     const page = { screenshot: jest.fn().mockResolvedValue(Buffer.from(PNG)) };
     const fetchImpl = answering({ order: PLACED });
