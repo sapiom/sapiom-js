@@ -14,6 +14,7 @@ export type {
   HttpRelayOptions,
   PaymentRelay,
   RelayCallOptions,
+  OrderCharged,
   ReportOrderOptions,
   ReportOrderResult,
 } from "./relay.js";
@@ -29,3 +30,9 @@ export type {
 export type { HeldPlaceholder } from "./detect.js";
 
 export type { PayLogger } from "./logger.js";
+
+export type {
+  OrderScreenshot,
+  PageLike,
+  OrderScreenshotCdpPage,
+} from "./order-screenshot.js";

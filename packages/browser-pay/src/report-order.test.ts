@@ -9,14 +9,16 @@ const OPTIONS = {
   baseUrl: "https://api.example/prefix/",
   apiKey: "test-order-key",
   transactionId: "tx/order",
-  outcome: "placed",
-  merchantOrderRef: "ORDER-123",
+  status: "placed",
+  orderNumber: "ORDER-123",
 } as const;
 
 const REPORTED_AT = "2026-12-04T07:07:35.099Z";
 const PLACED = {
-  outcome: "placed",
-  merchantOrderRef: "ORDER-123",
+  status: "placed",
+  orderNumber: "ORDER-123",
+  charged: null,
+  screenshot: null,
   reportedAt: REPORTED_AT,
 } as const;
 
@@ -45,8 +47,8 @@ describe("reportOrder public API", () => {
           "x-api-key": OPTIONS.apiKey,
         },
         body: JSON.stringify({
-          outcome: "placed",
-          merchantOrderRef: "ORDER-123",
+          status: "placed",
+          orderNumber: "ORDER-123",
         }),
       }),
     );
@@ -54,12 +56,12 @@ describe("reportOrder public API", () => {
 
   it.each([undefined, "", " \t\n", 42, null])(
     "rejects invalid placed reference %p before fetch",
-    async (merchantOrderRef) => {
+    async (orderNumber) => {
       const fetchImpl = answering({});
       await expect(
         reportOrder({
           ...OPTIONS,
-          merchantOrderRef,
+          orderNumber,
           fetchImpl,
         } as unknown as ReportOrderOptions),
       ).rejects.toBeInstanceOf(TypeError);
@@ -69,37 +71,41 @@ describe("reportOrder public API", () => {
 
   it("allows not_placed without a reference", async () => {
     const result = {
-      outcome: "not_placed",
-      merchantOrderRef: null,
+      status: "not_placed",
+      orderNumber: null,
+      charged: null,
+      screenshot: null,
       reportedAt: REPORTED_AT,
     };
     const fetchImpl = answering({ order: result });
     await expect(
       reportOrder({
         ...OPTIONS,
-        outcome: "not_placed",
-        merchantOrderRef: undefined,
+        status: "not_placed",
+        orderNumber: undefined,
         fetchImpl,
       }),
     ).resolves.toEqual(result);
     expect(JSON.parse(fetchImpl.mock.calls[0][1]!.body as string)).toEqual({
-      outcome: "not_placed",
+      status: "not_placed",
     });
   });
 
   it("allows an optional reference for not_placed", async () => {
     const result = {
-      outcome: "not_placed",
-      merchantOrderRef: "ORDER-123",
+      status: "not_placed",
+      orderNumber: "ORDER-123",
+      charged: null,
+      screenshot: null,
       reportedAt: REPORTED_AT,
     };
     const fetchImpl = answering({ order: result });
     await expect(
-      reportOrder({ ...OPTIONS, outcome: "not_placed", fetchImpl }),
+      reportOrder({ ...OPTIONS, status: "not_placed", fetchImpl }),
     ).resolves.toEqual(result);
     expect(JSON.parse(fetchImpl.mock.calls[0][1]!.body as string)).toEqual({
-      outcome: "not_placed",
-      merchantOrderRef: "ORDER-123",
+      status: "not_placed",
+      orderNumber: "ORDER-123",
     });
   });
 
@@ -177,12 +183,12 @@ describe("reportOrder public API", () => {
     },
   );
 
-  it("rejects an unsupported outcome before fetch", async () => {
+  it("rejects an unsupported status before fetch", async () => {
     const fetchImpl = answering({});
     await expect(
       reportOrder({
         ...OPTIONS,
-        outcome: "unknown",
+        status: "unknown",
         fetchImpl,
       } as unknown as ReportOrderOptions),
     ).rejects.toBeInstanceOf(TypeError);
@@ -254,7 +260,7 @@ describe("reportOrder public API", () => {
           baseUrl,
           fetchImpl: answering({ order: PLACED }),
         }),
-      ).resolves.toMatchObject({ outcome: "placed" });
+      ).resolves.toMatchObject({ status: "placed" });
     },
   );
 
@@ -268,7 +274,7 @@ describe("reportOrder public API", () => {
           baseUrl: "http://example.com",
           fetchImpl: answering({ order: PLACED }),
         }),
-      ).resolves.toMatchObject({ outcome: "placed" });
+      ).resolves.toMatchObject({ status: "placed" });
     } finally {
       if (previous === undefined) delete process.env.SAPIOM_ALLOW_INSECURE_HTTP;
       else process.env.SAPIOM_ALLOW_INSECURE_HTTP = previous;
@@ -448,26 +454,28 @@ describe("reportOrder public API", () => {
   it.each([
     null,
     {},
-    { outcome: "placed" },
-    { outcome: "placed", merchantOrderRef: " " },
-    { outcome: OPTIONS.apiKey },
+    { status: "placed" },
+    { status: "placed", orderNumber: " " },
+    { status: OPTIONS.apiKey },
     PLACED,
     { order: null },
     { order: [] },
-    { order: { ...PLACED, outcome: "unknown" } },
-    { order: { ...PLACED, merchantOrderRef: null } },
-    { order: { ...PLACED, merchantOrderRef: " " } },
-    { order: { ...PLACED, merchantOrderRef: 42 } },
+    { order: { ...PLACED, status: "unknown" } },
+    { order: { ...PLACED, orderNumber: null } },
+    { order: { ...PLACED, orderNumber: " " } },
+    { order: { ...PLACED, orderNumber: 42 } },
     { order: { ...PLACED, reportedAt: undefined } },
     { order: { ...PLACED, reportedAt: null } },
     { order: { ...PLACED, reportedAt: 42 } },
     { order: { ...PLACED, reportedAt: "not-a-date" } },
     { order: { ...PLACED, reportedAt: "2026-12-04" } },
-    { order: { outcome: "not_placed", reportedAt: REPORTED_AT } },
+    { order: { status: "not_placed", reportedAt: REPORTED_AT } },
     {
       order: {
-        outcome: "not_placed",
-        merchantOrderRef: 42,
+        status: "not_placed",
+        orderNumber: 42,
+        charged: null,
+        screenshot: null,
         reportedAt: REPORTED_AT,
       },
     },
@@ -483,3 +491,418 @@ describe("reportOrder public API", () => {
     expect(String(error)).not.toContain(OPTIONS.apiKey);
   });
 });
+
+const PNG = Uint8Array.from([
+  137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0,
+  0, 0, 1, 8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120,
+  156, 99, 96, 96, 96, 0, 0, 0, 4, 0, 1, 246, 23, 56, 85, 0, 0, 0, 0, 73, 69,
+  78, 68, 174, 66, 96, 130,
+]);
+const JPEG = Uint8Array.from([
+  255,
+  216,
+  255,
+  219,
+  0,
+  67,
+  0,
+  ...Array<number>(64).fill(1),
+  255,
+  192,
+  0,
+  11,
+  8,
+  0,
+  1,
+  0,
+  1,
+  1,
+  1,
+  17,
+  0,
+  255,
+  196,
+  0,
+  20,
+  0,
+  1,
+  ...Array<number>(15).fill(0),
+  0,
+  255,
+  196,
+  0,
+  20,
+  16,
+  1,
+  ...Array<number>(15).fill(0),
+  0,
+  255,
+  218,
+  0,
+  8,
+  1,
+  1,
+  0,
+  0,
+  63,
+  0,
+  63,
+  255,
+  217,
+]);
+const PNG_BASE64 = Buffer.from(PNG).toString("base64");
+
+function requestBody(fetchImpl: ReturnType<typeof answering>) {
+  return JSON.parse(fetchImpl.mock.calls[0][1]!.body as string);
+}
+
+async function rejectsWithoutRequest(extra: Record<string, unknown>) {
+  const fetchImpl = answering({ order: PLACED });
+  await expect(
+    reportOrder({ ...OPTIONS, ...extra, fetchImpl } as ReportOrderOptions),
+  ).rejects.toBeInstanceOf(TypeError);
+  expect(fetchImpl).not.toHaveBeenCalled();
+}
+
+describe("locked order contract", () => {
+  it("trims the order number and serializes charged and screenshot without extras", async () => {
+    const charged = {
+      amount: "12.3456",
+      currency: "EUR",
+      matchesPaymentCurrency: false,
+      exceedsAuthorized: null,
+    };
+    const screenshot = {
+      contentType: "image/png",
+      bytes: PNG.length,
+      sha256: "a".repeat(64),
+    };
+    const fetchImpl = answering({
+      order: {
+        ...PLACED,
+        charged,
+        screenshot: { ...screenshot, objectKey: "private" },
+      },
+    });
+    await expect(
+      reportOrder({
+        ...OPTIONS,
+        orderNumber: " ORDER-123 ",
+        charged,
+        screenshot: { contentType: "image/png", data: PNG },
+        fetchImpl,
+      }),
+    ).resolves.toEqual({ ...PLACED, charged, screenshot });
+    expect(requestBody(fetchImpl)).toEqual({
+      status: "placed",
+      orderNumber: "ORDER-123",
+      charged: { amount: "12.3456", currency: "EUR" },
+      screenshot: { contentType: "image/png", data: PNG_BASE64 },
+    });
+  });
+
+  it.each([true, false])(
+    "parses same-currency exceedsAuthorized %p",
+    async (exceedsAuthorized) => {
+      const charged = {
+        amount: "1",
+        currency: "USD",
+        matchesPaymentCurrency: true,
+        exceedsAuthorized,
+      };
+      await expect(
+        reportOrder({
+          ...OPTIONS,
+          fetchImpl: answering({ order: { ...PLACED, charged } }),
+        }),
+      ).resolves.toEqual({ ...PLACED, charged });
+    },
+  );
+
+  it.each([
+    ["image/png", PNG],
+    ["image/jpeg", JPEG],
+    ["image/png", Buffer.from(PNG)],
+    ["image/png", PNG_BASE64],
+  ] as const)("accepts %s bytes or base64", async (contentType, data) => {
+    const fetchImpl = answering({ order: PLACED });
+    await reportOrder({
+      ...OPTIONS,
+      screenshot: { contentType, data },
+      fetchImpl,
+    });
+    expect(requestBody(fetchImpl).screenshot).toEqual({
+      contentType,
+      data: Buffer.from(
+        typeof data === "string" ? Buffer.from(data, "base64") : data,
+      ).toString("base64"),
+    });
+  });
+
+  it("accepts a screenshot with not_placed", async () => {
+    const fetchImpl = answering({
+      order: { ...PLACED, status: "not_placed", orderNumber: null },
+    });
+    await reportOrder({
+      ...OPTIONS,
+      status: "not_placed",
+      orderNumber: undefined,
+      screenshot: { contentType: "image/png", data: PNG },
+      fetchImpl,
+    });
+    expect(requestBody(fetchImpl)).toEqual({
+      status: "not_placed",
+      screenshot: { contentType: "image/png", data: PNG_BASE64 },
+    });
+  });
+
+  it("captures only the visible Playwright viewport as PNG", async () => {
+    const page = { screenshot: jest.fn().mockResolvedValue(Buffer.from(PNG)) };
+    const fetchImpl = answering({ order: PLACED });
+    await reportOrder({ ...OPTIONS, screenshot: { page }, fetchImpl });
+    expect(page.screenshot).toHaveBeenCalledWith({
+      type: "png",
+      fullPage: false,
+    });
+    expect(requestBody(fetchImpl).screenshot).toEqual({
+      contentType: "image/png",
+      data: PNG_BASE64,
+    });
+  });
+
+  it.each([undefined, "session-fixture"])(
+    "captures CDP with session %p",
+    async (sessionId) => {
+      const page = { send: jest.fn().mockResolvedValue({ data: PNG_BASE64 }) };
+      const fetchImpl = answering({ order: PLACED });
+      await reportOrder({
+        ...OPTIONS,
+        screenshot: { page, sessionId },
+        fetchImpl,
+      });
+      expect(page.send.mock.calls).toEqual([
+        [
+          "Page.captureScreenshot",
+          { format: "png" },
+          ...(sessionId === undefined ? [] : [sessionId]),
+        ],
+      ]);
+      expect(requestBody(fetchImpl).screenshot.data).toBe(PNG_BASE64);
+    },
+  );
+
+  it("sanitizes page capture errors before any request", async () => {
+    const page = {
+      screenshot: jest.fn().mockRejectedValue(new Error(OPTIONS.apiKey)),
+    };
+    const fetchImpl = answering({});
+    const error = await reportOrder({
+      ...OPTIONS,
+      screenshot: { page },
+      fetchImpl,
+    }).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(TypeError);
+    expect(String(error)).not.toContain(OPTIONS.apiKey);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each(["x".repeat(129), "a\0b", "\ud800", "\udc00"])(
+    "rejects invalid order number %p",
+    async (orderNumber) => {
+      await rejectsWithoutRequest({ orderNumber });
+    },
+  );
+
+  it("accepts the 128 character order number boundary and paired surrogates", async () => {
+    for (const orderNumber of ["x".repeat(128), "order-\ud83d\ude00"]) {
+      const fetchImpl = answering({ order: { ...PLACED, orderNumber } });
+      await expect(
+        reportOrder({ ...OPTIONS, orderNumber, fetchImpl }),
+      ).resolves.toMatchObject({ orderNumber });
+    }
+  });
+
+  it.each([
+    "0",
+    "0.0000",
+    "-1",
+    "1e2",
+    "1.",
+    ".1",
+    "1.00000",
+    "1234567890123",
+    " 1",
+    1,
+    null,
+  ])("rejects invalid charged amount %p", async (amount) => {
+    await rejectsWithoutRequest({ charged: { amount, currency: "USD" } });
+  });
+
+  it.each(["usd", "US", "USDD", "US1", null, 123])(
+    "rejects invalid currency %p",
+    async (currency) => {
+      await rejectsWithoutRequest({ charged: { amount: "1", currency } });
+    },
+  );
+
+  it.each(["0.0001", "999999999999.9999", "0001"])(
+    "accepts amount boundary %s",
+    async (amount) => {
+      const fetchImpl = answering({ order: PLACED });
+      await reportOrder({
+        ...OPTIONS,
+        charged: { amount, currency: "USD" },
+        fetchImpl,
+      });
+      expect(requestBody(fetchImpl).charged.amount).toBe(amount);
+    },
+  );
+
+  it("rejects charged for not_placed", async () => {
+    await rejectsWithoutRequest({
+      status: "not_placed",
+      charged: { amount: "1", currency: "USD" },
+    });
+  });
+
+  it.each([
+    { contentType: "image/png", data: JPEG },
+    { contentType: "image/jpeg", data: PNG },
+    { contentType: "image/gif", data: PNG },
+    { contentType: "image/png", data: Uint8Array.from([0, 1, 2]) },
+    { contentType: "image/png", data: "not base64!" },
+    { contentType: "image/png", data: PNG_BASE64 + "\n" },
+    { contentType: "image/png", data: "AB==" },
+    { contentType: "image/png", data: "" },
+    { contentType: "image/png", data: null },
+    { page: {} },
+    { page: { send: async () => ({}) } },
+    null,
+  ])("rejects invalid screenshot %p", async (screenshot) => {
+    await rejectsWithoutRequest({ screenshot });
+  });
+
+  it.each([false, true])("accepts exactly 2 MiB, base64 %p", async (base64) => {
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    bytes.set(PNG);
+    const fetchImpl = answering({ order: PLACED });
+    await reportOrder({
+      ...OPTIONS,
+      screenshot: {
+        contentType: "image/png",
+        data: base64 ? bytes.toString("base64") : bytes,
+      },
+      fetchImpl,
+    });
+    expect(
+      Buffer.from(requestBody(fetchImpl).screenshot.data, "base64").length,
+    ).toBe(bytes.length);
+  });
+
+  it.each([false, true])(
+    "rejects 2 MiB plus one byte, base64 %p",
+    async (base64) => {
+      const bytes = Buffer.alloc(2 * 1024 * 1024 + 1);
+      bytes.set(PNG);
+      await rejectsWithoutRequest({
+        screenshot: {
+          contentType: "image/png",
+          data: base64 ? bytes.toString("base64") : bytes,
+        },
+      });
+    },
+  );
+
+  it.each([
+    [400, "INVALID_SCREENSHOT", false],
+    [503, "SCREENSHOT_STORAGE_UNAVAILABLE", true],
+    [409, "NOT_AWAITING_ORDER", false],
+    [409, "PURCHASE_ENDED", false],
+  ])("maps %i %s and retryability", async (status, code, retryable) => {
+    await expect(
+      reportOrder({
+        ...OPTIONS,
+        fetchImpl: answering({ code, retryable }, status),
+      }),
+    ).rejects.toMatchObject({ status, code: code.toLowerCase(), retryable });
+  });
+
+  it.each([
+    { charged: undefined },
+    { screenshot: undefined },
+    {
+      charged: {
+        amount: "0",
+        currency: "USD",
+        matchesPaymentCurrency: true,
+        exceedsAuthorized: false,
+      },
+    },
+    {
+      charged: {
+        amount: "1",
+        currency: "USD",
+        matchesPaymentCurrency: false,
+        exceedsAuthorized: false,
+      },
+    },
+    {
+      charged: {
+        amount: "1",
+        currency: "USD",
+        matchesPaymentCurrency: true,
+        exceedsAuthorized: null,
+      },
+    },
+    { screenshot: { contentType: "image/png", bytes: 1, sha256: "bad" } },
+    {
+      screenshot: {
+        contentType: "image/png",
+        bytes: 2 * 1024 * 1024 + 1,
+        sha256: "a".repeat(64),
+      },
+    },
+    {
+      screenshot: {
+        contentType: "image/png",
+        bytes: 1.5,
+        sha256: "a".repeat(64),
+      },
+    },
+    {
+      screenshot: {
+        contentType: "image/gif",
+        bytes: 1,
+        sha256: "a".repeat(64),
+      },
+    },
+  ])("rejects invalid stored charged or screenshot %p", async (extra) => {
+    await expect(
+      reportOrder({
+        ...OPTIONS,
+        fetchImpl: answering({ order: { ...PLACED, ...extra } }),
+      }),
+    ).rejects.toThrow("Order report returned an invalid response");
+  });
+});
+
+it("rejects the unreleased legacy report names without a request", async () => {
+  await rejectsWithoutRequest({
+    status: undefined,
+    orderNumber: undefined,
+    outcome: "placed",
+    merchantOrderRef: "ORDER-123",
+  });
+});
+
+it.each([undefined, "true", 1, null])(
+  "does not invent retryability from %p",
+  async (retryable) => {
+    const error = await reportOrder({
+      ...OPTIONS,
+      fetchImpl: answering({ code: "INVALID_REPORT", retryable }, 400),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RelayHttpError);
+    expect(error).not.toHaveProperty("retryable");
+  },
+);

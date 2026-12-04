@@ -32,18 +32,57 @@ After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `Chal
 ## Report the order
 
 A relay at add-card does not mean the purchase was charged.
-Call `reportOrder({ baseUrl, apiKey, transactionId, outcome: "placed", merchantOrderRef })`
-after the merchant's confirmation page shows an order number.
-Use that number as `merchantOrderRef`. It must not be blank.
-Call `reportOrder({ baseUrl, apiKey, transactionId, outcome: "not_placed" })`
-only after you know no order exists.
-Resolves `{ outcome, merchantOrderRef, reportedAt }` from the stored order.
-`not_placed` can return a null reference. `reportedAt` is an ISO timestamp.
-Until reported, the purchase stays in progress.
-After the backend's timeout, it reads outcome unknown.
+After the merchant's confirmation shows an order number, report it:
+
+```ts
+import { reportOrder } from "@sapiom/browser-pay";
+
+const order = await reportOrder({
+  baseUrl,
+  apiKey,
+  transactionId,
+  status: "placed",
+  orderNumber: "ORDER-123",
+  charged: { amount: "19.95", currency: "EUR" }, // Optional actual charge.
+  screenshot: { page }, // Optional Playwright page or page-scoped CDP session.
+  signal: AbortSignal.timeout(25_000),
+});
+await reportOrder({ baseUrl, apiKey, transactionId, status: "not_placed" });
+```
+
+Use `not_placed` only after you know no order exists. It keeps the purchase in progress.
+`placed` requires a trimmed, non-blank `orderNumber` of at most 128 characters.
+`charged` is optional and only valid with `placed`. Use a positive decimal string
+(up to 12 integer and 4 fractional digits) and a three-letter uppercase ISO 4217 currency.
+A different currency is accepted with `matchesPaymentCurrency: false` and
+`exceedsAuthorized: null`. The same currency reports whether the amount exceeds
+the authorization. Reporting changes no spend, budget, or amount label.
+The result is `{ status, orderNumber, charged, screenshot, reportedAt }`.
+`orderNumber`, `charged`, and `screenshot` can be null. `reportedAt` is an ISO timestamp.
+`charged` includes `amount`, `currency`, `matchesPaymentCurrency`, and `exceedsAuthorized`.
+`screenshot` includes only `contentType`, `bytes`, and `sha256`, never a storage key.
+
+Capture ONLY the merchant's order confirmation page after the order number shows.
+Never capture the payment form or any page with card fields.
+Sapiom does not OCR or scrub pixels. Confirmation pages normally show only a masked card.
+Accepts PNG/JPEG up to 2 MiB. The SDK does not re-encode images or strip metadata; the backend strips image metadata.
+The tenant reads the image through `GET /v1/transactions/:id/order/screenshot`.
+
+For existing bytes, pass `screenshot: { contentType: "image/png", data }` with
+`Uint8Array`, `Buffer`, or canonical base64 `data`. JPEG uses `"image/jpeg"`.
+`{ page }` captures the visible viewport as PNG. For a CDP connection, pass
+`{ page: connection, sessionId }` for the selected page session.
+Invalid reports or screenshots throw `TypeError` before any HTTP request.
+One report is stored per purchase. Identical repeats return the first stored answer;
+changes return HTTP 409 `report_conflict`. Corrections require a human in the dashboard.
+Reports are not retried automatically. HTTP failures throw `RelayHttpError` with
+`status`, sanitized lowercase `code`, and `retryable` when the server supplies it.
+Screenshot failures include `invalid_screenshot` and `screenshot_storage_unavailable`.
+The latter is retryable and records nothing.
+After two hours without a report, the purchase reads outcome unknown.
+A late `placed` report changes it to paid.
 Never retry Place order on silence. Check the merchant's order history and stop for the human.
-Pass `signal: AbortSignal.timeout(25_000)` to bound the report call, as with the relay.
-Reports are not retried automatically. HTTP failures throw `RelayHttpError` with `status` and sanitized `code`.
+The former `outcome` and `merchantOrderRef` names were unreleased and have no aliases.
 
 ## Relay contract
 

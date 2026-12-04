@@ -1,3 +1,9 @@
+import { isRecord } from "./guards.js";
+import {
+  prepareOrderScreenshot,
+  MAX_SCREENSHOT_BYTES,
+  type OrderScreenshot,
+} from "./order-screenshot.js";
 import {
   assertCredentialMayTravel,
   credentialFetch,
@@ -58,11 +64,13 @@ const ROUTER_STATUS = new Set([502, 503, 504]);
 export class RelayHttpError extends Error {
   readonly status: number;
   readonly code?: string;
-  constructor(status: number, code?: string) {
+  readonly retryable?: boolean;
+  constructor(status: number, code?: string, retryable?: boolean) {
     super(`Payment relay failed (HTTP ${status})`);
     this.name = "RelayHttpError";
     this.status = status;
     if (code !== undefined) this.code = code;
+    if (retryable !== undefined) this.retryable = retryable;
   }
 }
 
@@ -261,53 +269,160 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
   };
 }
 
-type OrderReportRequest =
-  | { outcome: "placed"; merchantOrderRef: string }
-  | { outcome: "not_placed"; merchantOrderRef?: string };
+export interface OrderCharged {
+  amount: string;
+  currency: string;
+}
 
-export type ReportOrderResult =
-  | { outcome: "placed"; merchantOrderRef: string; reportedAt: string }
-  | {
-      outcome: "not_placed";
-      merchantOrderRef: string | null;
-      reportedAt: string;
-    };
+export interface ReportOrderResult {
+  status: "placed" | "not_placed";
+  orderNumber: string | null;
+  charged:
+    | (OrderCharged & {
+        matchesPaymentCurrency: boolean;
+        exceedsAuthorized: boolean | null;
+      })
+    | null;
+  screenshot: {
+    contentType: "image/png" | "image/jpeg";
+    bytes: number;
+    sha256: string;
+  } | null;
+  reportedAt: string;
+}
 
 export type ReportOrderOptions = HttpRelayOptions &
-  RelayCallOptions &
-  OrderReportRequest;
+  RelayCallOptions & {
+    screenshot?: OrderScreenshot;
+  } & (
+    | { status: "placed"; orderNumber: string; charged?: OrderCharged }
+    | { status: "not_placed"; orderNumber?: string; charged?: never }
+  );
 
-function isOrderReport(value: unknown): value is OrderReportRequest {
-  if (typeof value !== "object" || value === null) return false;
-  const { outcome, merchantOrderRef } = value as Record<string, unknown>;
-  if (outcome !== "placed" && outcome !== "not_placed") return false;
-  if (merchantOrderRef !== undefined && typeof merchantOrderRef !== "string") {
-    return false;
-  }
+function validOrderNumber(value: unknown): value is string {
   return (
-    outcome === "not_placed" ||
-    (typeof merchantOrderRef === "string" && merchantOrderRef.trim() !== "")
+    typeof value === "string" &&
+    value.trim().length <= 128 &&
+    !/\0|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
+      value,
+    )
   );
 }
 
-/** Reports a known merchant order outcome. Pass a signal to bound the call. */
+function validCharged(value: unknown): value is OrderCharged {
+  return (
+    isRecord(value) &&
+    typeof value.amount === "string" &&
+    /^\d{1,12}(\.\d{1,4})?$/.test(value.amount) &&
+    Number(value.amount) > 0 &&
+    typeof value.currency === "string" &&
+    /^[A-Z]{3}$/.test(value.currency)
+  );
+}
+
+function parseOrderResult(value: unknown): ReportOrderResult {
+  const invalid = () =>
+    new TypeError("Order report returned an invalid response");
+  if (!isRecord(value) || !isRecord(value.order)) throw invalid();
+  const { status, orderNumber, charged, screenshot, reportedAt } = value.order;
+  if (
+    (status !== "placed" && status !== "not_placed") ||
+    !(orderNumber === null || validOrderNumber(orderNumber)) ||
+    (status === "placed" &&
+      (orderNumber === null || orderNumber.trim() === "")) ||
+    typeof reportedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      reportedAt,
+    ) ||
+    !Number.isFinite(Date.parse(reportedAt))
+  )
+    throw invalid();
+  let parsedCharged: ReportOrderResult["charged"] = null;
+  if (charged !== null) {
+    if (
+      !validCharged(charged) ||
+      !isRecord(charged) ||
+      status !== "placed" ||
+      typeof charged.matchesPaymentCurrency !== "boolean" ||
+      (charged.matchesPaymentCurrency
+        ? typeof charged.exceedsAuthorized !== "boolean"
+        : charged.exceedsAuthorized !== null)
+    )
+      throw invalid();
+    parsedCharged = {
+      amount: charged.amount,
+      currency: charged.currency,
+      matchesPaymentCurrency: charged.matchesPaymentCurrency,
+      exceedsAuthorized: charged.exceedsAuthorized as boolean | null,
+    };
+  }
+  let parsedScreenshot: ReportOrderResult["screenshot"] = null;
+  if (screenshot !== null) {
+    if (
+      !isRecord(screenshot) ||
+      (screenshot.contentType !== "image/png" &&
+        screenshot.contentType !== "image/jpeg") ||
+      typeof screenshot.bytes !== "number" ||
+      !Number.isInteger(screenshot.bytes) ||
+      screenshot.bytes <= 0 ||
+      screenshot.bytes > MAX_SCREENSHOT_BYTES ||
+      typeof screenshot.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(screenshot.sha256)
+    )
+      throw invalid();
+    parsedScreenshot = {
+      contentType: screenshot.contentType,
+      bytes: screenshot.bytes,
+      sha256: screenshot.sha256,
+    };
+  }
+  return {
+    status,
+    orderNumber,
+    charged: parsedCharged,
+    screenshot: parsedScreenshot,
+    reportedAt,
+  };
+}
+
+/** Reports a known merchant order status. Pass a signal to bound the HTTP call. */
 export async function reportOrder(
   options: ReportOrderOptions,
 ): Promise<ReportOrderResult> {
-  if (!isOrderReport(options)) {
-    throw new TypeError(
-      "Order report requires placed with a non-empty merchantOrderRef, or not_placed",
-    );
-  }
+  if (
+    !isRecord(options) ||
+    (options.status !== "placed" && options.status !== "not_placed") ||
+    (options.orderNumber !== undefined &&
+      !validOrderNumber(options.orderNumber)) ||
+    (options.status === "placed" &&
+      (!validOrderNumber(options.orderNumber) ||
+        !options.orderNumber.trim())) ||
+    (options.charged !== undefined &&
+      (options.status !== "placed" || !validCharged(options.charged)))
+  )
+    throw new TypeError("Invalid order report");
   const config = requireHttpOptions(options);
+  const screenshot =
+    options.screenshot === undefined
+      ? undefined
+      : await prepareOrderScreenshot(options.screenshot);
   const { status, text } = await postTransaction(
     config,
     "order",
     {
-      outcome: options.outcome,
-      ...(options.merchantOrderRef !== undefined
-        ? { merchantOrderRef: options.merchantOrderRef }
+      status: options.status,
+      ...(options.orderNumber !== undefined
+        ? { orderNumber: options.orderNumber.trim() }
         : {}),
+      ...(options.charged !== undefined
+        ? {
+            charged: {
+              amount: options.charged.amount,
+              currency: options.charged.currency,
+            },
+          }
+        : {}),
+      ...(screenshot !== undefined ? { screenshot } : {}),
     },
     options.signal,
     true,
@@ -320,10 +435,7 @@ export async function reportOrder(
     // Response text can contain credentials and must not reach errors.
   }
   if (status !== 200) {
-    const code =
-      typeof parsed === "object" && parsed !== null && "code" in parsed
-        ? parsed.code
-        : undefined;
+    const code = isRecord(parsed) ? parsed.code : undefined;
     throw new RelayHttpError(
       status,
       typeof code === "string" &&
@@ -331,40 +443,10 @@ export async function reportOrder(
         (/^[a-z]+(_[a-z]+)*$/.test(code) || /^[A-Z]+(_[A-Z]+)*$/.test(code))
         ? code.toLowerCase()
         : "unrecognized",
+      isRecord(parsed) && typeof parsed.retryable === "boolean"
+        ? parsed.retryable
+        : undefined,
     );
   }
-  const order =
-    typeof parsed === "object" && parsed !== null && "order" in parsed
-      ? parsed.order
-      : undefined;
-  if (typeof order !== "object" || order === null) {
-    throw new TypeError("Order report returned an invalid response");
-  }
-  const { outcome, merchantOrderRef, reportedAt } = order as Record<
-    string,
-    unknown
-  >;
-  if (
-    typeof reportedAt !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-      reportedAt,
-    ) ||
-    !Number.isFinite(Date.parse(reportedAt))
-  ) {
-    throw new TypeError("Order report returned an invalid response");
-  }
-  if (
-    outcome === "placed" &&
-    typeof merchantOrderRef === "string" &&
-    merchantOrderRef.trim() !== ""
-  ) {
-    return { outcome, merchantOrderRef, reportedAt };
-  }
-  if (
-    outcome === "not_placed" &&
-    (typeof merchantOrderRef === "string" || merchantOrderRef === null)
-  ) {
-    return { outcome, merchantOrderRef, reportedAt };
-  }
-  throw new TypeError("Order report returned an invalid response");
+  return parseOrderResult(parsed);
 }
