@@ -1,4 +1,7 @@
 import { existsSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { resolve } from "node:path";
+import { promisify } from "node:util";
 import { chromium, type Browser, type Page } from "playwright";
 import { ElementNotFoundError, findInFrames, type FrameLike } from "./index";
 
@@ -27,6 +30,51 @@ const executablePath = [
   afterEach(async () => {
     await page?.close();
   });
+
+  test("finds buttons, radios and iframe controls from source under tsx", async () => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "--eval",
+        `
+          import assert from "node:assert/strict";
+          import { chromium } from "playwright";
+          import { findInFrames } from "./src/index.ts";
+          const browser = await chromium.launch({
+            executablePath: process.env.SERIALIZATION_CHROME_PATH,
+            headless: true,
+          });
+          try {
+            const page = await browser.newPage();
+            await page.setContent('<button id="button">Continue</button>' +
+              '<label><input id="radio" type="radio"> Pay in euros</label>' +
+              '<iframe style="padding:12px;transform:rotate(10deg)"></iframe>');
+            await page.frames()[1].setContent('<button id="iframe">In frame</button>');
+            const ids = [];
+            for (const [role, name] of [
+              ["button", "Continue"], ["radio", "Pay in euros"], ["button", "In frame"],
+            ]) {
+              const found = await findInFrames(page, { role, name, timeoutMs: 1500 });
+              ids.push(await found.getAttribute("id"));
+            }
+            assert.deepEqual(ids, ["button", "radio", "iframe"]);
+            console.log(JSON.stringify(ids));
+          } finally {
+            await browser.close();
+          }
+        `,
+      ],
+      {
+        cwd: resolve(__dirname, ".."),
+        env: { ...process.env, SERIALIZATION_CHROME_PATH: executablePath },
+        timeout: 15_000,
+      },
+    );
+    expect(JSON.parse(stdout)).toEqual(["button", "radio", "iframe"]);
+  }, 20_000);
 
   test("finds a button two frames deep without clicking", async () => {
     await page.setContent("<iframe></iframe>");
