@@ -13,6 +13,81 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
+## Before Place order
+
+Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
+It returns a visible, enabled candidate whose centre hit, by Chrome's own geometry
+and hit test through every frame, including OOPIFs, lands on the candidate or a
+non-interactive, non-embedded descendant.
+It does not run or inspect page script, so script that cancels or stops events
+is out of scope, as is anything inside a closed shadow root, which page script
+cannot see, and a role or disabled state that a custom element sets only through
+ElementInternals, which are not attributes.
+Embedded, disabled, covered, clipped, or pointer-blocked matches are skipped
+in DOM/frame order, within one deadline.
+Without Chrome CDP access, discovery fails closed with `ElementNotFoundError`.
+It never clicks, scrolls, focuses, or dispatches input.
+Read `totalText` from the TOTAL element only, not a paragraph.
+Accept one amount with one currency marker, optionally after one label below.
+Labels are case-insensitive, with optional trailing colon. No other words fit.
+Currency qualifiers such as `US $` or `Canadian dollars` are unsupported.
+A bare `$` passes only when the transaction is in a dollar currency (USD, CAD, AUD, NZD, SGD, HKD and other `$` dollars), and a bare `¥` only for JPY or CNY. A bare symbol never stands in for any other currency; otherwise it is a currency mismatch.
+
+| Total labels         |
+| -------------------- |
+| Total                |
+| Order total          |
+| Grand total          |
+| Total due            |
+| Amount due           |
+| Montant total        |
+| Total TTC            |
+| Total de la commande |
+| Gesamtsumme          |
+| Total a pagar        |
+
+Read `cardText` from the card element only. Its case-insensitive grammar accepts
+an optional brand, optional words below, an optional single colon after the final
+prefix word, masks (`• * · x X . -`), then exactly four trailing ASCII digits.
+Whitespace is allowed. Unlisted words, including expiry/month names, refuse.
+
+| Card prefix            | Allowed values                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------- |
+| Optional brand         | Visa, Mastercard, American Express, Amex, Discover, CB, Carte Bancaire, JCB, Maestro    |
+| Optional words/phrases | card, carte, credit, debit, ending, ending in, ends in, se terminant par, finissant par |
+
+Both fields refuse 13+ Unicode decimal digits, including single space, NBSP,
+narrow NBSP, dash, dot, comma, or apostrophe separators, even without `last4`.
+Mismatch amounts with more than nine integer digits are redacted as `unsupported`.
+Call `assertBeforeSubmit(approved, { totalText, cardText })` with the transaction's
+`purchase.total` and placeholder's `last4`. On mismatch, do not submit.
+Stop for the human. Keep merchant selectors in your own code.
+
+### Placing the order once
+
+Use [place-order-once.ts](examples/place-order-once.ts) with a persistent journal.
+After any non-success at Place order, read order history, report it, and stop for the human.
+Never retry automatically; retry only after explicit human confirmation for that transaction.
+The journal records the attempt before clicking, so a crash blocks the next run.
+A crash can leave a `.lock` directory; inspect history before removing that lock by hand.
+See [amazon-fr.ts](examples/amazon-fr.ts) for a review-first recipe; `PLACE_ORDER=1` enables submission.
+Only a human may set `HUMAN_CONFIRMED_RETRY=<transactionId>` after inspecting history.
+The recipe pauses for 3-D Secure before each click and rejects hidden or competing total/card evidence.
+Pending/error wording or an unconfirmed reference stops for human review; unreadable history returns `historyUnavailable: true`.
+
+### The checkout browser
+
+Start a separate headed Chrome profile, then open the merchant cart in that window.
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$HOME/.sapiom-checkout-chrome" --remote-debugging-port=9222
+```
+
+Use stock `@sapiom/browser-pay` and Playwright on the same `CDP_URL` (default `http://127.0.0.1:9222`).
+Run `npx tsx examples/amazon-fr.ts` from this package with `TRANSACTION_ID`, `INJECTION_REF`, `PLACEHOLDER_NUMBER`, `SAPIOM_API_KEY`, `APPROVED_TOTAL` (for example `13.59`), and `APPROVED_CURRENCY` (`EUR`).
+Complete sign-in, OTP, captcha, and 3-D Secure yourself in the window when requested, then rerun after checking order history.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
@@ -27,7 +102,25 @@ The client key comes only from the browser's own requests to Adyen, never from t
 
 The relay swaps only blobs this browser's secured fields produced. On every page and iframe it arms, the interceptor enables the `Page` and `Runtime` domains and installs the watcher script and its binding in the isolated world `sapiom-adyen-watch`. The script runs before page scripts in new documents; for frames already loaded before attach, `Page.createIsolatedWorld` creates that world and the script runs there too. Page scripts never see the binding, and binding calls from any other execution context are ignored. The script only listens for the `encryption` messages Adyen's secured-field iframes post to the page (a trusted `message` event from a checkoutshopper origin above whose `data` is the JSON string `{ "action": "encryption", "fieldType": …, "numKey": …, "<fieldType>": [{ "type": …, "encryptedFieldName": …, "blob": … }] }`, as adyen-web 6 sends it); it never alters, stops or re-sends them. For each of `encryptedCardNumber`, `encryptedExpiryMonth`, `encryptedExpiryYear` and `encryptedSecurityCode` the interceptor keeps the sha256 hex of the latest blob, hashed as it arrives; the blob itself is not kept. A Pay sends them as `adyen.placeholderBlobHashes`. When any of the four was never observed, the payment fails with `adyen_placeholder_unobserved` and the relay is not asked. Neither blobs nor hashes appear in events or logs.
 
-After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `ChallengeShopper`, the agent completes 3-D Secure in the page; the SDK never drives it. The next `POST` from the same tab to Adyen's own `/sessions/{id}/paymentDetails` for that session is relayed the same way (`adyen-checkout`, the same client key, no card fields), so the relay records the final answer and the page gets it. A merchant's own `/payments/details` (or `/sessions/{id}/paymentDetails` on its origin) on the same origin is sent on by its server, out of the relay's sight: that one request is continued unchanged with CDP's `interceptResponse`, the page gets its answer unchanged, and only a final code is posted to `POST /v1/transactions/{transactionId}/payment/adyen/result` with `x-api-key` and `{ "injectionRef", "resultCode", "pspReference"? }` through the optional `PaymentRelay.adyenResult`, then emitted as `adyen_result` with `resultCode`, the page's HTTP `status` and `reported`. `reported` is `false` when the backend refuses, answers `pending` (it did not accept the result), the call fails or outlasts `attemptTimeoutMs`, or the relay has no `adyenResult`; the page is never affected, and the answer's body is never logged or put in an event. Challenges are tracked per tab and checkout, with each details call bound to the challenge that admitted it; a stale answer cannot close a newer challenge. Only `Authorised`, `Refused`, `Error` and `Cancelled` close a challenge; `Pending`, `Received`, action codes and unknown answers leave it open for a later details call. Merchant details watches follow same-origin HTTP redirects to the final response, including when a redirect changes the method to `GET`; redirect bodies are not read or reported. A hop to another origin drops the watch and takes the ordinary request path. Each challenged payment's final merchant answer is reported once, and a final answer to another payment closes none. A details call with no open challenge, from another tab, or once `detach()` starts, goes on untouched; `detach()` waits for an answer that already paused. A challenging Pay answer Chrome refused to hand the page opens no challenge; one whose hand-off Chrome never confirmed may have reached the page and opens one. Both emit `relayed_unfulfilled`. If no details answer comes, nothing more is reported.
+After a payment the relay answered `RedirectShopper`, `IdentifyShopper` or `ChallengeShopper`, the buyer completes 3-D Secure in the page; the SDK never drives it. The next `POST` from the same tab to Adyen's own `/sessions/{id}/paymentDetails` for that session is relayed the same way (`adyen-checkout`, the same client key, no card fields), so the relay records the final answer and the page gets it. A merchant's own `/payments/details` (or `/sessions/{id}/paymentDetails` on its origin) on the same origin is sent on by its server, out of the relay's sight: that one request is continued unchanged with CDP's `interceptResponse`, the page gets its answer unchanged, and only a final code is posted to `POST /v1/transactions/{transactionId}/payment/adyen/result` with `x-api-key` and `{ "injectionRef", "resultCode", "pspReference"? }` through the optional `PaymentRelay.adyenResult`, then emitted as `adyen_result` with `resultCode`, the page's HTTP `status` and `reported`. `reported` is `false` when the backend refuses, answers `pending` (it did not accept the result), the call fails or outlasts `attemptTimeoutMs`, or the relay has no `adyenResult`; the page is never affected, and the answer's body is never logged or put in an event. Challenges are tracked per tab and checkout, with each details call bound to the challenge that admitted it; a stale answer cannot close a newer challenge. Only `Authorised`, `Refused`, `Error` and `Cancelled` close a challenge; `Pending`, `Received`, action codes and unknown answers leave it open for a later details call. Merchant details watches follow same-origin HTTP redirects to the final response, including when a redirect changes the method to `GET`; redirect bodies are not read or reported. A hop to another origin drops the watch and takes the ordinary request path. Each challenged payment's final merchant answer is reported once, and a final answer to another payment closes none. A details call with no open challenge, from another tab, or once `detach()` starts, goes on untouched; `detach()` waits for an answer that already paused. A challenging Pay answer Chrome refused to hand the page opens no challenge; one whose hand-off Chrome never confirmed may have reached the page and opens one. Both emit `relayed_unfulfilled`. If no details answer comes, nothing more is reported.
+
+## 3-D Secure challenges
+
+Browser Pay observes urlencoded or no-content-type form POSTs to any ACS. Field names are case-insensitive.
+`challenge` starts on `creq` (3DS2) or `PaReq` (3DS1). Its `origin` is the ACS origin.
+`challenge_ended` follows `cres` or `PaRes`. Its `origin` is the notification origin.
+Each page has an independent challenge and deadline. Optional `pageId` is its top-level CDP target ID, captured at receipt; absent if unknown.
+State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.
+An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing.
+On `challenge`, stop driving the page and hand the headed window to the buyer.
+For a managed session, hand over its live view. Never read or type the code.
+Wait for `challenge_ended`, then read the page's result. It does not confirm payment.
+`challenge_timeout` covers a missing response or failed response continuation. `challengeTimeoutMs` defaults to 600,000 ms.
+A response received before the deadline wins if its continuation succeeds; timeout delivery waits for that result.
+A failed continuation retains the original deadline. Each delivered challenge has one terminal event while attached and connected.
+Detach or CDP disconnect clears observations and timers without further lifecycle events. Timers do not keep Node alive.
+Timeout `origin` is the ACS origin. Never press Pay again or retry after this event.
+Check the merchant's order history and stop for the human.
 
 ## Relay contract
 
