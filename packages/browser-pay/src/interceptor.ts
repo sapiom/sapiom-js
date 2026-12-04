@@ -1,3 +1,6 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import { classifyBlockedPage, type BlockedPageKind } from "./blocked-page.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -71,6 +74,8 @@ export interface AttachOptions {
   attemptTimeoutMs?: number;
   /** Defaults to a logger that discards every line. */
   logger?: PayLogger;
+  /** Opt in to blocked-page HTML evidence, with held numbers masked. */
+  diagnostics?: { dir: string };
 }
 
 export type FailureReason =
@@ -125,6 +130,13 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * included.
  */
 export type InterceptorEvent =
+  | {
+      type: "blocked_page";
+      origin: string;
+      kind: BlockedPageKind;
+      path?: string;
+    }
+  | { type: "headless_browser"; product: string }
   | { type: "paused"; url: string; method: string; targetType: string }
   | { type: "relayed"; url: string; status: number }
   | { type: "relayed_unfulfilled"; url: string; status: number }
@@ -316,6 +328,11 @@ interface Session {
   fetchEnabled: boolean;
 }
 
+interface DiagnosticPage {
+  mainFrameId: string;
+  documents: Map<string, { frameId: string; origin: string }>;
+}
+
 // Blank frames stay armed. Disarming about:blank and arming again on the
 // next URL drops the navigation that leaves the blank document.
 function shouldArm(session: Session): boolean {
@@ -427,6 +444,8 @@ export async function attachInterceptor(
 }
 
 class PaymentInterceptor {
+  private readonly diagnosticPages = new Map<string, DiagnosticPage>();
+  private lastDiagnosticTimestamp = 0;
   private readonly sessions = new Map<string, Session>();
   private readonly byTarget = new Map<string, Session>();
   private readonly enabledSessions = new Set<string>();
@@ -484,6 +503,7 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
+    if (this.options.diagnostics) void this.detectHeadlessBrowser();
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -515,10 +535,15 @@ class PaymentInterceptor {
       this.onTargetInfoChanged(event);
     } else if (event.method === "Network.requestWillBeSent") {
       this.onRequestWillBeSent(event);
+    } else if (event.method === "Page.frameNavigated") {
+      this.onDiagnosticFrame(event);
+    } else if (event.method === "Network.responseReceived") {
+      this.onDiagnosticResponse(event);
     } else if (
       event.method === "Network.loadingFinished" ||
       event.method === "Network.loadingFailed"
     ) {
+      this.onDiagnosticCompletion(event);
       this.onNetworkCompletion(event);
     } else if (event.method === "Runtime.bindingCalled") {
       this.onBindingCalled(event);
@@ -550,6 +575,14 @@ class PaymentInterceptor {
       fetchEnabled: false,
       ...(event.sessionId ? { parentSessionId: event.sessionId } : {}),
     });
+    if (this.options.diagnostics && info.type === "page" && !event.sessionId) {
+      const page: DiagnosticPage = {
+        mainFrameId: info.targetId,
+        documents: new Map(),
+      };
+      this.diagnosticPages.set(sessionId, page);
+      void this.enableDiagnostics(sessionId, page);
+    }
     const arm = (async () => {
       if (info.type === "page" || info.type === "iframe") {
         await this.autoAttachChildren(sessionId);
@@ -568,6 +601,7 @@ class PaymentInterceptor {
     const session = this.sessions.get(sessionId);
     if (!session) return;
     this.sessions.delete(sessionId);
+    this.diagnosticPages.delete(sessionId);
     this.enabledSessions.delete(sessionId);
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
@@ -1716,6 +1750,7 @@ class PaymentInterceptor {
     this.closed = true;
     this.buffering = false;
     this.backlog = null;
+    this.diagnosticPages.clear();
     this.adyenDetailsWatches.clear();
     for (const flight of this.relayFlights.values()) flight.controller.abort();
     await this.drainInflight();
@@ -1749,10 +1784,157 @@ class PaymentInterceptor {
     };
   }
 
-  // Callers pass the raw request URL. It is cut to the origin here, once, so
-  // no event leaves with a path, query, or held number.
+  private async detectHeadlessBrowser(): Promise<void> {
+    try {
+      const version = await this.connection.send("Browser.getVersion");
+      if (!isRecord(version) || this.closed) return;
+      const product =
+        typeof version.product === "string" ? version.product : "";
+      const userAgent =
+        typeof version.userAgent === "string" ? version.userAgent : "";
+      if (
+        product.includes("HeadlessChrome") ||
+        userAgent.includes("HeadlessChrome")
+      ) {
+        this.emit({
+          type: "headless_browser",
+          product: redactHeld(product, this.number).replace(/\d{13,}/g, "••••"),
+        });
+      }
+    } catch {
+      this.warn("diagnostics step failed");
+    }
+  }
+
+  private async enableDiagnostics(
+    sessionId: string,
+    page: DiagnosticPage,
+  ): Promise<void> {
+    try {
+      await this.connection.send("Network.enable", {}, sessionId);
+      const tree = await this.connection.send(
+        "Page.getFrameTree",
+        {},
+        sessionId,
+      );
+      if (
+        isRecord(tree) &&
+        isRecord(tree.frameTree) &&
+        isRecord(tree.frameTree.frame) &&
+        typeof tree.frameTree.frame.id === "string"
+      ) {
+        page.mainFrameId = tree.frameTree.frame.id;
+      }
+    } catch {
+      this.warn("diagnostics step failed");
+    }
+  }
+
+  private onDiagnosticFrame(event: CdpEvent): void {
+    const page = this.diagnosticPages.get(event.sessionId ?? "");
+    const frame = event.params.frame;
+    if (
+      page &&
+      isRecord(frame) &&
+      !frame.parentId &&
+      typeof frame.id === "string"
+    ) {
+      page.mainFrameId = frame.id;
+    }
+  }
+
+  private onDiagnosticResponse(event: CdpEvent): void {
+    const page = this.diagnosticPages.get(event.sessionId ?? "");
+    const { requestId, type, frameId, response } = event.params;
+    if (
+      !page ||
+      type !== "Document" ||
+      typeof requestId !== "string" ||
+      typeof frameId !== "string" ||
+      !isRecord(response) ||
+      typeof response.url !== "string"
+    )
+      return;
+    page.documents.set(requestId, {
+      frameId,
+      origin: eventUrl(response.url, this.number),
+    });
+  }
+
+  private onDiagnosticCompletion(event: CdpEvent): void {
+    const sessionId = event.sessionId ?? "";
+    const page = this.diagnosticPages.get(sessionId);
+    const requestId = readStringField(event.params, "requestId");
+    if (!page || !requestId) return;
+    const document = page.documents.get(requestId);
+    page.documents.delete(requestId);
+    if (
+      event.method !== "Network.loadingFinished" ||
+      document?.frameId !== page.mainFrameId
+    )
+      return;
+    // Network bodies are available only after loading; this never pauses Fetch.
+    void this.readDiagnosticBody(sessionId, requestId, document.origin);
+  }
+
+  private async readDiagnosticBody(
+    sessionId: string,
+    requestId: string,
+    origin: string,
+  ): Promise<void> {
+    try {
+      const response = await this.connection.send(
+        "Network.getResponseBody",
+        { requestId },
+        sessionId,
+      );
+      if (!isRecord(response) || typeof response.body !== "string")
+        throw new Error();
+      if (this.closed || !this.diagnosticPages.has(sessionId)) return;
+      const html =
+        response.base64Encoded === true
+          ? Buffer.from(response.body, "base64").toString("utf8")
+          : response.body;
+      const kind = classifyBlockedPage(html);
+      if (!kind) return;
+      let path: string | undefined;
+      try {
+        const dir = this.options.diagnostics!.dir;
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        this.lastDiagnosticTimestamp = Math.max(
+          Date.now(),
+          this.lastDiagnosticTimestamp + 1,
+        );
+        const destination = resolve(
+          dir,
+          `blocked-${this.lastDiagnosticTimestamp}-${kind}.html`,
+        );
+        const masked = redactHeld(html, this.number).replace(
+          /\d{13,}/g,
+          (digits) => "•".repeat(digits.length),
+        );
+        await writeFile(destination, masked, { mode: 0o600, flag: "wx" });
+        path = destination;
+      } catch {
+        this.warn("diagnostics step failed");
+      }
+      if (!this.closed)
+        this.emit({
+          type: "blocked_page",
+          origin,
+          kind,
+          ...(path ? { path } : {}),
+        });
+    } catch {
+      this.warn("diagnostics step failed");
+    }
+  }
+
   private emit(event: InterceptorEvent): void {
-    const safe = { ...event, url: eventUrl(event.url, this.number) };
+    const safe =
+      "url" in event
+        ? { ...event, url: eventUrl(event.url, this.number) }
+        : event;
     if (this.buffering && this.backlog) {
       this.backlog.push(safe);
       return;
@@ -2320,9 +2502,6 @@ async function armFetch(
 ): Promise<Error | undefined> {
   if (session.fetchEnabled) return;
   try {
-    await connection
-      .send("Network.enable", {}, session.sessionId)
-      .catch(() => {});
     await connection.send(
       "Fetch.enable",
       { patterns: [{ urlPattern: "*", requestStage: "Request" }] },

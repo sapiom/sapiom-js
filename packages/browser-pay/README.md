@@ -13,6 +13,15 @@ Browser Pay for Sapiom Pay. The agent types a governance placeholder into checko
 
 An agent that gives up before paying cancels the purchase, which revokes the placeholder: a UCP checkout with `POST /v1/transactions/{transactionId}/ucp/checkout/cancel`, a browser-checkout purchase with `POST /v1/transactions/{transactionId}/cancel`. The browser-checkout cancel answers 409 `card_relayed` once the card was relayed; the payment is spent, and the agent completes the transaction instead.
 
+## Diagnostics
+
+Opt in with `attachInterceptor(target, { ...options, diagnostics: { dir } })`.
+`blocked_page` reports the origin and kind (`anti_bot`, `captcha`, `challenge`).
+Only matching main-page response HTML is saved in `dir` (0700), as `blocked-<timestamp>-<kind>.html` (0600); `path` names the saved file.
+Held placeholder forms and runs of 13 or more digits are masked. Diagnostics never save or log request bodies, request or response headers, or cookies.
+Diagnostics also emit `headless_browser` when Chrome reports `HeadlessChrome`. Use plain headed Chrome for purchases.
+A `blocked_page` after Place order means the outcome is **unknown**. Check order history; never retry the order.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.

@@ -1,4 +1,6 @@
 export { attachInterceptor } from "./interceptor.js";
+export { classifyBlockedPage } from "./blocked-page.js";
+export type { BlockedPageKind } from "./blocked-page.js";
 export type {
   AttachOptions,
   FailureReason,
