@@ -15,7 +15,7 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 ## Typing the card
 
-The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
+The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry. Read each field's value back after typing and retype it if it differs: Shopify's expiry mask can drop digits typed quickly, and a checkout with a bad expiry sends no card request, so Pay just hangs.
 
 ## Adyen secured fields
 
@@ -195,4 +195,4 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check.
 
-`examples/attach.ts` is the agent-side script. It is not published.
+`examples/attach.ts` is the agent-side script. Set `CDP_URL` to attach to the Chrome you started above; without it the script opens a headed Sapiom managed browser. It is not published.
