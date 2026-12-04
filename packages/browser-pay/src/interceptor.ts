@@ -537,6 +537,10 @@ class PaymentInterceptor {
     if (!params) return;
     const sessionId = params.sessionId;
     const info = params.targetInfo;
+    if (this.byTarget.get(info.targetId)?.sessionId === sessionId) {
+      void this.resumeIfWaiting(sessionId, params.waitingForDebugger);
+      return;
+    }
     if (this.byTarget.has(info.targetId)) {
       // setAutoAttach already owns this target. A second session would pause
       // every request twice.
@@ -932,10 +936,15 @@ class PaymentInterceptor {
         { type: info.type, url: info.url },
       );
       const sessionId = readAttachedSessionId(attached);
-      if (!sessionId || this.sessions.has(sessionId)) continue;
+      if (!sessionId) continue;
       const parentSessionId =
         parents.get(info.targetId) ??
         (pages.length === 1 ? pages[0].sessionId : undefined);
+      const existing = this.sessions.get(sessionId);
+      if (existing) {
+        existing.parentSessionId ??= parentSessionId;
+        continue;
+      }
       const session = this.trackSession({
         sessionId,
         targetId: info.targetId,
@@ -1055,12 +1064,13 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
-    const blobHashes =
-      this.adyenBlobHashes.get(this.pageOf(entry.sessionId)) ??
-      new Map<AdyenEncryptedField, string>();
     const adyen =
       read.kind === "miss" &&
-      adyenPayCandidate(read.body, blobHashes.values(), request.url);
+      adyenPayCandidate(
+        read.body,
+        this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
+        request.url,
+      );
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" && !adyen && !redirectWatch
@@ -1161,7 +1171,9 @@ class PaymentInterceptor {
         ) {
           return { action: "fail", reason: "destination_not_allowed" };
         }
-        const blobs = placeholderBlobHashes(blobHashes);
+        const blobs = placeholderBlobHashes(
+          this.adyenBlobHashes.get(this.pageOf(entry.sessionId)) ?? new Map(),
+        );
         // The body's ciphertexts must be exactly the four observed ones, each
         // in raw bytes the relay can swap without re-encoding the body.
         const { raw, swappable } = bodyJweHashes(read.body);

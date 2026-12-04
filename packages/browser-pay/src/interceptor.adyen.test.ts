@@ -99,6 +99,8 @@ async function arm(options: {
   frames?: { sessionId: string; url: string }[];
   recoveredFrames?: { sessionId: string; url: string; pageSessionId: string }[];
   existingPages?: number;
+  attachAnnouncement?: "before-reply" | "after-reply";
+  evaluate?: (command: CdpCommand) => unknown;
   answer?: (request: RelayRequest) => Promise<RelayResponse>;
   profileId?: string;
   attemptTimeoutMs?: number;
@@ -114,7 +116,32 @@ async function arm(options: {
   /** Paused requests whose `Fetch.fulfillRequest` the browser never acknowledges. */
   unacknowledged?: string[];
 }): Promise<Harness> {
+  const announced = new Set<string>();
+  const announceFrame = (frame: { sessionId: string; url: string }) => {
+    announced.add(frame.sessionId);
+    stub.emit({
+      method: "Target.attachedToTarget",
+      params: {
+        sessionId: frame.sessionId,
+        waitingForDebugger: false,
+        targetInfo: {
+          targetId: `target-${frame.sessionId}`,
+          type: "iframe",
+          url: frame.url,
+        },
+      },
+    });
+  };
   const stub = await startCdpStub((command) => {
+    if (
+      command.method === "Target.setAutoAttach" &&
+      options.attachAnnouncement === "after-reply"
+    ) {
+      const frame = options.recoveredFrames?.find(
+        (frame) => frame.sessionId === command.sessionId,
+      );
+      if (frame && !announced.has(frame.sessionId)) announceFrame(frame);
+    }
     if (command.method === "Target.getTargets" && options.recoveredFrames) {
       for (let index = 1; index <= (options.existingPages ?? 1); index++) {
         stub.emit({
@@ -142,6 +169,9 @@ async function arm(options: {
       const frame = options.recoveredFrames.find(
         (frame) => `target-${frame.sessionId}` === command.params.targetId,
       );
+      if (frame && options.attachAnnouncement === "before-reply") {
+        announceFrame(frame);
+      }
       return frame ? { sessionId: frame.sessionId } : undefined;
     }
     if (command.method === "Page.getFrameTree" && options.recoveredFrames) {
@@ -179,6 +209,7 @@ async function arm(options: {
       return { body, base64Encoded: false };
     }
     if (command.method !== "Runtime.evaluate") return undefined;
+    if (options.evaluate) return options.evaluate(command);
     if (
       command.params.expression === "location.origin" ||
       (options.recoveredFrames &&
@@ -423,6 +454,99 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     await harness?.stub.close();
     harness = undefined;
   });
+
+  it.each(["location.origin", "location.origin + location.pathname"])(
+    "validates observations arriving while %s is pending",
+    async (expression) => {
+      let release: (() => void) | undefined;
+      harness = await arm({
+        frames: KEY_FRAME,
+        observed: {},
+        evaluate: (command) =>
+          command.params.expression === expression
+            ? new Promise((resolve) => {
+                release = () =>
+                  resolve({ result: { type: "string", value: PAGE_ORIGIN } });
+              })
+            : { result: { type: "string", value: PAGE_ORIGIN } },
+      });
+      pause(harness.stub, "late-observations", ADVANCED);
+      await waitFor(() => release !== undefined, "page read pending");
+      observe(harness.stub, PLACEHOLDER_BLOBS, "frame-number");
+      release!();
+      expect((await settle(harness.stub, "late-observations")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(
+        HASHES,
+      );
+
+      const before = failures(harness).length;
+      release = undefined;
+      pause(harness.stub, "late-unobserved", {
+        ...ADVANCED,
+        rawBody: JSON.stringify(ADVANCED.body).replace(
+          "PLACEHOLDER_NUMBER_BLOB",
+          "UNOBSERVED_NUMBER_BLOB",
+        ),
+      });
+      await waitFor(() => release !== undefined, "second page read pending");
+      release!();
+      expect((await settle(harness.stub, "late-unobserved")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(await nextFailure(harness, before)).toMatchObject({
+        reason: "adyen_placeholder_unobserved",
+      });
+      expect(harness.relayCalls).toHaveLength(1);
+    },
+  );
+
+  it.each(["before-reply", "after-reply"] as const)(
+    "shares recovered iframe observations only with its page (%s)",
+    async (attachAnnouncement) => {
+      harness = await arm({
+        existingPages: 2,
+        recoveredFrames: [
+          {
+            sessionId: "frame-key",
+            url: frameUrl(CLIENT_KEY),
+            pageSessionId: "page-2",
+          },
+        ],
+        attachAnnouncement,
+        observed: {},
+      });
+      observe(harness.stub, PLACEHOLDER_BLOBS, "frame-key");
+      pause(harness.stub, "own-page", ADVANCED, "page-2");
+      expect((await settle(harness.stub, "own-page")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(
+        HASHES,
+      );
+
+      pause(harness.stub, "other-page", ADVANCED, "page-1");
+      expect((await settle(harness.stub, "other-page")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(await nextFailure(harness, 0)).toMatchObject({
+        reason: "adyen_placeholder_unobserved",
+      });
+      expect(harness.relayCalls).toHaveLength(1);
+      for (const method of ["Fetch.enable", "Target.setAutoAttach"]) {
+        expect(
+          harness.stub.commands.filter(
+            (command) =>
+              command.method === method && command.sessionId === "frame-key",
+          ),
+        ).toHaveLength(1);
+      }
+      expect(count(harness.stub.commands, "Target.detachFromTarget")).toBe(0);
+    },
+  );
 
   it("relays H&M's same-origin proceed body with exactly four observed hashes", async () => {
     harness = await arm({ frames: KEY_FRAME });
