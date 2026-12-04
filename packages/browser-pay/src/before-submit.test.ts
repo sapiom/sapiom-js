@@ -29,6 +29,43 @@ function expectRefusal(
 
 describe("checkBeforeSubmit through public exports", () => {
   test.each([
+    ["$13.59", "USD"],
+    ["$13.59", "CAD"],
+    ["$13.59", "AUD"],
+    ["13.59 $", "NZD"],
+    ["¥1,359", "JPY"],
+    ["¥13.59", "CNY"],
+  ])(
+    "bare symbol %s passes for %s, a currency it denotes",
+    (totalText, currency) => {
+      const amount = currency === "JPY" ? "1359" : "13.59";
+      expect(
+        checkBeforeSubmit({ total: { amount, currency } }, { totalText }),
+      ).toEqual({ ok: true });
+    },
+  );
+
+  test.each([
+    ["$13.59", "EUR"],
+    ["$13.59", "GBP"],
+    ["$13.59", "MXN"],
+    ["$13.59", "BRL"],
+    ["$13.59", "JPY"],
+    ["¥13.59", "USD"],
+    ["¥1,359", "KRW"],
+    ["¥13.59", "EUR"],
+  ])(
+    "bare symbol %s is never a wildcard: refused for %s",
+    (totalText, currency) => {
+      expectRefusal(
+        { total: { amount: "13.59", currency } },
+        { totalText },
+        "currency",
+      );
+    },
+  );
+
+  test.each([
     ["13,59 €", "13.59", "EUR"],
     ["€13.59", "13.59", "EUR"],
     ["EUR 13,59", "13.59", "EUR"],

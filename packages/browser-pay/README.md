@@ -23,6 +23,7 @@ Read `totalText` from the TOTAL element only, not a paragraph.
 Accept one amount with one currency marker, optionally after one label below.
 Labels are case-insensitive, with optional trailing colon. No other words fit.
 Currency qualifiers such as `US $` or `Canadian dollars` are unsupported.
+A bare `$` passes only when the transaction is in a dollar currency (USD, CAD, AUD, NZD, SGD, HKD and other `$` dollars), and a bare `¥` only for JPY or CNY. A bare symbol never stands in for any other currency; otherwise it is a currency mismatch.
 
 | Total labels         |
 | -------------------- |
