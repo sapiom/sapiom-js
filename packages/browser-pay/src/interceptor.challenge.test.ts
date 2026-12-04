@@ -807,6 +807,16 @@ describe("passive 3-D Secure challenge handoff", () => {
       { type: "challenge", origin: ACS },
       { type: "challenge_timeout", origin: ACS },
     ]);
+    await waitFor(
+      () =>
+        events.some(
+          (e) =>
+            e.type === "failed" &&
+            e.url === ACS &&
+            e.reason === "unreadable_body",
+        ),
+      "unreadable body failure event",
+    );
     expect(events).toContainEqual({
       type: "failed",
       url: ACS,
