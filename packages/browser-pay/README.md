@@ -24,6 +24,29 @@ Set `approved.last4` to the placeholder's `last4`.
 On a mismatch, do not submit. Stop for the human.
 Keep merchant selectors in your own code.
 
+### Placing the order once
+
+Use [place-order-once.ts](examples/place-order-once.ts) with a persistent journal.
+After any non-success at Place order, read order history, report it, and stop for the human.
+Never retry automatically; retry only after explicit human confirmation for that transaction.
+The journal records the attempt before clicking, so a crash blocks the next run.
+A crash can leave a `.lock` directory; inspect history before removing that lock by hand.
+See [amazon-fr.ts](examples/amazon-fr.ts) for a review-first recipe; `PLACE_ORDER=1` enables submission.
+Only a human may set `HUMAN_CONFIRMED_RETRY=<transactionId>` after inspecting history.
+
+### The checkout browser
+
+Start a separate headed Chrome profile, then open the merchant cart in that window.
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$HOME/.sapiom-checkout-chrome" --remote-debugging-port=9222
+```
+
+Use stock `@sapiom/browser-pay` and Playwright on the same `CDP_URL` (default `http://127.0.0.1:9222`).
+Run `npx tsx examples/amazon-fr.ts` from this package with `TRANSACTION_ID`, `INJECTION_REF`, `PLACEHOLDER_NUMBER`, `SAPIOM_API_KEY`, `APPROVED_TOTAL` (for example `13.59`), and `APPROVED_CURRENCY` (`EUR`).
+Complete sign-in, OTP, captcha, and 3-D Secure yourself in the window when requested, then rerun after checking order history.
+
 ## Typing the card
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
