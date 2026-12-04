@@ -16,11 +16,15 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 ## Before Place order
 
 Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
-It returns the first visible locator without clicking it.
-Read the review page's total and card text before submitting.
+It checks ancestor iframe visibility and returns a locator without clicking.
+Read `totalText` from the TOTAL element only, not a paragraph.
+Use one amount with one currency marker, optionally after a label.
+Labels contain letters, spaces, apostrophes, periods, and an optional colon.
+Signs, extra amounts, and trailing text are unsupported.
+Read `cardText` from the card element only, with one trailing last4.
+Other digits, including expiry dates, are unsupported; PANs are unsafe.
 Call `assertBeforeSubmit(approved, { totalText, cardText })`.
-Set `approved.total` to the transaction's approved `purchase.total`.
-Set `approved.last4` to the placeholder's `last4`.
+Use the transaction's `purchase.total` and placeholder's `last4` in `approved`.
 On a mismatch, do not submit. Stop for the human.
 Keep merchant selectors in your own code.
 

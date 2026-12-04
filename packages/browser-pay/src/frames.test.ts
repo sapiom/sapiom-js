@@ -92,6 +92,45 @@ const executablePath = [
     expect(await (await pending).isVisible()).toBe(true);
   });
 
+  test.each(["display:none", "visibility:hidden"])(
+    "skips hidden ancestor iframe (%s)",
+    async (style) => {
+      await page.setContent(
+        `<iframe style="${style}"></iframe><iframe></iframe>`,
+      );
+      await page.frames()[1].setContent("<iframe></iframe>");
+      await page
+        .frames()[3]
+        .setContent('<button id="hidden">Continue</button>');
+      await page
+        .frames()[2]
+        .setContent('<button id="visible">Continue</button>');
+      const frames = page.frames();
+      const found = await findInFrames(
+        { frames: () => [frames[0], frames[1], frames[3], frames[2]] },
+        { role: "button", name: "Continue", timeoutMs: 1000 },
+      );
+      expect(
+        await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+      ).toBe("visible");
+    },
+  );
+
+  test("enforces deadline while scanning matches", async () => {
+    await page.setContent(
+      '<button aria-label="Continue" style="width:0;height:0;padding:0;border:0;overflow:hidden"></button>'.repeat(
+        1000,
+      ) + "<button>Continue</button>",
+    );
+    await expect(
+      findInFrames(page, {
+        role: "button",
+        name: "Continue",
+        timeoutMs: 20,
+      }),
+    ).rejects.toBeInstanceOf(ElementNotFoundError);
+  });
+
   test("times out with only role and name in the error", async () => {
     await page.setContent("<p>private checkout text</p>");
     await expect(
@@ -101,4 +140,43 @@ const executablePath = [
       findInFrames(page, { role: "button", name: /Missing/i, timeoutMs: 0 }),
     ).rejects.toThrow("button /Missing/i");
   });
+});
+
+describe("findInFrames probe deadlines", () => {
+  test.each(["count", "isVisible", "frameElement", "ownerVisibility"])(
+    "bounds a stalled %s probe",
+    async (stage) => {
+      const stalled = () => new Promise<never>(() => {});
+      const frame = {
+        parentFrame: () =>
+          stage === "frameElement" || stage === "ownerVisibility"
+            ? frame
+            : null,
+        frameElement:
+          stage === "frameElement"
+            ? stalled
+            : async () => ({ isVisible: stalled }),
+        getByRole: () => ({
+          first() {
+            return this;
+          },
+          nth() {
+            return this;
+          },
+          count: stage === "count" ? stalled : async () => 1,
+          isVisible: stage === "isVisible" ? stalled : async () => true,
+        }),
+      };
+      await expect(
+        findInFrames(
+          { frames: () => [frame] },
+          {
+            role: "button",
+            name: "Stalled",
+            timeoutMs: 20,
+          },
+        ),
+      ).rejects.toBeInstanceOf(ElementNotFoundError);
+    },
+  );
 });
