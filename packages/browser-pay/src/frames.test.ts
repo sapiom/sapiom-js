@@ -664,6 +664,92 @@ const executablePath = [
     },
   );
 
+  test.each([
+    [
+      "iframe",
+      '<iframe id="blocked" role="button" aria-label="Continue" style="width:200px;height:60px;border:0" srcdoc="<button>Child</button>"></iframe>',
+    ],
+    [
+      "object",
+      '<object id="blocked" role="button" aria-label="Continue" style="display:block;width:200px;height:60px" type="text/html" data="about:blank"></object>',
+    ],
+    [
+      "embed",
+      '<embed id="blocked" role="button" aria-label="Continue" src="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%22200%22%20height=%2260%22%3E%3Crect%20width=%22200%22%20height=%2260%22%20fill=%22gray%22/%3E%3C/svg%3E" type="image/svg+xml" style="display:block;width:200px;height:60px">',
+    ],
+  ])(
+    "rejects matching embedded candidate %s without events or scrolling",
+    async (tag, markup) => {
+      await page.setContent(`${markup}<button id="usable">Continue</button>`);
+      expect(await page.getByRole("button", { name: "Continue" }).count()).toBe(2);
+      expect(
+        await page.locator("#blocked").evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          return element.ownerDocument.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          )?.tagName;
+        }),
+      ).toBe(tag.toUpperCase());
+      for (const frame of page.frames()) {
+        await frame.evaluate(`{
+          window.events = [];
+          for (const type of ["click", "mousedown", "pointerdown", "mousemove", "pointermove", "scroll", "focus"]) {
+            document.addEventListener(type, () => window.events.push(type), true);
+          }
+        }`);
+      }
+      const found = await findInFrames(page, {
+        role: "button",
+        name: "Continue",
+        timeoutMs: 1500,
+      });
+      expect(
+        await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+      ).toBe("usable");
+      for (const frame of page.frames()) {
+        expect(await frame.evaluate("window.events")).toEqual([]);
+        expect(await frame.evaluate("[scrollX, scrollY]")).toEqual([0, 0]);
+      }
+    },
+  );
+
+  test("returns outer button when decorative descendant stops propagation", async () => {
+    await page.setContent(
+      '<button id="blocked" aria-label="Continue" style="width:200px;height:60px;padding:0;border:0"><span id="decorative" style="display:block;width:100%;height:100%">Continue</span></button><button id="usable">Continue</button>',
+    );
+    await page.evaluate(`{
+      window.events = [];
+      window.candidateClicks = [];
+      window.descendantClicks = [];
+      document.getElementById("decorative").addEventListener("click", event => {
+        window.descendantClicks.push(event.target.id);
+        event.stopPropagation();
+      });
+      document.getElementById("blocked").addEventListener("click", () => window.candidateClicks.push("blocked"));
+      for (const type of ["click", "mousedown", "pointerdown", "mousemove", "pointermove", "scroll", "focus"]) {
+        document.addEventListener(type, () => window.events.push(type), true);
+      }
+    }`);
+    const found = await findInFrames(page, {
+      role: "button",
+      name: "Continue",
+      timeoutMs: 1500,
+    });
+    expect(
+      await (found as ReturnType<Page["getByRole"]>).getAttribute("id"),
+    ).toBe("blocked");
+    expect(await page.evaluate("window.events")).toEqual([]);
+    expect(await page.evaluate("[scrollX, scrollY]")).toEqual([0, 0]);
+    const box = await page.locator("#blocked").boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.click(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    expect(await page.evaluate("window.descendantClicks")).toEqual([
+      "decorative",
+    ]);
+    expect(await page.evaluate("window.candidateClicks")).toEqual([]);
+  });
+
   test("accepts decorative descendant hit delivered to candidate without events", async () => {
     await page.setContent(
       '<button id="usable" style="width:200px;height:60px;padding:0;border:0"><span style="display:block;width:100%;height:100%"><span>Continue</span></span></button>',

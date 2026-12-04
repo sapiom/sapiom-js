@@ -16,9 +16,13 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 ## Before Place order
 
 Use `findInFrames(page, { role: "button", name })` for nested iframe buttons.
-It uses Chrome's own geometry and hit test through every frame, including OOPIFs.
-The centre click must reach the visible, enabled control. Disabled, covered,
-clipped, or pointer-blocked matches are skipped in DOM/frame order, within one deadline.
+It returns a visible, enabled candidate whose centre hit, by Chrome's own geometry
+and hit test through every frame, including OOPIFs, lands on the candidate or a
+non-interactive, non-embedded descendant.
+It does not run or inspect page script, so script that cancels or stops events
+is out of scope.
+Embedded, disabled, covered, clipped, or pointer-blocked matches are skipped
+in DOM/frame order, within one deadline.
 Without Chrome CDP access, discovery fails closed with `ElementNotFoundError`.
 It never clicks, scrolls, focuses, or dispatches input.
 Read `totalText` from the TOTAL element only, not a paragraph.
