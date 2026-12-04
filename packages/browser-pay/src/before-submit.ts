@@ -39,30 +39,59 @@ const currencyCodes = new Set(
   ).supportedValuesOf("currency"),
 );
 
+const explicitSymbols: Record<string, string> = {
+  US$: "USD",
+  CA$: "CAD",
+  C$: "CAD",
+  A$: "AUD",
+  AU$: "AUD",
+  NZ$: "NZD",
+  HK$: "HKD",
+  S$: "SGD",
+  MX$: "MXN",
+  R$: "BRL",
+  "€": "EUR",
+  "£": "GBP",
+};
+const symbolPattern = new RegExp(
+  Object.keys(explicitSymbols)
+    .sort((a, b) => b.length - a.length)
+    .map((symbol) => symbol.replace(/\$/g, "\\$"))
+    .join("|") + "|¥|\\$",
+  "g",
+);
+
 function currencyEvidence(text: string, expected: string): string[] {
-  const codes = (text.match(/\b[A-Z]{3}\b/g) ?? []).filter(
+  const codes = (text.match(/(?<!\p{L})[A-Z]{3}(?!\p{L})/gu) ?? []).filter(
     (code) => currencyCodes.has(code) || code === expected,
   );
-  for (const symbol of text.match(/US\$|€|£|¥|\$/g) ?? []) {
-    switch (symbol) {
-      case "US$":
-        codes.push("USD");
-        break;
-      case "€":
-        codes.push("EUR");
-        break;
-      case "£":
-        codes.push("GBP");
-        break;
-      case "¥":
-        codes.push(["JPY", "CNY"].includes(expected) ? expected : "JPY/CNY");
-        break;
-      case "$":
-        codes.push(dollarCurrencies.has(expected) ? expected : "dollar");
-        break;
-    }
+  for (const symbol of text.match(symbolPattern) ?? []) {
+    codes.push(
+      explicitSymbols[symbol] ??
+        (symbol === "¥"
+          ? ["JPY", "CNY"].includes(expected)
+            ? expected
+            : "JPY/CNY"
+          : dollarCurrencies.has(expected)
+            ? expected
+            : "dollar"),
+    );
   }
   return [...new Set(codes)];
+}
+
+function hasUnsafeDigits(text: string): boolean {
+  return /[0-9](?:[ \u00a0\u202f\-\u2010-\u2015]?[0-9]){12}/.test(text);
+}
+
+function hasUnsupportedNumbers(text: string): boolean {
+  return (
+    /[^0-9]/u.test((text.match(/\p{Nd}/gu) ?? []).join("")) ||
+    /[-\u2212\uff0d\u2010-\u2015]\s*(?:\p{Sc}|[A-Z]{1,3}|[.,]?[0-9])/u.test(
+      text,
+    ) ||
+    /(?<![0-9])[.,][0-9]/.test(text)
+  );
 }
 
 function minorUnits(decimal: string, exponent: number): bigint | undefined {
@@ -116,6 +145,20 @@ export function checkBeforeSubmit(
   seen: SeenCheckout,
 ): SubmitCheck {
   const mismatches: SubmitMismatch[] = [];
+  if (hasUnsafeDigits(seen.totalText)) {
+    mismatches.push({ field: "total", expected: "redacted", seen: "unsafe" });
+  }
+  if (hasUnsafeDigits(seen.cardText ?? "")) {
+    mismatches.push({
+      field: "last4",
+      expected:
+        approved.last4 !== undefined && /^\d{4}$/.test(approved.last4)
+          ? approved.last4
+          : "invalid",
+      seen: "unsafe",
+    });
+  }
+  if (mismatches.length) return { ok: false, mismatches };
   const currency = approved.total.currency.toUpperCase();
   if (!currencyCodes.has(currency)) {
     return {
@@ -129,13 +172,15 @@ export function checkBeforeSubmit(
   }).resolvedOptions().maximumFractionDigits;
   if (exponent === undefined) throw new Error("Currency precision unavailable");
   const expected = minorUnits(approved.total.amount, exponent);
+  const unsupported = hasUnsupportedNumbers(seen.totalText);
   const tokens =
-    seen.totalText.match(
+    (unsupported ? "" : seen.totalText).match(
       /-?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d+)?|-?\d+(?:[.,]\d+)*/g,
     ) ?? [];
   const amounts = tokens.map((token) => parseAmount(token, exponent));
   const distinct = new Set(amounts.map((amount) => amount?.toString()));
   if (
+    unsupported ||
     expected === undefined ||
     amounts.length === 0 ||
     distinct.size !== 1 ||
@@ -148,8 +193,9 @@ export function checkBeforeSubmit(
         expected === undefined
           ? "invalid"
           : formatAmount(expected, exponent, currency),
-      seen:
-        distinct.size > 1
+      seen: unsupported
+        ? "unsupported"
+        : distinct.size > 1
           ? "ambiguous"
           : amounts[0] === undefined
             ? "missing"
@@ -165,19 +211,23 @@ export function checkBeforeSubmit(
     });
   }
   if (approved.last4 !== undefined) {
-    const card = seen.cardText ?? "";
+    const card = (seen.cardText ?? "")
+      .replace(
+        /(?<![0-9])(?:0[1-9]|1[0-2])[/.-](?:[0-9]{4}|[0-9]{2})(?![0-9])/g,
+        " ",
+      )
+      .replace(/\b(?:exp|expiry|expires|expire|valid)\b[^0-9]*[0-9]+/gi, " ");
     const groups = card.match(/\d+/g) ?? [];
     const suffixes = groups.filter((group) => group.length === 4);
     const trailing = /(?:^|\D)(\d{4})\s*$/.exec(card)?.[1];
-    const last4 = /\d{13,}/.test(card)
-      ? "unsafe"
-      : suffixes.length > 1
-        ? "ambiguous"
-        : (trailing ?? "missing");
-    if (last4 !== approved.last4 || !/^\d{4}$/.test(approved.last4)) {
+    const last4 = suffixes.length > 1 ? "ambiguous" : (trailing ?? "missing");
+    if (last4 !== approved.last4 || !/^\d{4}$/.test(approved.last4 ?? "")) {
       mismatches.push({
         field: "last4",
-        expected: /^\d{4}$/.test(approved.last4) ? approved.last4 : "invalid",
+        expected:
+          approved.last4 !== undefined && /^\d{4}$/.test(approved.last4)
+            ? approved.last4
+            : "invalid",
         seen: last4,
       });
     }

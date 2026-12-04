@@ -54,6 +54,34 @@ const executablePath = [
     ).toBe(true);
   });
 
+  test.each([false, true])(
+    "finds later visible DOM match before later frames (%s)",
+    async (withFrame) => {
+      await page.setContent(
+        '<button aria-label="Continue" style="position:absolute;width:0;height:0;padding:0;border:0;overflow:hidden"></button><button id="visible">Continue</button>' +
+          (withFrame
+            ? '<iframe srcdoc="<button>Continue</button>"></iframe>'
+            : ""),
+      );
+      const matches = page.getByRole("button", { name: "Continue" });
+      expect(await matches.count()).toBe(2);
+      expect(await matches.nth(0).isVisible()).toBe(false);
+      const found = await findInFrames(page, {
+        role: "button",
+        name: "Continue",
+        timeoutMs: 100,
+      });
+      expect(await found.isVisible()).toBe(true);
+      expect(await matches.nth(1).evaluate((element) => element.id)).toBe(
+        "visible",
+      );
+      expect(found).toBeDefined();
+      expect(await (found as typeof matches).getAttribute("id")).toBe(
+        "visible",
+      );
+    },
+  );
+
   test("polls for newly added frames", async () => {
     const pending = findInFrames(page, {
       role: "button",

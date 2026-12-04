@@ -28,7 +28,8 @@ describe("checkBeforeSubmit through public exports", () => {
     ["£13.59", "13.59", "GBP"],
     ["¥13.59", "13.59", "CNY"],
     ["$13.59", "13.59", "CAD"],
-    ["EUR 9007199254740993.59", "9007199254740993.59", "EUR"],
+    ["$13", "13", "AUD"],
+    ["¥13", "13", "CNY"],
   ])("accepts %s", (totalText, amount, currency) => {
     expect(
       checkBeforeSubmit({ total: { amount, currency } }, { totalText }),
@@ -164,6 +165,178 @@ describe("checkBeforeSubmit through public exports", () => {
       expect(String(error)).not.toContain(pan);
       expect(JSON.stringify(error)).not.toContain(pan);
     }
+  });
+
+  test.each([
+    ["US$", "USD"],
+    ["CA$", "CAD"],
+    ["C$", "CAD"],
+    ["A$", "AUD"],
+    ["AU$", "AUD"],
+    ["NZ$", "NZD"],
+    ["HK$", "HKD"],
+    ["S$", "SGD"],
+    ["MX$", "MXN"],
+    ["R$", "BRL"],
+  ])("explicit prefix %s requires %s", (prefix, currency) => {
+    const seen = { totalText: `${prefix}13.59` };
+    expect(
+      checkBeforeSubmit({ total: { amount: "13.59", currency } }, seen),
+    ).toEqual({ ok: true });
+    const wrongCurrency = currency === "USD" ? "CAD" : "USD";
+    expect(
+      checkBeforeSubmit(
+        { total: { amount: "13.59", currency: wrongCurrency } },
+        seen,
+      ),
+    ).toMatchObject({
+      ok: false,
+      mismatches: [{ field: "currency", seen: currency }],
+    });
+  });
+
+  test.each(["USD13.59 EUR", "13.59USD EUR", "EUR13.59USD"])(
+    "rejects adjacent conflicting codes %s",
+    (totalText) => {
+      expect(
+        checkBeforeSubmit({ total: approved.total }, { totalText }),
+      ).toMatchObject({
+        ok: false,
+        mismatches: [{ field: "currency", seen: "ambiguous" }],
+      });
+    },
+  );
+
+  test.each([
+    ...["-", "−", "－", "‐", "‑", "‒", "–", "—", "―"].flatMap((sign) => [
+      `${sign}13,59 €`,
+      `${sign} EUR 13.59`,
+      `${sign}€13.59`,
+    ]),
+    "13,59 € + ٤,٩٩ € shipping",
+    "١13,59 €",
+    "１３.５９ EUR",
+    "EUR .59",
+    "EUR ,59",
+    "13.59 EUR + .59 shipping",
+  ])("rejects unsupported numeric evidence %s", (totalText) => {
+    expect(
+      checkBeforeSubmit(
+        {
+          total: {
+            amount: /^EUR [.,]59$/.test(totalText) ? "59" : "13.59",
+            currency: "EUR",
+          },
+        },
+        { totalText },
+      ),
+    ).toMatchObject({
+      ok: false,
+      mismatches: expect.arrayContaining([
+        { field: "total", expected: expect.any(String), seen: "unsupported" },
+      ]),
+    });
+  });
+
+  test.each([
+    "04/2042",
+    "04-2042",
+    "04.2042",
+    "expiry 2042",
+    "exp 2042",
+    "expires 2042",
+    "expire 2042",
+    "valid 2042",
+    "expiry 04/42",
+  ])("excludes expiry from suffix evidence %s", (date) => {
+    expect(
+      checkBeforeSubmit(
+        { ...approved, last4: "2042" },
+        { totalText: "13.59 EUR", cardText: `Visa ${date}` },
+      ),
+    ).toEqual({
+      ok: false,
+      mismatches: [{ field: "last4", expected: "2042", seen: "missing" }],
+    });
+  });
+
+  test.each(
+    ["", " ", "\u00a0", "-"].flatMap((separator) =>
+      ["totalText", "cardText"].flatMap((field) =>
+        [undefined, "4242"].map((last4) => ({ separator, field, last4 })),
+      ),
+    ),
+  )(
+    "redacts unsafe digits $field separator=$separator last4=$last4",
+    ({ separator, field, last4 }) => {
+      const digits = ["4242", "4242", "4242", "4242"].join(separator);
+      const seen = {
+        totalText: "13.59 EUR",
+        cardText: "Visa 4242",
+        [field]: `EUR ${digits}`,
+      };
+      const approval = { total: approved.total, last4 };
+      const result = checkBeforeSubmit(approval, seen);
+      expect(result).toMatchObject({
+        ok: false,
+        mismatches: expect.arrayContaining([
+          expect.objectContaining({
+            field: field === "totalText" ? "total" : "last4",
+            seen: "unsafe",
+          }),
+        ]),
+      });
+      expect(JSON.stringify(result)).not.toContain(digits);
+      expect(JSON.stringify(result)).not.toContain(
+        digits.replace(/[^0-9]/g, ""),
+      );
+      expect(() => assertBeforeSubmit(approval, seen)).toThrow(
+        SubmitMismatchError,
+      );
+      try {
+        assertBeforeSubmit(approval, seen);
+      } catch (error) {
+        expect(String(error)).not.toContain(digits);
+        expect(JSON.stringify(error)).not.toContain(digits);
+      }
+    },
+  );
+
+  test("rejects matching thirteen-digit total without disclosing it", () => {
+    const amount = "1234567890123";
+    const approval = { total: { amount, currency: "EUR" } };
+    const seen = { totalText: `${amount} EUR` };
+    const result = checkBeforeSubmit(approval, seen);
+    expect(result).toMatchObject({
+      ok: false,
+      mismatches: [{ field: "total", seen: "unsafe" }],
+    });
+    expect(JSON.stringify(result)).not.toContain(amount);
+    try {
+      assertBeforeSubmit(approval, seen);
+    } catch (error) {
+      expect(error).toBeInstanceOf(SubmitMismatchError);
+      expect(String(error)).not.toContain(amount);
+      expect(JSON.stringify(error)).not.toContain(amount);
+    }
+  });
+
+  test("unsafe preflight checks both fields before approval validation", () => {
+    const digits = "4242424242424242";
+    const approval = { total: { amount: digits, currency: "invalid" } };
+    const seen = { totalText: digits, cardText: digits };
+    const result = checkBeforeSubmit(approval, seen);
+    expect(result).toMatchObject({
+      ok: false,
+      mismatches: [
+        { field: "total", seen: "unsafe" },
+        { field: "last4", seen: "unsafe" },
+      ],
+    });
+    expect(JSON.stringify(result)).not.toContain(digits);
+    expect(() => assertBeforeSubmit(approval, seen)).toThrow(
+      SubmitMismatchError,
+    );
   });
 
   test("assert accepts a matching checkout", () => {

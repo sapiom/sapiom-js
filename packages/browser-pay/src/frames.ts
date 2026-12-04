@@ -12,6 +12,7 @@ export interface FrameLike {
 
 export interface LocatorLike {
   first(): LocatorLike;
+  nth(index: number): LocatorLike;
   isVisible(): Promise<boolean>;
   count(): Promise<number>;
 }
@@ -31,10 +32,12 @@ export async function findInFrames(
   do {
     for (const frame of page.frames()) {
       try {
-        const locator = frame
-          .getByRole(query.role, { name: query.name })
-          .first();
-        if (await locator.isVisible()) return locator;
+        const matches = frame.getByRole(query.role, { name: query.name });
+        const count = await matches.count();
+        for (let index = 0; index < count; index++) {
+          const locator = matches.nth(index);
+          if (await locator.isVisible()) return locator;
+        }
       } catch (error) {
         // A frame may disappear between enumeration and the visibility check.
         if (
