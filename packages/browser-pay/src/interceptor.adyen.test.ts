@@ -945,6 +945,40 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     },
   );
 
+  it("relays encrypted Adyen payments observed through Network without diagnostics", async () => {
+    harness = await arm({});
+    // Chrome only supplies the observation after Network.enable.
+    if (
+      harness.stub.commands.some(
+        (command) =>
+          command.method === "Network.enable" && command.sessionId === "page-1",
+      )
+    ) {
+      harness.stub.emit({
+        method: "Network.requestWillBeSent",
+        sessionId: "page-1",
+        params: {
+          requestId: "adyen-observation",
+          request: { url: frameUrl(CLIENT_KEY), method: "GET", headers: {} },
+        },
+      });
+    }
+    pause(harness.stub, "encrypted-payment", ADVANCED);
+    expect((await settle(harness.stub, "encrypted-payment")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(1);
+    expect(harness.relayCalls[0]?.adyen).toMatchObject({
+      clientKey: CLIENT_KEY,
+    });
+    await waitFor(
+      () => harness!.events.some((event) => event.type === "relayed"),
+      "encrypted payment relayed",
+    );
+    expect(failures(harness)).toEqual([]);
+    expect(harness.warnings).toEqual([]);
+  });
+
   it.each(["Fetch.requestPaused", "Network.requestWillBeSent"])(
     "fails the request closed, without asking the relay, when no Adyen request named a client key (%s)",
     async (method) => {

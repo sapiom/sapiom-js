@@ -1811,7 +1811,6 @@ class PaymentInterceptor {
     page: DiagnosticPage,
   ): Promise<void> {
     try {
-      await this.connection.send("Network.enable", {}, sessionId);
       const tree = await this.connection.send(
         "Page.getFrameTree",
         {},
@@ -2502,6 +2501,9 @@ async function armFetch(
 ): Promise<Error | undefined> {
   if (session.fetchEnabled) return;
   try {
+    await connection
+      .send("Network.enable", {}, session.sessionId)
+      .catch(() => {});
     await connection.send(
       "Fetch.enable",
       { patterns: [{ urlPattern: "*", requestStage: "Request" }] },

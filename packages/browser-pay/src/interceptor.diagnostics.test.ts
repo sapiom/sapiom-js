@@ -9,6 +9,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  ADYEN_BLOB_BINDING,
+  ADYEN_WATCH_WORLD,
+  adyenBlobWatchScript,
+} from "./adyen-blobs";
+import {
   attachInterceptor,
   type InterceptorEvent,
   type InterceptorHandle,
@@ -164,7 +169,7 @@ describe("opt-in diagnostics", () => {
     );
   }
 
-  it("sends no Network.enable or Browser.getVersion without diagnostics", async () => {
+  it("preserves origin/main commands and writes no evidence without diagnostics", async () => {
     await attach(false);
     await target();
     response();
@@ -173,12 +178,68 @@ describe("opt-in diagnostics", () => {
     expect(
       stub.commands.filter((command) =>
         [
-          "Network.enable",
+          "Page.getFrameTree",
           "Network.getResponseBody",
           "Browser.getVersion",
         ].includes(command.method),
       ),
     ).toEqual([]);
+    const autoAttach = {
+      autoAttach: true,
+      waitForDebuggerOnStart: true,
+      flatten: true,
+    };
+    // origin/main's complete command sequence for this scripted attach.
+    expect(stub.commands).toEqual([
+      {
+        method: "Target.setAutoAttach",
+        params: {
+          ...autoAttach,
+          filter: [{ type: "page" }, { type: "iframe" }],
+        },
+      },
+      { method: "Target.setDiscoverTargets", params: { discover: true } },
+      { method: "Target.getTargets", params: {} },
+      {
+        method: "Target.setAutoAttach",
+        params: { ...autoAttach, filter: [{ type: "iframe" }] },
+        sessionId: "page",
+      },
+      { method: "Network.enable", params: {}, sessionId: "page" },
+      {
+        method: "Fetch.enable",
+        params: { patterns: [{ urlPattern: "*", requestStage: "Request" }] },
+        sessionId: "page",
+      },
+      { method: "Page.enable", params: {}, sessionId: "page" },
+      { method: "Runtime.enable", params: {}, sessionId: "page" },
+      {
+        method: "Runtime.addBinding",
+        params: {
+          name: ADYEN_BLOB_BINDING,
+          executionContextName: ADYEN_WATCH_WORLD,
+        },
+        sessionId: "page",
+      },
+      {
+        method: "Page.addScriptToEvaluateOnNewDocument",
+        params: {
+          source: adyenBlobWatchScript(),
+          worldName: ADYEN_WATCH_WORLD,
+        },
+        sessionId: "page",
+      },
+      {
+        method: "Runtime.runIfWaitingForDebugger",
+        params: {},
+        sessionId: "page",
+      },
+      {
+        method: "Fetch.continueRequest",
+        params: { requestId: "barrier" },
+        sessionId: "page",
+      },
+    ]);
     expect(events).toEqual([]);
     expect(await readdir(root)).toEqual([]);
   });
@@ -236,7 +297,7 @@ describe("opt-in diagnostics", () => {
       stub.commands
         .filter((command) => command.method === "Network.enable")
         .map((command) => command.sessionId),
-    ).toEqual(["page"]);
+    ).toEqual(["page", "iframe"]);
     expect(
       stub.commands.some(
         (command) => command.method === "Network.getResponseBody",
@@ -362,7 +423,7 @@ describe("opt-in diagnostics", () => {
     expect(await readdir(root)).toEqual([]);
   });
 
-  it.each(["Browser.getVersion", "Network.enable"])(
+  it.each(["Browser.getVersion", "Page.getFrameTree"])(
     "keeps interception working when %s fails",
     async (method) => {
       await attach(true, (command) => {
@@ -377,7 +438,7 @@ describe("opt-in diagnostics", () => {
     },
   );
 
-  it.each(["Browser.getVersion", "Network.enable"])(
+  it.each(["Browser.getVersion", "Page.getFrameTree"])(
     "does not wait for %s before resuming a target",
     async (method) => {
       await attach(true, (command) =>
