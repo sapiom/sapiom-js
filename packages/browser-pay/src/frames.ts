@@ -117,7 +117,7 @@ const receivesClick = `function(hit) {
       return false;
     }
   };
-  if (this.matches('iframe,frame,object,embed')) return false;
+  if (this.matches('iframe,frame,object,embed,audio[controls],video[controls]')) return false;
   if (!hit || dom.disabled(this) || dom.disabled(hit)) return false;
   if (hit === this) return true;
   const widgets = new Set([
@@ -129,8 +129,9 @@ const receivesClick = `function(hit) {
     'textbox', 'tree', 'treegrid', 'treeitem'
   ]);
   for (let current = hit; current; current = dom.parent(current)) {
-    if (current.matches('iframe,frame,object,embed,button,input,select,textarea,a[href],audio[controls],video[controls],summary,[contenteditable]:not([contenteditable="false"])') ||
+    if (current.matches('iframe,frame,object,embed,button,input,select,textarea,a[href],area[href],:any-link,audio[controls],video[controls],summary,[contenteditable]:not([contenteditable="false"])') ||
         (current.matches('label') && current.control) ||
+        (current.localName === 'a' && current.hasAttribute('xlink:href')) ||
         (current.getAttribute('role') || '').toLowerCase().split(/\\s+/).some(role => widgets.has(role))) return current === this;
     if (current === this) return false;
   }
@@ -218,7 +219,8 @@ export class ElementNotFoundError extends Error {
  * and hit test through every frame, including OOPIFs, lands on the candidate or a
  * non-interactive, non-embedded descendant.
  * Does not run or inspect page script, so script that cancels or stops events is
- * out of scope. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
+ * out of scope, as is anything inside a closed shadow root, which page script
+ * cannot see. Requires Chrome CDP access. Never clicks, scrolls, focuses, or
  * dispatches input. Searches in DOM/frame order within one deadline.
  */
 export async function findInFrames(
