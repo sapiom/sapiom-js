@@ -1,0 +1,28 @@
+{
+  "host": "router",
+  "source": "POST /v1/capabilities/browser.session.create. Derived from each gateway's open above: the router's adapter unwraps the gateway's { data } and the /v1 controller strips the internal servedBy, answering 201 (Sapiom commit ab5a0e536, SAP-5455).",
+  "exchanges": [
+    {
+      "name": "open, served by the automation host",
+      "method": "POST",
+      "route": "/v1/capabilities/browser.session.create",
+      "status": 201,
+      "body": {
+        "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+        "cdpUrl": "wss://cdp.automation.test/005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+        "liveViewUrl": "https://live.automation.test/005a74cf-3baf-4e2c-b74f-315c46d86a1d"
+      }
+    },
+    {
+      "name": "open, served by the sessions host",
+      "method": "POST",
+      "route": "/v1/capabilities/browser.session.create",
+      "status": 201,
+      "body": {
+        "sessionId": "kb_18f8906fc20c4854bffcc9d0",
+        "cdpUrl": "wss://cdp.sessions.test/18f8906fc20c4854bffcc9d0?jwt=token",
+        "liveViewUrl": "https://live.sessions.test/18f8906fc20c4854bffcc9d0"
+      }
+    }
+  ]
+}

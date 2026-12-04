@@ -73,6 +73,8 @@ export interface CapabilityCallOptions<Res = unknown> {
    * body field, so author-supplied request fields can't clobber it.
    */
   headers?: Record<string, string>;
+  /** Aborts the routed request. Not applied to execution delivery or `legacyCall`. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -131,6 +133,7 @@ export async function capabilityCall<Res>(
       method: "POST",
       headers: { "content-type": "application/json", ...opts.headers },
       body: JSON.stringify(req),
+      ...(opts.signal !== undefined ? { signal: opts.signal } : {}),
     },
     { authHeader: "x-api-key" },
   );

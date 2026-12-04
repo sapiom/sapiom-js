@@ -1,8 +1,42 @@
 # browserAutomation
 
-Programmatic browser sessions, screenshots, and identity management. The same
-browser automation tools your agents call over MCP, callable directly from your
-code.
+Hosted browser sessions, screenshots, and identity management.
+
+## Start with a managed session
+
+A managed session is a hosted browser for your own agent or Playwright, or for
+tasks you submit to Sapiom. It needs no balance: the session counts against your
+plan's browser usage instead of authorizing a payment.
+
+```typescript
+import { chromium } from "playwright";
+import { createClient } from "@sapiom/tools";
+
+const sapiom = createClient({ apiKey: process.env.SAPIOM_API_KEY });
+const title = await sapiom.browserAutomation.withManagedSession(
+  { recording: false },
+  async (session) => {
+    const driver = await chromium.connectOverCDP(session.cdpUrl);
+    try {
+      const page = driver.contexts()[0].pages()[0];
+      await page.goto("https://example.com");
+      return await page.title();
+    } finally {
+      await driver.close();
+    }
+  },
+);
+```
+
+[Managed sessions and tasks](#managed-sessions-and-tasks) covers the whole API:
+retries, recovery, tasks, profiles, and recordings.
+
+## Paid methods: screenshots and sessions
+
+`screenshot`, `withSession`, `sessions.create`, and `sessions.createWithIdentity`
+are the same browser automation tools your agents call over MCP, callable directly
+from your code. Each one authorizes a payment from your Sapiom balance, so it fails
+with HTTP 402 when the balance can't cover it; see [Billing](#billing).
 
 ```typescript
 import { createClient } from "@sapiom/tools";
@@ -169,6 +203,7 @@ try {
   if (err instanceof BrowserAutomationHttpError) {
     console.error(err.status, err.body);
     // 401 — missing or invalid API key
+    // 402 — the balance can't cover a paid method
     // 400 — bad parameters
     // 404 — session not found or expired
   }
@@ -184,6 +219,7 @@ try {
 | `screenshot` (one-shot)                           | `$0.01` per call                                                                          |
 | `screenshot` (in-session)                         | No per-call charge                                                                        |
 | `identities.create`                               | Free                                                                                      |
+| `sessions.createManaged` / `withManagedSession`   | No payment authorization: the session's seconds count against your plan's browser usage   |
 
 The authorization is `ceil(maxDurationMinutes / 60) × $1`, using 20 minutes when omitted.
 For example, 60 minutes authorizes $1, 61 minutes authorizes $2, and 240 minutes authorizes $4.
@@ -202,10 +238,23 @@ selects the task implementation internally. No provider credential or selection 
 needed. Existing `sessions.create`, `createWithIdentity`, `close`, and `withSession`
 keep their current API. Close managed sessions with `closeManaged`.
 
+A managed session opens through the Sapiom API, which chooses the browser. Every
+later call goes to the service that serves that session or profile, which the SDK
+reads from its ID, so keep IDs exactly as returned. The session counts against
+your plan's browser usage; it authorizes no payment.
+
+Declare in `features` what you will use beyond driving the browser yourself.
+Running tasks needs `features: ["ai_tasks"]`: a session opened without it can
+answer `tasks.start` with HTTP 409 `unsupported_on_this_browser`. To reopen a
+profile in a session that runs tasks, save it from a session that declared
+`ai_tasks`. A request no browser can serve as declared, such as tasks on a profile
+saved without `ai_tasks`, answers HTTP 422.
+
 Supply `recording` explicitly. Omitted timeouts default to 5 minutes idle and 20
 minutes maximum duration. The same timeout ranges and disconnect rules documented
-above apply. Connection URLs are opaque: pass them to a CDP driver or live viewer;
-do not parse their host, path, or query parameters.
+above apply. A session that reopens a profile can't be recorded: `profileId` with
+`recording: true` answers HTTP 400. Connection URLs are opaque: pass them to a CDP
+driver or live viewer; do not parse their host, path, or query parameters.
 
 Treat `sessionId`, `taskId`, `profileId`, and connection URLs as credentials. Your
 application must enforce access for each user and conversation. Do not log them.
@@ -240,7 +289,8 @@ const title = await browser.withManagedSession(
 
 If you omit `idempotencyKey`, the helper generates one. It retries uncertain
 creation outcomes with the same key and input, and retries the close until
-settlement completes. Each request has its own timeout; a request that never
+settlement completes. A plan's usage limit (HTTP 429 `capability_usage_limit`) is
+retried only when its `reason` is `rate`. Each request has its own timeout; a request that never
 answers is treated like a network failure. If creation remains uncertain, it
 checks for and closes any session left behind before rethrowing the creation error.
 It closes the session in `finally`, even when your callback throws; close problems
@@ -304,6 +354,7 @@ async function readTitle(askUser: (message: string) => Promise<string>) {
   const session = await browser.sessions.createManaged({
     idempotencyKey: createKey,
     recording: false,
+    features: ["ai_tasks"],
   });
   const deadline = Date.now() + 120_000;
   const answers = new Map<
@@ -450,11 +501,15 @@ unrecorded session with no persistent profile.
 
 ### Retries, recovery, and billing
 
-Paths are relative to the service base URL the SDK already uses.
+`createManaged` goes to the Sapiom API, with its key in the body as
+`idempotencyKey`. Every other path is relative to the browser service that serves
+the session or profile, which the SDK reads from its ID; task IDs go to the service
+that runs tasks. `sessions.recover` asks every browser service, because a creation
+key doesn't say which one served it.
 
 | SDK method                           | HTTP request                                                       | Idempotency key |
 | ------------------------------------ | ------------------------------------------------------------------ | --------------- |
-| `sessions.createManaged`             | `POST /v1/browser/sessions`                                        | Yes             |
+| `sessions.createManaged`             | `POST /v1/capabilities/browser.session.create` (Sapiom API)        | Yes, in body    |
 | `sessions.get`                       | `GET /v1/browser/sessions/:sessionId`                              | No              |
 | `sessions.closeManaged`              | `DELETE /v1/browser/sessions/:sessionId`                           | No              |
 | `sessions.recover`                   | `GET /v1/browser/sessions/recovery/:idempotencyKey`                | No              |
@@ -470,7 +525,8 @@ Paths are relative to the service base URL the SDK already uses.
 | `recordings.fetch`                   | `GET /v1/browser/sessions/:sessionId/recordings/primary/fetch`     | No              |
 | `recordings.delete`                  | `DELETE /v1/browser/sessions/:sessionId/recordings/:recordingId`   | No              |
 
-The SDK sends each key as `Idempotency-Key`, the API's one idempotency header.
+Apart from `createManaged`, the SDK sends each key as `Idempotency-Key`, the API's
+one idempotency header.
 The API still accepts the older `X-Idempotency-Key` spelling with the same
 meaning; a request that carries both with different values is refused.
 
@@ -485,7 +541,12 @@ What a resend can settle:
 
 - `createManaged`: a resend with the same key and input returns the same session
   once creation completed, with no second charge. Otherwise use
-  `sessions.recover(key)`. `withManagedSession` does both for you.
+  `sessions.recover(key)`. `withManagedSession` does both for you. HTTP 503 (the
+  browser service failed) and 504 (the Sapiom API ran out of time) are safe to
+  resend. 409 `operation_completed_usage_unconfirmed` means the session opened but
+  its usage wasn't recorded: resend to get the session. 429 `capability_usage_limit`
+  means your plan refused the session; unless its `reason` is `rate`, it holds until
+  the plan's window resets.
 - `profiles.delete`: a resend checks whether the earlier attempt already
   succeeded before deleting again.
 - `profiles.save`: a resend returns the same `profileId` and its recorded status.
@@ -496,8 +557,6 @@ What a resend can settle:
 - 400, 403, and 404 mean the request did not run. A 409 without a code is a state
   conflict, so read the current state before retrying. `browser_termination_pending`
   means a close or another operation on the session is still in progress; retry later.
-- Settlement can complete only until 2 minutes after the session's maximum
-  duration. After that, `closeManaged` keeps returning `pending`, so stop retrying.
 
 `sessions.recover(createKey)` uses the original Sapiom API key and returns session
 IDs and states, not connection URLs. Retry the original creation to retrieve a
@@ -505,9 +564,11 @@ completed receipt. A rotated API key cannot recover an old creation.
 Direct HTTP callers using a payment proof must retain the same proof for recovery.
 `cleanup_only` permits cleanup, not tasks; `unknown` means no resource is confirmed.
 
-Session creation authorizes a spending limit. Closing captures actual usage; the
-limit is not the final charge. Check `settlement` and retain a cleanup job when it
-is `pending`. Session expiry alone does not guarantee settlement.
+A managed session authorizes no payment. Its seconds count against your plan's
+browser usage once it ends. `closeManaged` answers `settlement: "completed"` once
+the browser has stopped; when it answers `pending`, retry later and keep a cleanup
+job for the session ID. A session you never close ends at its idle or maximum
+duration.
 
 Local Run has matching stub methods, including profiles and recordings. Default
 tasks complete immediately and default video responses have an empty body. Use
