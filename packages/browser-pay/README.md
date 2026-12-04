@@ -135,6 +135,16 @@ Browser Pay never changes how the browser identifies itself, and neither should 
 - The browser's own User-Agent. Do not pass `--user-agent` or override it over CDP. A merchant can serve a bot-check page to a browser whose User-Agent does not match its version.
 - When a merchant shows a captcha or a bot check, stop and hand the checkout to the buyer.
 
+For a local Chrome, start it once with its own profile directory and a debugging port. Chrome opens the port only for a profile directory other than its default one:
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$HOME/.config/sapiom-checkout-chrome" \
+  --remote-debugging-port=9222
+```
+
+Then call `attachInterceptor("http://127.0.0.1:9222", …)` and connect the agent's driver to the same URL. Reuse the same `--user-data-dir` for every checkout.
+
 ## What an agent does
 
 ```typescript
