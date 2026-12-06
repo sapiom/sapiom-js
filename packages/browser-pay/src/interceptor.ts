@@ -371,7 +371,14 @@ interface ChallengeObservation {
 
 type ChallengeEvent = Extract<
   InterceptorEvent,
-  { type: "challenge" | "challenge_ended" | "challenge_timeout" }
+  {
+    type:
+      | "challenge"
+      | "challenge_ended"
+      | "challenge_timeout"
+      | "challenge_prompt"
+      | "challenge_denied";
+  }
 >;
 
 interface PageChallenge {
@@ -386,6 +393,7 @@ interface PageChallenge {
         sessionId: string;
         contextId: number;
       };
+  verification?: { requests: Set<string>; generation: number };
   navigation?: { loading: boolean; scheduled: boolean; generation: number };
   poll?: ReturnType<typeof setTimeout>;
   world: string;
@@ -408,6 +416,17 @@ interface ChallengeRequest {
 }
 
 type ChallengeEntry =
+  | {
+      kind: "rejection";
+      navigationGeneration: number;
+      networkGeneration: number;
+      sessionId: string;
+      contextId: number;
+      challenge: PageChallenge;
+      interaction: PageChallenge["interaction"];
+      applied: boolean;
+      event?: ChallengeEvent;
+    }
   | ChallengeRequest
   | {
       kind: "timeout";
@@ -1569,6 +1588,23 @@ class PaymentInterceptor {
 
   /** Another CDP client can fulfill a request before it pauses here; Network still sees it. */
   private onRequestWillBeSent(event: CdpEvent): void {
+    for (const challenge of this.challenges.open.values()) {
+      const interaction = challenge.interaction;
+      const verification = challenge.verification;
+      if (
+        verification &&
+        interaction &&
+        "sessionId" in interaction &&
+        interaction.sessionId === event.sessionId &&
+        challenge.start.frameId === event.params.frameId &&
+        typeof event.params.requestId === "string"
+      ) {
+        verification.requests.add(
+          inflightKey(interaction.sessionId, event.params.requestId),
+        );
+        verification.generation++;
+      }
+    }
     const parsed = parsePaused(event.params);
     if (!parsed || !this.sessions.has(event.sessionId ?? "")) return;
     this.noteAdyenRequest(parsed.request);
@@ -1599,6 +1635,16 @@ class PaymentInterceptor {
   private onNetworkCompletion(event: CdpEvent): void {
     const requestId = readStringField(event.params, "requestId");
     if (!requestId) return;
+    for (const challenge of this.challenges.open.values()) {
+      const verification = challenge.verification;
+      if (
+        verification?.requests.delete(
+          inflightKey(event.sessionId ?? "", requestId),
+        )
+      ) {
+        verification.generation++;
+      }
+    }
     for (const [key, watch] of this.adyenDetailsWatches) {
       if (
         watch.sessionId === event.sessionId &&
@@ -1799,6 +1845,36 @@ class PaymentInterceptor {
       if (entry.applied) continue;
       if (entry.kind === "request" && entry.observation === "pending") break;
       entry.applied = true;
+      if (entry.kind === "rejection") {
+        const { challenge, interaction } = entry;
+        if (
+          !this.canResolveChallenge(challenge) ||
+          challenge.interaction !== interaction ||
+          interaction?.phase !== "waiting" ||
+          challenge.navigation?.loading ||
+          challenge.navigation?.scheduled ||
+          entry.navigationGeneration !==
+            (challenge.navigation?.generation ?? 0) ||
+          challenge.verification?.requests.size ||
+          entry.networkGeneration !== (challenge.verification?.generation ?? 0)
+        )
+          continue;
+        if (interaction.attempt === 2) {
+          challenge.state = "denied";
+          this.challenges.open.delete(challenge.owner);
+          this.clearChallengeTimer(challenge.start);
+          entry.event = { ...challenge.start.event!, type: "challenge_denied" };
+        } else {
+          entry.event = {
+            ...challenge.start.event!,
+            origin: challenge.start.documentOrigin,
+            type: "challenge_prompt",
+            kind: "code",
+            attempt: 2,
+          };
+        }
+        continue;
+      }
       if (entry.kind === "timeout") {
         const challenge = entry.start.challenge;
         if (
@@ -1899,7 +1975,11 @@ class PaymentInterceptor {
     while (!this.challenges.stopped && log.length > 0 && log[0].applied) {
       const entry = log[0];
       const status =
-        entry.kind === "request" ? entry.status : entry.start.status;
+        entry.kind === "request"
+          ? entry.status
+          : entry.kind === "timeout"
+            ? entry.start.status
+            : "ready";
       // A listener may detach, so even non-events wait for their decision's command.
       if (status === "pending" || (entry.event && status === "settling")) break;
       log.shift();
@@ -1913,6 +1993,32 @@ class PaymentInterceptor {
         )
           continue;
         challenge.state = "timed_out";
+      }
+      if (
+        entry.kind === "rejection" &&
+        entry.event?.type === "challenge_prompt"
+      ) {
+        const { challenge, interaction } = entry;
+        if (
+          !this.canResolveChallenge(challenge) ||
+          challenge.interaction !== interaction ||
+          interaction?.phase !== "waiting" ||
+          challenge.navigation?.loading ||
+          challenge.navigation?.scheduled ||
+          entry.navigationGeneration !==
+            (challenge.navigation?.generation ?? 0) ||
+          challenge.verification?.requests.size ||
+          entry.networkGeneration !== (challenge.verification?.generation ?? 0)
+        )
+          continue;
+        challenge.interaction = {
+          ...interaction,
+          sessionId: entry.sessionId,
+          contextId: entry.contextId,
+          phase: "code",
+          attempt: 2,
+        };
+        challenge.verification = undefined;
       }
       if (entry.event && status === "ready") {
         this.emit(entry.event);
@@ -1981,6 +2087,7 @@ class PaymentInterceptor {
           const contextId = world.executionContextId;
           const interaction = challenge.interaction!;
           const navigationGeneration = challenge.navigation?.generation ?? 0;
+          const networkGeneration = challenge.verification?.generation ?? 0;
           const result = await this.connection.send(
             "Runtime.evaluate",
             {
@@ -1995,6 +2102,8 @@ class PaymentInterceptor {
                   challenge.navigation?.scheduled
                 ),
                 navigationGeneration,
+                !!challenge.verification?.requests.size,
+                networkGeneration,
               ),
               contextId,
               returnByValue: true,
@@ -2013,27 +2122,48 @@ class PaymentInterceptor {
           if (kind !== "app" && kind !== "code" && kind !== "waiting") continue;
           if (interaction.phase === "submitting") return;
           if (
-            interaction.phase === "waiting" &&
+            (interaction.phase === "waiting" || kind === "app") &&
             (challenge.navigation?.loading ||
               challenge.navigation?.scheduled ||
-              navigationGeneration !== (challenge.navigation?.generation ?? 0))
+              navigationGeneration !==
+                (challenge.navigation?.generation ?? 0) ||
+              !!challenge.verification?.requests.size ||
+              networkGeneration !== (challenge.verification?.generation ?? 0))
           )
             continue;
-          if (kind === "code" && interaction.phase === "code") {
-            // A prompt belongs to its original document's execution context.
+          if (
+            kind === "code" &&
+            interaction.phase === "code" &&
+            interaction.contextId === contextId &&
+            interaction.sessionId === session.sessionId
+          ) {
             break;
           } else if (kind === "code") {
-            if (interaction.phase === "waiting" && interaction.attempt === 2) {
-              challenge.state = "denied";
-              this.challenges.open.delete(challenge.owner);
-              this.clearChallengeTimer(challenge.start);
-              this.emit({
-                ...challenge.start.event!,
-                type: "challenge_denied",
-              });
+            if (interaction.phase === "waiting") {
+              if (
+                !this.challenges.log.some(
+                  (entry) =>
+                    entry.kind === "rejection" &&
+                    entry.challenge === challenge &&
+                    entry.interaction === interaction,
+                )
+              ) {
+                this.challenges.log.push({
+                  kind: "rejection",
+                  navigationGeneration,
+                  networkGeneration,
+                  sessionId: session.sessionId,
+                  contextId,
+                  challenge,
+                  interaction,
+                  applied: false,
+                });
+                this.advanceChallenges();
+              }
               return;
             }
-            const attempt = interaction.phase === "waiting" ? 2 : 1;
+            const attempt =
+              interaction.phase === "code" ? interaction.attempt : 1;
             challenge.interaction = {
               phase: "code",
               attempt,
@@ -2089,6 +2219,7 @@ class PaymentInterceptor {
     const interaction = challenge.interaction;
     if (interaction?.phase !== "code") return false;
     challenge.interaction = { ...interaction, phase: "submitting" };
+    let invoked = false;
     try {
       const pageOrigin = await readPageOrigin(
         this.connection,
@@ -2101,6 +2232,24 @@ class PaymentInterceptor {
         challenge.interaction = interaction;
         return false;
       }
+      const world = await this.connection.send(
+        "Page.createIsolatedWorld",
+        {
+          frameId: challenge.start.frameId,
+          worldName: challenge.world,
+        },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (
+        !isRecord(world) ||
+        world.executionContextId !== interaction.contextId
+      ) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      challenge.verification = { requests: new Set(), generation: 0 };
+      invoked = true;
       const result = await this.connection.send(
         "Runtime.callFunctionOn",
         {
@@ -2108,24 +2257,25 @@ class PaymentInterceptor {
           if (location.origin !== origin) return false;
           const form = globalThis.__sapiomChallengeForm;
           if (!form || form.inspect() !== "code") return false;
-          const input = form.input;
+          let input = form.input;
           delete form.responseSince;
-          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, code);
-          input.dispatchEvent(new Event("input", { bubbles: true }));
-          input.dispatchEvent(new Event("change", { bubbles: true }));
-          if (form.inspect() !== "code" || form.submit.disabled ||
-              form.submit.matches?.(":disabled") || form.submit.isConnected === false ||
-              ("form" in form.submit && form.submit.form !== form.input.form)) return false;
-          const liveForm = form.input.form;
-          let submitted = false;
-          const onSubmit = (event) => { if (event.target === liveForm) submitted = true; };
-          document.addEventListener("submit", onSubmit, true);
-          try {
-            form.submit.click();
-            return submitted;
-          } finally {
-            document.removeEventListener("submit", onSubmit, true);
+          const enter = (element) => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
+            element.dispatchEvent(new Event("input", { bubbles: true }));
+            element.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          enter(input);
+          if (form.inspect() !== "code") return false;
+          if (form.input !== input) {
+            input = form.input;
+            enter(input);
+            if (form.inspect() !== "code" || form.input !== input) return false;
           }
+          if (form.submit.disabled || form.submit.matches?.(":disabled") ||
+              form.submit.isConnected === false || input.isConnected === false ||
+              ("form" in form.submit && form.submit.form !== input.form)) return false;
+          form.submit.click();
+          return true;
         }`,
           executionContextId: interaction.contextId,
           arguments: [
@@ -2143,12 +2293,15 @@ class PaymentInterceptor {
           : undefined;
       challenge.interaction = {
         ...interaction,
-        phase: value === true ? "waiting" : "code",
+        phase: value === false ? "code" : "waiting",
       };
+      if (value === false) challenge.verification = undefined;
       return value === true;
     } catch {
       if (this.canResolveChallenge(challenge)) {
-        challenge.interaction = interaction;
+        challenge.interaction = invoked
+          ? { ...interaction, phase: "waiting" }
+          : interaction;
       }
       return false;
     }
@@ -2425,17 +2578,23 @@ function challengeFormScript(
   waitingAttempt: 1 | 2 | undefined,
   navigationPending: boolean,
   navigationGeneration: number,
+  networkPending: boolean,
+  networkGeneration: number,
 ): string {
   return `(() => {
     if (location.origin !== ${JSON.stringify(origin)}) return;
     const state = globalThis.__sapiomChallengeForm ??= {};
-    if (document.readyState !== "complete" || !document.body?.firstElementChild) {
+    if (state.navigationGeneration !== ${navigationGeneration}) {
+      state.navigationGeneration = ${navigationGeneration};
+      delete state.noCodeSince;
+    }
+    if (document.readyState !== "complete" || !document.body?.firstElementChild || ${navigationPending}) {
       delete state.noCodeSince;
       delete state.responseSince;
     }
     if (!document.body?.firstElementChild) return;
     const app = () => {
-      if (document.readyState !== "complete") return;
+      if (document.readyState !== "complete" || ${navigationPending}) return;
       state.noCodeSince ??= Date.now();
       return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
@@ -2461,12 +2620,12 @@ function challengeFormScript(
     };
     const kind = state.inspect();
     if (!${waitingAttempt ?? 0}) return kind;
-    const responseKey = "${waitingAttempt}:${navigationGeneration}";
+    const responseKey = "${waitingAttempt}:${navigationGeneration}:${networkGeneration}";
     if (state.responseKey !== responseKey) {
       state.responseKey = responseKey;
       delete state.responseSince;
     }
-    if (kind !== "code" || document.readyState !== "complete" || ${navigationPending}) {
+    if (kind !== "code" || document.readyState !== "complete" || ${navigationPending} || ${networkPending}) {
       delete state.responseSince;
       return "waiting";
     }

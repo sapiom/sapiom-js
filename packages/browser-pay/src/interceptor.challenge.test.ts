@@ -435,6 +435,391 @@ describe("passive 3-D Secure challenge handoff", () => {
       },
     );
 
+    function settledWorld(code = true) {
+      let now = 0;
+      let probes = 0;
+      const button = { type: "submit", getClientRects: () => [{}] };
+      const input = {
+        type: "password",
+        getClientRects: () => [{}],
+        form: { querySelectorAll: () => [button] },
+      };
+      const world = {
+        Date: { now: () => now },
+        location: { origin: ACS },
+        document: {
+          readyState: "complete",
+          body: { firstElementChild: {} },
+          querySelectorAll: () => (code ? [input] : []),
+        },
+        getComputedStyle: () => ({ visibility: "visible" }),
+      };
+      evaluateReply = (command) => {
+        if (command.params.contextId !== 91) return;
+        probes++;
+        return {
+          result: {
+            value: runInNewContext(command.params.expression as string, world),
+          },
+        };
+      };
+      return {
+        setNow: (value: number) => {
+          now = value;
+        },
+        probe: async () => {
+          const before = probes;
+          await waitFor(() => probes > before, "settlement probe");
+          await pause(15);
+        },
+      };
+    }
+
+    test.each(["Network.loadingFinished", "Network.loadingFailed"])(
+      "in-flight ACS verification blocks rejection until %s and a fresh quiet window",
+      async (completion) => {
+        const clock = settledWorld();
+        await open();
+        expect(
+          await handle.submitChallengeCode("buyer-target", "NETWORK_CALLER"),
+        ).toBe(true);
+        stub.emit({
+          method: "Network.requestWillBeSent",
+          sessionId: "buyer-frame",
+          params: {
+            requestId: "verify",
+            frameId: "acs-document",
+            type: "Fetch",
+            request: { url: ACS + "/verify", method: "POST", headers: {} },
+          },
+        });
+        await clock.probe();
+        clock.setNow(5000);
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        stub.emit({
+          method: completion,
+          sessionId: "unrelated-session",
+          params: { requestId: "verify" },
+        });
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        stub.emit({
+          method: completion,
+          sessionId: "buyer-frame",
+          params: { requestId: "verify" },
+        });
+        await clock.probe();
+        clock.setNow(6999);
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        clock.setNow(7000);
+        await waitFor(
+          () =>
+            events.filter((e) => e.type === "challenge_prompt").length === 2,
+          "quiet retry",
+        );
+        expect(
+          await handle.submitChallengeCode(
+            "buyer-target",
+            "SECOND_NETWORK_CALLER",
+          ),
+        ).toBe(true);
+        stub.emit({
+          method: "Network.requestWillBeSent",
+          sessionId: "buyer-frame",
+          params: {
+            requestId: "verify-second",
+            frameId: "acs-document",
+            type: "XHR",
+            request: { url: ACS + "/verify", method: "POST", headers: {} },
+          },
+        });
+        await clock.probe();
+        clock.setNow(12000);
+        await clock.probe();
+        expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+        await pagePost("buyer", "late-network-success", "cres");
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_ended"),
+          "late network success",
+        );
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(2);
+      },
+    );
+
+    test("a verification request completed between polls resets the quiet window", async () => {
+      const clock = settledWorld();
+      await open();
+      expect(
+        await handle.submitChallengeCode("buyer-target", "BRIEF_VERIFY"),
+      ).toBe(true);
+      await clock.probe();
+      clock.setNow(1500);
+      await clock.probe();
+      stub.emit({
+        method: "Network.requestWillBeSent",
+        sessionId: "buyer-frame",
+        params: {
+          requestId: "brief-verification",
+          frameId: "acs-document",
+          type: "Fetch",
+          request: { url: ACS + "/verify", method: "POST", headers: {} },
+        },
+      });
+      stub.emit({
+        method: "Network.loadingFinished",
+        sessionId: "buyer-frame",
+        params: { requestId: "brief-verification" },
+      });
+      await clock.probe();
+      clock.setNow(2000);
+      await clock.probe();
+      expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
+        1,
+      );
+      clock.setNow(3499);
+      await clock.probe();
+      expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
+        1,
+      );
+      clock.setNow(3500);
+      await waitFor(
+        () => events.filter((e) => e.type === "challenge_prompt").length === 2,
+        "fresh quiet window after brief verification",
+      );
+    });
+
+    test("inline completion continues while an earlier observation body is pending", async () => {
+      const clock = settledWorld();
+      await open();
+      expect(
+        await handle.submitChallengeCode("buyer-target", "FIRST_INLINE_QUEUE"),
+      ).toBe(true);
+      await clock.probe();
+      clock.setNow(2000);
+      await waitFor(
+        () => events.filter((e) => e.type === "challenge_prompt").length === 2,
+        "second prompt",
+      );
+      expect(
+        await handle.submitChallengeCode("buyer-target", "SECOND_INLINE_QUEUE"),
+      ).toBe(true);
+      await clock.probe();
+      let release: ((value: unknown) => void) | undefined;
+      bodyReply = () =>
+        new Promise((resolve) => {
+          release = resolve;
+        });
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "buyer-frame",
+        params: {
+          requestId: "earlier-observation",
+          networkId: "network-earlier-observation",
+          request: {
+            url: ACS + "/background",
+            method: "POST",
+            hasPostData: true,
+            headers: {},
+          },
+        },
+      });
+      await waitFor(() => release !== undefined, "earlier body pending");
+      await pagePost("buyer", "inline-completion", "cres");
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "inline-completion",
+        ),
+      ).toBe(true);
+      clock.setNow(4000);
+      await clock.probe();
+      expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+      release!({ postData: "unrelated=background" });
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_ended"),
+        "ordered inline completion",
+      );
+      expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+    });
+
+    test("queued retry cannot accept code in a new document before its prompt is delivered", async () => {
+      const clock = settledWorld();
+      const evaluate = evaluateReply!;
+      let contextId = 91;
+      const writtenContexts: number[] = [];
+      evaluateReply = (command) =>
+        evaluate({
+          ...command,
+          params: {
+            ...command.params,
+            contextId:
+              command.params.contextId === 92 ? 91 : command.params.contextId,
+          },
+        });
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: contextId };
+        if (command.method === "Runtime.callFunctionOn") {
+          writtenContexts.push(command.params.executionContextId as number);
+          return { result: { value: true } };
+        }
+      };
+      await open();
+      expect(
+        await handle.submitChallengeCode("buyer-target", "FIRST_PINNED_CALLER"),
+      ).toBe(true);
+      await clock.probe();
+      await attachPage("other");
+      let release: (() => void) | undefined;
+      continueReply = (command) =>
+        command.params.requestId === "blocked-start"
+          ? new Promise((resolve) => {
+              release = () => resolve({});
+            })
+          : undefined;
+      await pagePost("other", "blocked-start", "creq");
+      await waitFor(
+        () => release !== undefined,
+        "earlier challenge continuation held",
+      );
+      contextId = 92;
+      await clock.probe();
+      clock.setNow(2000);
+      await clock.probe();
+      try {
+        expect(
+          events.filter(
+            (e) => e.type === "challenge_prompt" && e.pageId === "buyer-target",
+          ),
+        ).toHaveLength(1);
+        expect(
+          await handle.submitChallengeCode(
+            "buyer-target",
+            "STALE_UNPROMPTED_REPLY",
+          ),
+        ).toBe(false);
+        expect(writtenContexts).toEqual([91]);
+      } finally {
+        release!();
+      }
+      await waitFor(
+        () =>
+          events.filter(
+            (e) => e.type === "challenge_prompt" && e.pageId === "buyer-target",
+          ).length === 2,
+        "delivered retry prompt",
+      );
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "FRESH_PROMPTED_REPLY",
+        ),
+      ).toBe(true);
+      expect(writtenContexts).toEqual([91, 92]);
+    });
+
+    test("a received delayed-body completion wins over second-attempt denial", async () => {
+      const clock = settledWorld();
+      await open();
+      expect(
+        await handle.submitChallengeCode("buyer-target", "FIRST_QUEUE"),
+      ).toBe(true);
+      await clock.probe();
+      clock.setNow(2000);
+      await waitFor(
+        () => events.filter((e) => e.type === "challenge_prompt").length === 2,
+        "second prompt",
+      );
+      expect(
+        await handle.submitChallengeCode("buyer-target", "SECOND_QUEUE"),
+      ).toBe(true);
+      await clock.probe();
+      let release: ((value: unknown) => void) | undefined;
+      bodyReply = () =>
+        new Promise((resolve) => {
+          release = resolve;
+        });
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "buyer-frame",
+        params: {
+          requestId: "delayed-cres",
+          networkId: "network-delayed-cres",
+          frameId: "acs-document",
+          request: {
+            url: MERCHANT + PATH,
+            method: "POST",
+            hasPostData: true,
+            headers: {},
+          },
+        },
+      });
+      await waitFor(() => release !== undefined, "held completion body");
+      clock.setNow(4000);
+      await clock.probe();
+      expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+      release!({ postData: `cres=${SENTINEL}` });
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_ended"),
+        "queued completion",
+      );
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "delayed-cres",
+        ),
+      ).toBe(true);
+      expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+    });
+
+    test.each(["Page.frameStartedLoading", "Page.frameScheduledNavigation"])(
+      "%s blocks and resets initial app settlement",
+      async (method) => {
+        const clock = settledWorld(false);
+        await open("app", false);
+        await clock.probe();
+        clock.setNow(1500);
+        stub.emit({
+          method,
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await clock.probe();
+        clock.setNow(5000);
+        await clock.probe();
+        expect(events.filter((e) => e.type === "challenge_prompt")).toEqual([]);
+        stub.emit({
+          method: "Page.frameStoppedLoading",
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await clock.probe();
+        clock.setNow(6999);
+        await clock.probe();
+        expect(events.filter((e) => e.type === "challenge_prompt")).toEqual([]);
+        clock.setNow(7000);
+        await waitFor(
+          () =>
+            events.some(
+              (e) => e.type === "challenge_prompt" && e.kind === "app",
+            ),
+          "settled app after navigation",
+        );
+      },
+    );
+
     test("slow submit reply still settles a rejection and prompts once more", async () => {
       let now = 0;
       let probes = 0;
@@ -494,6 +879,97 @@ describe("passive 3-D Secure challenge handoff", () => {
         2,
       );
     });
+
+    test.each([false, true])(
+      "entry replacement once is populated; repeated replacement refuses %s",
+      async (repeat) => {
+        const writes: string[] = [];
+        const receipts: string[] = [];
+        const values = new Map<unknown, string>();
+        let input: Record<string, unknown>;
+        const form = { querySelectorAll: () => [button] };
+        const button = {
+          type: "submit",
+          disabled: false,
+          isConnected: true,
+          getClientRects: () => [{}],
+          matches: () => false,
+          click: () => receipts.push(values.get(input) ?? "EMPTY"),
+        };
+        const makeInput = (replace: boolean): Record<string, unknown> => ({
+          type: "password",
+          form,
+          isConnected: true,
+          getClientRects: () => [{}],
+          dispatchEvent: (event: { type: string }) => {
+            if (replace && event.type === "input") input = makeInput(repeat);
+          },
+          get value(): never {
+            throw new Error("must never read code");
+          },
+        });
+        input = makeInput(true);
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: function (this: unknown, value: string) {
+            writes.push(value);
+            values.set(this, value);
+          },
+        });
+        const world = {
+          location: { origin: ACS },
+          HTMLInputElement: Input,
+          Event: class {
+            constructor(public type: string) {}
+          },
+          document: {
+            readyState: "complete",
+            body: { firstElementChild: {} },
+            querySelectorAll: () => [input],
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          },
+          getComputedStyle: () => ({ visibility: "visible" }),
+        };
+        evaluateReply = (command) =>
+          command.params.contextId === 91
+            ? {
+                result: {
+                  value: runInNewContext(
+                    command.params.expression as string,
+                    world,
+                  ),
+                },
+              }
+            : undefined;
+        formReply = (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method === "Runtime.callFunctionOn") {
+            const args = (command.params.arguments as { value: unknown }[]).map(
+              (a) => a.value,
+            );
+            return {
+              result: {
+                value: runInNewContext(
+                  `(${command.params.functionDeclaration})(...args)`,
+                  { ...world, globalThis: world, args },
+                ),
+              },
+            };
+          }
+        };
+        await open();
+        expect(
+          await handle.submitChallengeCode(
+            "buyer-target",
+            "REPLACEMENT_CALLER",
+          ),
+        ).toBe(!repeat);
+        expect(writes).toEqual(["REPLACEMENT_CALLER", "REPLACEMENT_CALLER"]);
+        expect(receipts).toEqual(repeat ? [] : ["REPLACEMENT_CALLER"]);
+      },
+    );
 
     test.each([true, false])(
       "reactive form submits live control; submit fires %s",
@@ -586,7 +1062,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         await open();
         expect(
           await handle.submitChallengeCode("buyer-target", "REACTIVE_CALLER"),
-        ).toBe(fires);
+        ).toBe(true);
         expect(observed).toEqual(
           fires ? ["REACTIVE_CALLER", "submitted"] : ["REACTIVE_CALLER"],
         );
@@ -979,11 +1455,12 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(submitted).toEqual(["FIRST_SENTINEL"]);
     });
 
-    test("refuses a different document after the code prompt", async () => {
+    test("replacement document re-prompts the same attempt before receiving code", async () => {
       await open();
+      let contextId = 91;
       formReply = (command) => {
         if (command.method === "Page.createIsolatedWorld")
-          return { executionContextId: 92 };
+          return { executionContextId: contextId };
         if (command.method === "Runtime.callFunctionOn") {
           if (command.params.executionContextId === 91)
             throw new Error("document destroyed");
@@ -993,30 +1470,28 @@ describe("passive 3-D Secure challenge handoff", () => {
           return { result: { value: true } };
         }
       };
-      evaluateReply = (command) => {
-        if (command.params.contextId === 92)
-          return { result: { value: "code" } };
-      };
-      await waitFor(
-        () =>
-          stub.commands.some(
-            (command) =>
-              command.method === "Runtime.evaluate" &&
-              command.params.contextId === 92,
-          ),
-        "fresh ACS context",
-      );
-      await pause(10);
+      contextId = 92;
+      evaluateReply = (command) =>
+        command.params.contextId === 92
+          ? { result: { value: "code" } }
+          : undefined;
       expect(
-        await handle.submitChallengeCode(
-          "buyer-target",
-          "FRESH_CONTEXT_SENTINEL",
-        ),
+        await handle.submitChallengeCode("buyer-target", "STALE_REPLY"),
       ).toBe(false);
       expect(submitted).toEqual([]);
+      await waitFor(
+        () => events.filter((e) => e.type === "challenge_prompt").length === 2,
+        "replacement document prompt",
+      );
       expect(
-        events.filter((event) => event.type === "challenge_prompt"),
-      ).toHaveLength(1);
+        events
+          .filter((e) => e.type === "challenge_prompt")
+          .map((e) => e.attempt),
+      ).toEqual([1, 1]);
+      expect(
+        await handle.submitChallengeCode("buyer-target", "FRESH_REPLY"),
+      ).toBe(true);
+      expect(submitted).toEqual(["FRESH_REPLY"]);
     });
 
     test("explicit no-write refusal preserves the same code attempt", async () => {
@@ -1077,72 +1552,64 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(submitted).toEqual(["RACING_CODE_SENTINEL"]);
     });
 
-    test("unconfirmed submit does not consume an attempt after input replacement", async () => {
-      const button = {
-        type: "submit",
-        disabled: false,
-        getClientRects: () => [{}],
-      };
-      let input = {
-        type: "password",
-        disabled: false,
-        getClientRects: () => [{}],
-        form: { querySelectorAll: () => [button] },
-      };
-      Object.defineProperty(input, "value", {
-        get: () => {
-          throw new Error("must never read a code");
-        },
-      });
-      const world = {
-        location: { origin: ACS },
-        document: {
-          readyState: "complete",
-          body: { firstElementChild: {} },
-          querySelectorAll: () => [input],
-        },
-        getComputedStyle: () => ({ visibility: "visible" }),
-      };
-      evaluateReply = (command) => {
-        if (command.params.contextId === 91) {
-          return {
-            result: {
-              value: runInNewContext(
-                command.params.expression as string,
-                world,
-              ),
-            },
-          };
-        }
-      };
+    test("uncertain CDP execution reserves the attempt and redacts failures", async () => {
+      await open();
       formReply = (command) => {
         if (command.method === "Page.createIsolatedWorld")
           return { executionContextId: 91 };
         if (command.method === "Runtime.callFunctionOn")
           throw new Error("UNKNOWN_CODE_SENTINEL");
       };
-      await open();
       expect(
         await handle.submitChallengeCode(
           "buyer-target",
           "UNKNOWN_CODE_SENTINEL",
         ),
       ).toBe(false);
-      await pause(240);
       expect(
-        events.filter((event) => event.type === "challenge_prompt"),
-      ).toHaveLength(1);
-      expect(submitted).toEqual([]);
-      input = { ...input };
-      await pause(2100);
+        await handle.submitChallengeCode("buyer-target", "SECOND_SEND"),
+      ).toBe(false);
       expect(
-        events.filter((event) => event.type === "challenge_prompt"),
-      ).toHaveLength(1);
-      expect(events.some((event) => event.type === "challenge_denied")).toBe(
-        false,
-      );
+        stub.commands.filter((c) => c.method === "Runtime.callFunctionOn")
+          .length,
+      ).toBe(1);
       expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
         "UNKNOWN_CODE_SENTINEL",
+      );
+    });
+
+    test("CDP exception details reserve an uncertain submitted attempt", async () => {
+      await open();
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 91 };
+        if (command.method === "Runtime.callFunctionOn")
+          return {
+            exceptionDetails: { text: "ASYNC_HANDLER_CODE_SENTINEL" },
+            result: { type: "undefined" },
+          };
+      };
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "EXCEPTION_CODE_SENTINEL",
+        ),
+      ).toBe(false);
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "REPEATED_EXCEPTION_CODE",
+        ),
+      ).toBe(false);
+      expect(
+        stub.commands.filter((c) => c.method === "Runtime.callFunctionOn")
+          .length,
+      ).toBe(1);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+        "EXCEPTION_CODE_SENTINEL",
+      );
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+        "ASYNC_HANDLER_CODE_SENTINEL",
       );
     });
 
