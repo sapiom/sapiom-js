@@ -2369,6 +2369,7 @@ class PaymentInterceptor {
           .toLowerCase() === "application/x-www-form-urlencoded"
       )
         return [...new URLSearchParams(value).values()].some(matchesValue);
+      if (value === code) return true;
       try {
         const leafMatches = (leaf: unknown): boolean =>
           matchesValue(leaf) ||
@@ -2585,6 +2586,8 @@ class PaymentInterceptor {
           };
           document.addEventListener?.("submit", onSubmit, true);
           try {
+            if (!await checkpoint()) return false;
+            if (!form.ready() || form.input !== input) return false;
             if (!await enter(input)) return false;
             if (!await checkpoint()) return;
             if (!form.ready()) return false;

@@ -642,6 +642,8 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit valid network multipart",
       "auto-submit valid network base64",
       "auto-submit valid network base64url",
+      "auto-submit valid network raw-leading-zero",
+      "auto-submit valid network raw-alphabetic",
       "telemetry omitted-body",
       "telemetry POST",
       "telemetry Document",
@@ -665,8 +667,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit disables",
       "auto-submit removes",
     ])("round7 %s", async (scenario) => {
-      const caller =
-        scenario.includes("encoded") || scenario.endsWith("lowercase")
+      const caller = scenario.endsWith("raw-leading-zero")
+        ? "00" + "3819"
+        : scenario.includes("encoded") || scenario.endsWith("lowercase")
           ? "CALLER +/?"
           : scenario.endsWith("base64url")
             ? ">>?"
@@ -711,10 +714,15 @@ describe("passive 3-D Secure challenge handoff", () => {
       let submittedDuringEntry = false;
       const listeners = new Map<string, () => void>();
       let duringValidity: (() => void) | undefined;
+      let validationReached = false;
       const form = {
-        noValidate:
-          scenario.endsWith("novalidate") &&
-          !scenario.endsWith("formnovalidate"),
+        get noValidate() {
+          validationReached = writes.length > 0;
+          return (
+            scenario.endsWith("novalidate") &&
+            !scenario.endsWith("formnovalidate")
+          );
+        },
         get elements() {
           return [
             input,
@@ -826,6 +834,13 @@ describe("passive 3-D Secure challenge handoff", () => {
                         : scenario.endsWith("PUT")
                           ? "PUT"
                           : "POST",
+                    ...(scenario.includes("raw-")
+                      ? {
+                          headers: {
+                            "Content-Type": "text/plain;charset=UTF-8",
+                          },
+                        }
+                      : {}),
                     ...(scenario.endsWith("encoded-url")
                       ? {}
                       : scenario.endsWith("omitted-body") ||
@@ -833,33 +848,37 @@ describe("passive 3-D Secure challenge handoff", () => {
                           scenario.endsWith("overlapping-bodies")
                         ? { hasPostData: true }
                         : {
-                            postData: scenario.endsWith("leading-dashes")
-                              ? "--code=" + caller
-                              : scenario.endsWith("json-number")
-                                ? JSON.stringify({ nested: [Number(caller)] })
-                                : scenario.endsWith("json")
-                                  ? JSON.stringify({ nested: [caller] })
-                                  : scenario.endsWith("multipart")
-                                    ? '--boundary\r\nContent-Disposition: form-data; name="code"\r\n\r\n' +
-                                      caller +
-                                      "\r\n--boundary--\r\n"
-                                    : "code=" +
-                                      (scenario.endsWith("lowercase")
-                                        ? encoded.replace(
-                                            /%[A-F0-9]{2}/g,
-                                            (escape) => escape.toLowerCase(),
-                                          )
-                                        : scenario.endsWith("base64url")
-                                          ? Buffer.from(caller).toString(
-                                              "base64url",
+                            postData: scenario.includes("raw-")
+                              ? caller
+                              : scenario.endsWith("leading-dashes")
+                                ? "--code=" + caller
+                                : scenario.endsWith("json-number")
+                                  ? JSON.stringify({ nested: [Number(caller)] })
+                                  : scenario.endsWith("json")
+                                    ? JSON.stringify({ nested: [caller] })
+                                    : scenario.endsWith("multipart")
+                                      ? '--boundary\r\nContent-Disposition: form-data; name="code"\r\n\r\n' +
+                                        caller +
+                                        "\r\n--boundary--\r\n"
+                                      : "code=" +
+                                        (scenario.endsWith("lowercase")
+                                          ? encoded.replace(
+                                              /%[A-F0-9]{2}/g,
+                                              (escape) => escape.toLowerCase(),
                                             )
-                                          : scenario.endsWith("base64")
+                                          : scenario.endsWith("base64url")
                                             ? Buffer.from(caller).toString(
-                                                "base64",
+                                                "base64url",
                                               )
-                                            : scenario.endsWith("encoded-body")
-                                              ? encoded
-                                              : caller),
+                                            : scenario.endsWith("base64")
+                                              ? Buffer.from(caller).toString(
+                                                  "base64",
+                                                )
+                                              : scenario.endsWith(
+                                                    "encoded-body",
+                                                  )
+                                                ? encoded
+                                                : caller),
                           }),
                   },
                 },
@@ -931,10 +950,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       fetchedBody = scenario.startsWith("telemetry")
         ? "event=entry"
         : "code=" + caller;
-      let checkpoints = 0;
       const world = {
         requestAnimationFrame: (callback: () => void) => {
-          if (++checkpoints === 2 && scenario.startsWith("late invalid"))
+          if (validationReached && scenario.startsWith("late invalid"))
             valid = false;
           setTimeout(callback, 0);
         },
@@ -2362,6 +2380,74 @@ describe("passive 3-D Secure challenge handoff", () => {
       )!;
       expect(call.params.arguments).toContainEqual({ value: destination });
     });
+
+    test.each(["detach", "close"])(
+      "queued browser submission after %s never enters caller code",
+      async (cleanup) => {
+        await open();
+        const writes: string[] = [];
+        const clicks: boolean[] = [];
+        const input = {
+          type: "text",
+          dispatchEvent: () => {},
+          form: { checkValidity: () => true },
+        };
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (value: string) => writes.push(value),
+        });
+        const world = {
+          location: { origin: ACS },
+          document: { readyState: "complete" },
+          HTMLInputElement: Input,
+          Event: class {},
+          __sapiomChallengeForm: {
+            ready: () => true,
+            input,
+            submit: { click: () => clicks.push(true) },
+          },
+        };
+        let release: (() => void) | undefined;
+        let execution: Promise<unknown> | undefined;
+        formReply = async (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method !== "Runtime.callFunctionOn") return;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          execution = Promise.resolve(
+            runInNewContext(
+              `(${command.params.functionDeclaration})(...args)`,
+              {
+                ...world,
+                globalThis: world,
+                args: (command.params.arguments as { value: unknown }[]).map(
+                  (a) => a.value,
+                ),
+              },
+            ),
+          );
+          return { result: { value: await execution } };
+        };
+        const pending = handle.submitChallengeCode("buyer-target", SENTINEL);
+        await waitFor(() => release !== undefined, "queued browser submission");
+        if (cleanup === "detach") await handle.detach();
+        else await stub.close();
+        await pause(20);
+        const before = [...events];
+        release!();
+        await waitFor(
+          () => execution !== undefined,
+          "browser execution after cleanup",
+        );
+        await execution;
+        expect(await pending).toBe(false);
+        expect(writes).toHaveLength(0);
+        expect(clicks).toHaveLength(0);
+        expect(events).toEqual(before);
+      },
+    );
 
     test("types only caller argument, never a DOM value or another source", async () => {
       const code = "CALLER_CODE_SENTINEL_741";

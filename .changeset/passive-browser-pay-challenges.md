@@ -20,7 +20,8 @@ Run entry, deferred replacement settlement and Verify within one browser functio
 
 Use monotonic receipt deadlines for prompt and submission eligibility as well as passive responses, with private protocol correlation. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.
 
-Match complete decoded 3DS request values, including base64, before Verify.
+Match complete raw or decoded 3DS request values, including base64, before Verify.
+Authorize queued entry against the attached challenge before typing.
 Recheck browser expiry before entry and click; settle rejection only after
 submission and ignore zero-area or collapsed challenge controls.
 
