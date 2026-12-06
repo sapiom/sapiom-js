@@ -1,4 +1,5 @@
 import { setTimeout as pause } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
 import {
   startCdpStub,
   NO_REPLY,
@@ -31,10 +32,12 @@ describe("passive 3-D Secure challenge handoff", () => {
   let relay: jest.Mock;
   let warn: jest.Mock;
   let fetchedBody: string | undefined;
+  let challengeTimeoutMs = 180;
   let bodyError: boolean;
   let continueReply: ((command: CdpCommand) => unknown) | undefined;
   let evaluateReply: ((command: CdpCommand) => unknown) | undefined;
   let bodyReply: ((command: CdpCommand) => unknown) | undefined;
+  let formReply: ((command: CdpCommand) => unknown) | undefined;
 
   beforeEach(async () => {
     events = [];
@@ -43,9 +46,16 @@ describe("passive 3-D Secure challenge handoff", () => {
     bodyError = false;
     continueReply = undefined;
     bodyReply = undefined;
+    formReply = undefined;
     evaluateReply = undefined;
     fetchedBody = undefined;
     stub = await startCdpStub((command) => {
+      if (
+        command.method === "Page.createIsolatedWorld" ||
+        command.method === "Runtime.callFunctionOn"
+      ) {
+        return formReply?.(command);
+      }
       if (command.method === "Runtime.evaluate")
         return evaluateReply?.(command);
       if (command.method === "Fetch.continueRequest")
@@ -63,7 +73,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         injectionRef: "inj_challenge",
       },
       logger: { warn },
-      challengeTimeoutMs: 180,
+      challengeTimeoutMs,
     });
     handle.on((event) => events.push(event));
     stub.emit({
@@ -158,6 +168,421 @@ describe("passive 3-D Secure challenge handoff", () => {
       `${page}-frame`,
     );
   }
+
+  describe("user-assisted checkout 3DS", () => {
+    let rendered: "app" | "code" | "waiting";
+    let submitted: string[];
+
+    beforeAll(() => {
+      challengeTimeoutMs = 800;
+    });
+    afterAll(() => {
+      challengeTimeoutMs = 180;
+    });
+
+    beforeEach(() => {
+      rendered = "code";
+      submitted = [];
+      formReply = (command) => {
+        if (
+          command.method === "Page.createIsolatedWorld" &&
+          command.params.worldName?.toString().startsWith("sapiom-3ds-")
+        ) {
+          return { executionContextId: 91 };
+        }
+        if (command.method === "Runtime.callFunctionOn") {
+          const args = command.params.arguments as { value: string }[];
+          submitted.push(args[0].value);
+          rendered = "waiting";
+          return { result: { value: true } };
+        }
+      };
+      evaluateReply = (command) => {
+        if (command.params.contextId === 91)
+          return { result: { value: rendered } };
+      };
+    });
+
+    async function open(kind: "app" | "code" = "code") {
+      rendered = kind;
+      await attachPage("buyer");
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "buyer-frame",
+        params: {
+          requestId: "user-start",
+          frameId: "acs-document",
+          request: {
+            url: ACS + PATH,
+            method: "POST",
+            postData: `creq=${SENTINEL}`,
+            headers: {},
+          },
+        },
+      });
+      await waitFor(
+        () => events.some((event) => event.type === "challenge_prompt"),
+        "user prompt",
+      );
+    }
+
+    test.each(["app", "code"] as const)(
+      "prompts user for %s challenge without relaying ACS request",
+      async (kind) => {
+        await open(kind);
+        expect(events.slice(0, 2)).toEqual([
+          { type: "challenge", origin: ACS, pageId: "buyer-target" },
+          {
+            type: "challenge_prompt",
+            kind,
+            attempt: 1,
+            origin: ACS,
+            pageId: "buyer-target",
+          },
+        ]);
+        expect(relay).not.toHaveBeenCalled();
+        if (kind === "app") {
+          expect(
+            await handle.submitChallengeCode("buyer-target", "CALLER_ONLY"),
+          ).toBe(false);
+          expect(submitted).toEqual([]);
+        }
+      },
+    );
+
+    test("types only caller argument, never a DOM value or another source", async () => {
+      const code = "CALLER_CODE_SENTINEL_741";
+      await open();
+      expect(await handle.submitChallengeCode("buyer-target", code)).toBe(true);
+      expect(submitted).toEqual([code]);
+      const commands = stub.commands.filter(
+        (command) => command.method === "Runtime.callFunctionOn",
+      );
+      expect(commands).toHaveLength(1);
+      expect(commands[0].sessionId).toBe("buyer-frame");
+      expect(commands[0].params.executionContextId).toBe(91);
+      expect(commands[0].params.arguments).toEqual([
+        { value: code },
+        { value: ACS },
+      ]);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(code);
+      await pagePost("buyer", "user-end", "cres");
+      await waitFor(
+        () => events.some((event) => event.type === "challenge_ended"),
+        "completion",
+      );
+      expect(await handle.submitChallengeCode("buyer-target", code)).toBe(
+        false,
+      );
+      expect(submitted).toEqual([code]);
+    });
+
+    test("waits on unchanged submitted form, asks once more on fresh render, then denies", async () => {
+      await open();
+      expect(
+        await handle.submitChallengeCode("buyer-target", "WRONG_ONE_SENTINEL"),
+      ).toBe(true);
+      await pause(110);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+      rendered = "code";
+      await waitFor(
+        () =>
+          events.some(
+            (event) => event.type === "challenge_prompt" && event.attempt === 2,
+          ),
+        "second prompt",
+      );
+      expect(
+        await handle.submitChallengeCode("buyer-target", "WRONG_TWO_SENTINEL"),
+      ).toBe(true);
+      rendered = "code";
+      await waitFor(
+        () => events.some((event) => event.type === "challenge_denied"),
+        "denied",
+      );
+      expect(
+        await handle.submitChallengeCode("buyer-target", "THIRD_SENTINEL"),
+      ).toBe(false);
+      await pagePost("buyer", "late-end", "cres");
+      await pause(210);
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge_prompt",
+        "challenge_prompt",
+        "challenge_denied",
+      ]);
+      expect(submitted).toEqual(["WRONG_ONE_SENTINEL", "WRONG_TWO_SENTINEL"]);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toMatch(
+        /WRONG_(ONE|TWO)_SENTINEL|THIRD_SENTINEL/,
+      );
+    });
+
+    test.each(["app", "code"] as const)(
+      "%s timeout denies further code submission with one terminal",
+      async (kind) => {
+        await open(kind);
+        await waitFor(
+          () => events.some((event) => event.type === "challenge_timeout"),
+          "timeout",
+        );
+        expect(
+          await handle.submitChallengeCode("buyer-target", "LATE_SENTINEL"),
+        ).toBe(false);
+        await pagePost("buyer", "late-end", "cres");
+        await pause(30);
+        expect(
+          events.filter((event) =>
+            [
+              "challenge_ended",
+              "challenge_timeout",
+              "challenge_denied",
+            ].includes(event.type),
+          ),
+        ).toEqual([
+          { type: "challenge_timeout", origin: ACS, pageId: "buyer-target" },
+        ]);
+        expect(submitted).toEqual([]);
+      },
+    );
+
+    test.each(["source", "page", "frame", "handle"] as const)(
+      "refuses code after %s detach",
+      async (kind) => {
+        await open();
+        if (kind === "handle") await handle.detach();
+        else {
+          stub.emit(
+            kind === "frame"
+              ? {
+                  method: "Page.frameDetached",
+                  sessionId: "buyer-frame",
+                  params: { frameId: "acs-document" },
+                }
+              : {
+                  method: "Target.detachedFromTarget",
+                  params: {
+                    sessionId: kind === "source" ? "buyer-frame" : "buyer",
+                  },
+                },
+          );
+          await pause(20);
+        }
+        expect(
+          await handle.submitChallengeCode("buyer-target", "DETACH_SENTINEL"),
+        ).toBe(false);
+        expect(submitted).toEqual([]);
+      },
+    );
+
+    test("invalid codes and other pages cannot write to ACS", async () => {
+      await open();
+      for (const code of ["", "  ", undefined, null, 123456]) {
+        expect(
+          await handle.submitChallengeCode("buyer-target", code as string),
+        ).toBe(false);
+      }
+      expect(
+        await handle.submitChallengeCode("other-target", "SENTINEL_OTHER"),
+      ).toBe(false);
+      expect(submitted).toEqual([]);
+    });
+
+    test("concurrent code submissions reserve one attempt", async () => {
+      await open();
+      const first = handle.submitChallengeCode(
+        "buyer-target",
+        "FIRST_SENTINEL",
+      );
+      expect(
+        await handle.submitChallengeCode("buyer-target", "CONCURRENT_SENTINEL"),
+      ).toBe(false);
+      expect(await first).toBe(true);
+      expect(submitted).toEqual(["FIRST_SENTINEL"]);
+    });
+
+    test("refreshes a ready ACS context after rerender without consuming an attempt", async () => {
+      await open();
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 92 };
+        if (command.method === "Runtime.callFunctionOn") {
+          expect(command.params.executionContextId).toBe(92);
+          submitted.push(
+            (command.params.arguments as { value: string }[])[0].value,
+          );
+          return { result: { value: true } };
+        }
+      };
+      evaluateReply = (command) => {
+        if (command.params.contextId === 92)
+          return { result: { value: "code" } };
+      };
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (command) =>
+              command.method === "Runtime.evaluate" &&
+              command.params.contextId === 92,
+          ),
+        "fresh ACS context",
+      );
+      await pause(10);
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "FRESH_CONTEXT_SENTINEL",
+        ),
+      ).toBe(true);
+      expect(submitted).toEqual(["FRESH_CONTEXT_SENTINEL"]);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+    });
+
+    test("explicit no-write refusal preserves the same code attempt", async () => {
+      await open();
+      let refuse = true;
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 91 };
+        if (command.method === "Runtime.callFunctionOn") {
+          if (refuse) return { result: { value: false } };
+          submitted.push(
+            (command.params.arguments as { value: string }[])[0].value,
+          );
+          rendered = "waiting";
+          return { result: { value: true } };
+        }
+      };
+      expect(
+        await handle.submitChallengeCode("buyer-target", "REFUSED_NO_WRITE"),
+      ).toBe(false);
+      expect(submitted).toEqual([]);
+      refuse = false;
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "ACCEPTED_SAME_ATTEMPT",
+        ),
+      ).toBe(true);
+      expect(submitted).toEqual(["ACCEPTED_SAME_ATTEMPT"]);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+    });
+
+    test("a stale in-flight ready probe cannot consume the submitted attempt", async () => {
+      await open();
+      let release: ((value: unknown) => void) | undefined;
+      evaluateReply = (command) => {
+        if (command.params.contextId !== 91) return;
+        if (!release)
+          return new Promise((resolve) => {
+            release = resolve;
+          });
+        return { result: { value: rendered } };
+      };
+      await waitFor(() => release !== undefined, "held ready probe");
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "RACING_CODE_SENTINEL",
+        ),
+      ).toBe(true);
+      release!({ result: { value: "code" } });
+      await pause(130);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+      expect(submitted).toEqual(["RACING_CODE_SENTINEL"]);
+    });
+
+    test("unknown no-write CDP failure waits on unchanged actual form structure", async () => {
+      const button = {
+        type: "submit",
+        disabled: false,
+        getClientRects: () => [{}],
+      };
+      let input = {
+        type: "password",
+        disabled: false,
+        getClientRects: () => [{}],
+        form: { querySelectorAll: () => [button] },
+      };
+      Object.defineProperty(input, "value", {
+        get: () => {
+          throw new Error("must never read a code");
+        },
+      });
+      const world = {
+        location: { origin: ACS },
+        document: {
+          readyState: "complete",
+          body: { firstElementChild: {} },
+          querySelectorAll: () => [input],
+        },
+        getComputedStyle: () => ({ visibility: "visible" }),
+      };
+      evaluateReply = (command) => {
+        if (command.params.contextId === 91) {
+          return {
+            result: {
+              value: runInNewContext(
+                command.params.expression as string,
+                world,
+              ),
+            },
+          };
+        }
+      };
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 91 };
+        if (command.method === "Runtime.callFunctionOn")
+          throw new Error("UNKNOWN_CODE_SENTINEL");
+      };
+      await open();
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          "UNKNOWN_CODE_SENTINEL",
+        ),
+      ).toBe(false);
+      await pause(240);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+      expect(submitted).toEqual([]);
+      input = { ...input };
+      await waitFor(
+        () =>
+          events.some(
+            (event) => event.type === "challenge_prompt" && event.attempt === 2,
+          ),
+        "fresh form after unknown result",
+      );
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+        "UNKNOWN_CODE_SENTINEL",
+      );
+    });
+
+    test("code-bearing CDP failures never escape into errors, events or logger", async () => {
+      await open();
+      formReply = (command) => {
+        if (command.method === "Runtime.callFunctionOn")
+          throw new Error("ERROR_CODE_SENTINEL");
+        return { executionContextId: 91 };
+      };
+      expect(
+        await handle.submitChallengeCode("buyer-target", "ERROR_CODE_SENTINEL"),
+      ).toBe(false);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+        "ERROR_CODE_SENTINEL",
+      );
+    });
+  });
 
   test.each(["before-reply", "after-reply"] as const)(
     "recovered iframe completes in its owning tab with announcement %s",
