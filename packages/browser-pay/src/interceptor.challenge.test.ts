@@ -334,6 +334,275 @@ describe("passive 3-D Secure challenge handoff", () => {
       },
     );
 
+    test.each([
+      "inline rejection",
+      "pending redraw",
+      "pending navigation",
+    ] as const)(
+      "%s uses settled response evidence, never input identity",
+      async (scenario) => {
+        let now = 0;
+        let probes = 0;
+        const button = { type: "submit", getClientRects: () => [{}] };
+        let input = {
+          type: "password",
+          getClientRects: () => [{}],
+          form: { querySelectorAll: () => [button] },
+          get value(): never {
+            throw new Error("must never read code");
+          },
+        };
+        const world = {
+          Date: { now: () => now },
+          location: { origin: ACS },
+          document: {
+            readyState: "complete",
+            body: { firstElementChild: {} },
+            querySelectorAll: () => [input],
+          },
+          getComputedStyle: () => ({ visibility: "visible" }),
+        };
+        evaluateReply = (command) => {
+          if (command.params.contextId !== 91) return;
+          probes++;
+          return {
+            result: {
+              value: runInNewContext(
+                command.params.expression as string,
+                world,
+              ),
+            },
+          };
+        };
+        const probe = async () => {
+          const before = probes;
+          await waitFor(() => probes > before, "response probe");
+          await pause(15);
+        };
+        await open();
+        expect(
+          await handle.submitChallengeCode("buyer-target", "FIRST_ONLY"),
+        ).toBe(true);
+        if (scenario === "pending redraw") input = Object.create(input);
+        if (scenario === "pending navigation") {
+          stub.emit({
+            method: "Page.frameStartedLoading",
+            sessionId: "buyer-frame",
+            params: { frameId: "acs-document" },
+          });
+        }
+        await probe();
+        now = scenario === "pending navigation" ? 9000 : 1999;
+        await probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        if (scenario !== "inline rejection") {
+          await pagePost("buyer", "settled-success", "cres");
+          await waitFor(
+            () => events.some((e) => e.type === "challenge_ended"),
+            "success",
+          );
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(1);
+          expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+          return;
+        }
+        now = 2000;
+        await waitFor(
+          () =>
+            events.filter((e) => e.type === "challenge_prompt").length === 2,
+          "inline retry",
+        );
+        expect(
+          await handle.submitChallengeCode("buyer-target", "SECOND_ONLY"),
+        ).toBe(true);
+        await probe();
+        now = 3999;
+        await probe();
+        expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+        now = 4000;
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_denied"),
+          "second inline denial",
+        );
+        expect(await handle.submitChallengeCode("buyer-target", "THIRD")).toBe(
+          false,
+        );
+        expect(submitted).toEqual(["FIRST_ONLY", "SECOND_ONLY"]);
+      },
+    );
+
+    test("slow submit reply still settles a rejection and prompts once more", async () => {
+      let now = 0;
+      let probes = 0;
+      const button = { type: "submit", getClientRects: () => [{}] };
+      let input = {
+        type: "password",
+        getClientRects: () => [{}],
+        form: { querySelectorAll: () => [button] },
+      };
+      const world = {
+        Date: { now: () => now },
+        location: { origin: ACS },
+        document: {
+          readyState: "complete",
+          body: { firstElementChild: {} },
+          querySelectorAll: () => [input],
+        },
+        getComputedStyle: () => ({ visibility: "visible" }),
+      };
+      evaluateReply = (command) => {
+        if (command.params.contextId !== 91) return;
+        probes++;
+        return {
+          result: {
+            value: runInNewContext(command.params.expression as string, world),
+          },
+        };
+      };
+      await open();
+      formReply = async (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 91 };
+        if (command.method === "Runtime.callFunctionOn") {
+          submitted.push(
+            (command.params.arguments as { value: string }[])[0].value,
+          );
+          input = { ...input };
+          await pause(450);
+          return { result: { value: true } };
+        }
+      };
+      const before = probes;
+      expect(
+        await handle.submitChallengeCode("buyer-target", "SLOW_REPLY"),
+      ).toBe(true);
+      expect(probes - before).toBeGreaterThan(1);
+      expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
+        1,
+      );
+      now = 2000;
+      await waitFor(
+        () =>
+          events.some((e) => e.type === "challenge_prompt" && e.attempt === 2),
+        "retry after slow submit",
+      );
+      expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
+        2,
+      );
+    });
+
+    test.each([true, false])(
+      "reactive form submits live control; submit fires %s",
+      async (fires) => {
+        const observed: string[] = [];
+        let listener: ((event: { target: unknown }) => void) | undefined;
+        const form = {};
+        let live = false;
+        const button = {
+          type: "submit",
+          getClientRects: () => [{}],
+          click: () => {
+            if (live && fires) {
+              observed.push("submitted");
+              listener?.({ target: form });
+            }
+          },
+        };
+        const input = {
+          type: "password",
+          form: { querySelectorAll: () => [button] },
+          getClientRects: () => [{}],
+          dispatchEvent: () => {
+            live = true;
+          },
+        };
+        Object.defineProperty(input, "value", {
+          get: () => {
+            throw Error("no value reads");
+          },
+        });
+        const document = {
+          readyState: "complete",
+          body: { firstElementChild: {} },
+          querySelectorAll: () => [input],
+          addEventListener: (_: string, fn: typeof listener) => {
+            listener = fn;
+          },
+          removeEventListener: () => {
+            listener = undefined;
+          },
+        };
+        // The live form identity changes during the input event.
+        Object.defineProperty(input, "form", {
+          get: () =>
+            live
+              ? form
+              : { querySelectorAll: () => [{ ...button, click: () => {} }] },
+        });
+        Object.assign(form, { querySelectorAll: () => [button] });
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (code: string) => observed.push(code),
+        });
+        const world = {
+          location: { origin: ACS },
+          document,
+          HTMLInputElement: Input,
+          Event: class {},
+          getComputedStyle: () => ({ visibility: "visible" }),
+        };
+        evaluateReply = (command) =>
+          command.params.contextId === 91
+            ? {
+                result: {
+                  value: runInNewContext(
+                    command.params.expression as string,
+                    world,
+                  ),
+                },
+              }
+            : undefined;
+        formReply = (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method === "Runtime.callFunctionOn") {
+            const args = (command.params.arguments as { value: unknown }[]).map(
+              (a) => a.value,
+            );
+            return {
+              result: {
+                value: runInNewContext(
+                  `(${command.params.functionDeclaration})(...args)`,
+                  { ...world, globalThis: world, args },
+                ),
+              },
+            };
+          }
+        };
+        await open();
+        expect(
+          await handle.submitChallengeCode("buyer-target", "REACTIVE_CALLER"),
+        ).toBe(fires);
+        expect(observed).toEqual(
+          fires ? ["REACTIVE_CALLER", "submitted"] : ["REACTIVE_CALLER"],
+        );
+        if (!fires) {
+          expect(
+            await handle.submitChallengeCode(
+              "buyer-target",
+              "RETRY_SAME_ATTEMPT",
+            ),
+          ).toBe(false);
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(1);
+        }
+      },
+    );
+
     test("types only caller argument, never a DOM value or another source", async () => {
       const code = "CALLER_CODE_SENTINEL_741";
       await open();
@@ -361,7 +630,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(submitted).toEqual([code]);
     });
 
-    test("waits on unchanged submitted form, asks once more on fresh render, then denies", async () => {
+    test("waits while response is pending, asks once more when settled, then denies", async () => {
       await open();
       expect(
         await handle.submitChallengeCode("buyer-target", "WRONG_ONE_SENTINEL"),
@@ -486,13 +755,14 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(submitted).toEqual(["FIRST_SENTINEL"]);
     });
 
-    test("refreshes a ready ACS context after rerender without consuming an attempt", async () => {
+    test("refuses a different document after the code prompt", async () => {
       await open();
       formReply = (command) => {
         if (command.method === "Page.createIsolatedWorld")
           return { executionContextId: 92 };
         if (command.method === "Runtime.callFunctionOn") {
-          expect(command.params.executionContextId).toBe(92);
+          if (command.params.executionContextId === 91)
+            throw new Error("document destroyed");
           submitted.push(
             (command.params.arguments as { value: string }[])[0].value,
           );
@@ -518,8 +788,8 @@ describe("passive 3-D Secure challenge handoff", () => {
           "buyer-target",
           "FRESH_CONTEXT_SENTINEL",
         ),
-      ).toBe(true);
-      expect(submitted).toEqual(["FRESH_CONTEXT_SENTINEL"]);
+      ).toBe(false);
+      expect(submitted).toEqual([]);
       expect(
         events.filter((event) => event.type === "challenge_prompt"),
       ).toHaveLength(1);
@@ -583,7 +853,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(submitted).toEqual(["RACING_CODE_SENTINEL"]);
     });
 
-    test("unknown no-write CDP failure waits on unchanged actual form structure", async () => {
+    test("unconfirmed submit does not consume an attempt after input replacement", async () => {
       const button = {
         type: "submit",
         disabled: false,
@@ -640,12 +910,12 @@ describe("passive 3-D Secure challenge handoff", () => {
       ).toHaveLength(1);
       expect(submitted).toEqual([]);
       input = { ...input };
-      await waitFor(
-        () =>
-          events.some(
-            (event) => event.type === "challenge_prompt" && event.attempt === 2,
-          ),
-        "fresh form after unknown result",
+      await pause(2100);
+      expect(
+        events.filter((event) => event.type === "challenge_prompt"),
+      ).toHaveLength(1);
+      expect(events.some((event) => event.type === "challenge_denied")).toBe(
+        false,
       );
       expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
         "UNKNOWN_CODE_SENTINEL",

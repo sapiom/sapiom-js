@@ -386,6 +386,7 @@ interface PageChallenge {
         sessionId: string;
         contextId: number;
       };
+  navigation?: { loading: boolean; scheduled: boolean; generation: number };
   poll?: ReturnType<typeof setTimeout>;
   world: string;
 }
@@ -607,6 +608,32 @@ class PaymentInterceptor {
           challenge.interaction = undefined;
           clearTimeout(challenge.poll);
         }
+      }
+    } else if (
+      [
+        "Page.frameStartedLoading",
+        "Page.frameStoppedLoading",
+        "Page.frameScheduledNavigation",
+        "Page.frameClearedScheduledNavigation",
+      ].includes(event.method)
+    ) {
+      for (const challenge of this.challenges.open.values()) {
+        if (challenge.start.frameId !== event.params.frameId) continue;
+        const navigation = (challenge.navigation ??= {
+          loading: false,
+          scheduled: false,
+          generation: 0,
+        });
+        if (event.method === "Page.frameStartedLoading") {
+          navigation.loading = true;
+          navigation.generation++;
+        } else if (event.method === "Page.frameStoppedLoading") {
+          navigation.loading = false;
+          navigation.scheduled = false;
+        } else if (event.method === "Page.frameScheduledNavigation") {
+          navigation.scheduled = true;
+          navigation.generation++;
+        } else navigation.scheduled = false;
       }
     } else if (event.method === "Target.targetInfoChanged") {
       this.onTargetInfoChanged(event);
@@ -1915,12 +1942,21 @@ class PaymentInterceptor {
             continue;
           const contextId = world.executionContextId;
           const interaction = challenge.interaction!;
+          const navigationGeneration = challenge.navigation?.generation ?? 0;
           const result = await this.connection.send(
             "Runtime.evaluate",
             {
               expression: challengeFormScript(
                 challenge.start.event!.origin,
-                interaction.phase === "waiting",
+                interaction.phase === "waiting" ||
+                  interaction.phase === "submitting"
+                  ? interaction.attempt
+                  : undefined,
+                !!(
+                  challenge.navigation?.loading ||
+                  challenge.navigation?.scheduled
+                ),
+                navigationGeneration,
               ),
               contextId,
               returnByValue: true,
@@ -1938,12 +1974,16 @@ class PaymentInterceptor {
               : undefined;
           if (kind !== "app" && kind !== "code" && kind !== "waiting") continue;
           if (interaction.phase === "submitting") return;
+          if (
+            interaction.phase === "waiting" &&
+            (challenge.navigation?.loading ||
+              challenge.navigation?.scheduled ||
+              navigationGeneration !== (challenge.navigation?.generation ?? 0))
+          )
+            continue;
           if (kind === "code" && interaction.phase === "code") {
-            challenge.interaction = {
-              ...interaction,
-              sessionId: session.sessionId,
-              contextId,
-            };
+            // A prompt belongs to its original document's execution context.
+            break;
           } else if (kind === "code") {
             if (interaction.phase === "waiting" && interaction.attempt === 2) {
               challenge.state = "denied";
@@ -2018,12 +2058,21 @@ class PaymentInterceptor {
           const form = globalThis.__sapiomChallengeForm;
           if (!form || form.inspect() !== "code") return false;
           const input = form.input;
-          const submit = form.submit;
+          delete form.responseSince;
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, code);
           input.dispatchEvent(new Event("input", { bubbles: true }));
           input.dispatchEvent(new Event("change", { bubbles: true }));
-          submit.click();
-          return true;
+          if (form.inspect() !== "code") return false;
+          const liveForm = form.input.form;
+          let submitted = false;
+          const onSubmit = (event) => { if (event.target === liveForm) submitted = true; };
+          document.addEventListener("submit", onSubmit, true);
+          try {
+            form.submit.click();
+            return submitted;
+          } finally {
+            document.removeEventListener("submit", onSubmit, true);
+          }
         }`,
           executionContextId: interaction.contextId,
           arguments: [
@@ -2041,12 +2090,12 @@ class PaymentInterceptor {
           : undefined;
       challenge.interaction = {
         ...interaction,
-        phase: value === false ? "code" : "waiting",
+        phase: value === true ? "waiting" : "code",
       };
       return value === true;
     } catch {
       if (this.canResolveChallenge(challenge)) {
-        challenge.interaction = { ...interaction, phase: "waiting" };
+        challenge.interaction = interaction;
       }
       return false;
     }
@@ -2318,12 +2367,19 @@ class PaymentInterceptor {
 
 const CHALLENGE_APP_SETTLE_MS = 2000;
 
-function challengeFormScript(origin: string, waiting: boolean): string {
+function challengeFormScript(
+  origin: string,
+  waitingAttempt: 1 | 2 | undefined,
+  navigationPending: boolean,
+  navigationGeneration: number,
+): string {
   return `(() => {
     if (location.origin !== ${JSON.stringify(origin)}) return;
     const state = globalThis.__sapiomChallengeForm ??= {};
-    if (document.readyState !== "complete" || !document.body?.firstElementChild)
+    if (document.readyState !== "complete" || !document.body?.firstElementChild) {
       delete state.noCodeSince;
+      delete state.responseSince;
+    }
     if (!document.body?.firstElementChild) return;
     const app = () => {
       if (document.readyState !== "complete") return;
@@ -2332,7 +2388,7 @@ function challengeFormScript(origin: string, waiting: boolean): string {
     };
     const visible = (element) => element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility !== "hidden" && !element.disabled;
-    state.inspect = (waiting = false) => {
+    state.inspect = () => {
       const inputs = [...document.querySelectorAll("input")].filter((input) =>
         ["text", "password", "tel", "number"].includes(input.type) && visible(input));
       if (inputs.length !== 1) return app();
@@ -2345,11 +2401,21 @@ function challengeFormScript(origin: string, waiting: boolean): string {
       delete state.noCodeSince;
       state.input = input;
       state.submit = submit;
-      if (waiting && state.offered === input) return "waiting";
-      state.offered = input;
       return "code";
     };
-    return state.inspect(${waiting});
+    const kind = state.inspect();
+    if (!${waitingAttempt ?? 0}) return kind;
+    const responseKey = "${waitingAttempt}:${navigationGeneration}";
+    if (state.responseKey !== responseKey) {
+      state.responseKey = responseKey;
+      delete state.responseSince;
+    }
+    if (kind !== "code" || document.readyState !== "complete" || ${navigationPending}) {
+      delete state.responseSince;
+      return "waiting";
+    }
+    state.responseSince ??= Date.now();
+    return Date.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
   })()`;
 }
 
