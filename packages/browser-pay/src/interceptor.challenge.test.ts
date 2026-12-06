@@ -443,18 +443,31 @@ describe("passive 3-D Secure challenge handoff", () => {
       "external verify",
       "disabled fieldset",
       "invalid form",
+      "novalidate",
+      "formnovalidate",
+      "number",
+      "auto-submit invalid",
+      "auto-submit clears required",
       "auto-submit disables",
       "auto-submit removes",
     ])("round7 %s", async (scenario) => {
       const writes: string[] = [];
       const clicks: string[] = [];
+      let now = 0;
+      let probes = 0;
       let available = true;
       let fieldsetDisabled = scenario === "disabled fieldset";
-      let valid = scenario !== "invalid form";
+      let valid = ![
+        "invalid form",
+        "novalidate",
+        "formnovalidate",
+        "auto-submit invalid",
+      ].includes(scenario);
       let ambiguous = scenario === "ambiguous initial";
       const verify = {
         type: "submit",
         textContent: "Verify",
+        formNoValidate: scenario === "formnovalidate",
         disabled: false,
         getClientRects: () => [{}],
         click: () => clicks.push("verify"),
@@ -470,6 +483,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         click: () => clicks.push("alternate"),
       };
       const form = {
+        noValidate: scenario === "novalidate",
         get elements() {
           return [
             input,
@@ -486,7 +500,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         checkValidity: () => valid,
       };
       const input = {
-        type: "text",
+        type: scenario === "number" ? "number" : "text",
         form,
         disabled: false,
         getClientRects: () => [{}],
@@ -495,6 +509,23 @@ describe("passive 3-D Secure challenge handoff", () => {
           if (event.type !== "input") return;
           if (scenario === "auto-submit disables") fieldsetDisabled = true;
           if (scenario === "auto-submit removes") available = false;
+          if (
+            ["auto-submit invalid", "auto-submit clears required"].includes(
+              scenario,
+            )
+          ) {
+            valid = false;
+            stub.emit({
+              method: "Network.requestWillBeSent",
+              sessionId: "buyer-frame",
+              params: {
+                requestId: "entry-verify",
+                frameId: "acs-document",
+                type: "Fetch",
+                request: { url: ACS + "/verify", method: "POST", headers: {} },
+              },
+            });
+          }
         },
       };
       function Input() {}
@@ -505,6 +536,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       });
       const world = {
+        Date: { now: () => now },
         location: { origin: ACS },
         HTMLInputElement: Input,
         Event: class {
@@ -517,17 +549,20 @@ describe("passive 3-D Secure challenge handoff", () => {
           querySelectorAll: () => (available ? [input] : []),
         },
       };
-      evaluateReply = (command) =>
-        command.params.contextId === 91
-          ? {
-              result: {
-                value: runInNewContext(
-                  command.params.expression as string,
-                  world,
-                ),
-              },
-            }
-          : undefined;
+      evaluateReply = (command) => {
+        if (command.params.contextId !== 91) return;
+        probes++;
+        return {
+          result: {
+            value: runInNewContext(command.params.expression as string, world),
+          },
+        };
+      };
+      const probe = async () => {
+        const before = probes;
+        await waitFor(() => probes > before, "entry settlement probe");
+        await pause(15);
+      };
       formReply = (command) => {
         if (command.method === "Page.createIsolatedWorld")
           return { executionContextId: 91 };
@@ -565,21 +600,82 @@ describe("passive 3-D Secure challenge handoff", () => {
         kind: "code",
         attempt: 1,
       });
-      const refused = ambiguous || !valid || scenario.startsWith("auto-submit");
+      const refused =
+        ambiguous ||
+        scenario === "invalid form" ||
+        scenario === "number" ||
+        scenario.startsWith("auto-submit");
       expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
         !refused,
       );
       expect(clicks).toEqual(refused ? [] : ["verify"]);
-      expect(writes).toEqual(ambiguous ? [] : ["CALLER"]);
-      if (ambiguous || !valid) {
-        ambiguous = false;
+      expect(writes).toEqual(
+        ambiguous || scenario === "number" ? [] : ["CALLER"],
+      );
+      if (scenario === "invalid form" || scenario.startsWith("auto-submit")) {
         valid = true;
         expect(
-          await handle.submitChallengeCode("buyer-target", "CORRECTED"),
-        ).toBe(true);
-        expect(writes).toEqual(
-          scenario === "invalid form" ? ["CALLER", "CORRECTED"] : ["CORRECTED"],
+          await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
+        ).toBe(false);
+        expect(writes).toEqual(["CALLER"]);
+      }
+      if (scenario === "number") {
+        for (const incompatible of [
+          "123\n",
+          "1e3",
+          "-1",
+          "1.2",
+          "１２３",
+          " 123",
+        ]) {
+          expect(
+            await handle.submitChallengeCode("buyer-target", incompatible),
+          ).toBe(false);
+        }
+        expect(writes).toEqual([]);
+      }
+      if (
+        ["auto-submit invalid", "auto-submit clears required"].includes(
+          scenario,
+        )
+      ) {
+        await probe();
+        now = 5000;
+        await probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        stub.emit({
+          method: "Network.loadingFinished",
+          sessionId: "buyer-frame",
+          params: { requestId: "entry-verify" },
+        });
+        await probe();
+        now = 6999;
+        await probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        now = 7000;
+        await waitFor(
+          () =>
+            events.filter((e) => e.type === "challenge_prompt").length === 2,
+          "auto-submit rejection retry",
         );
+        expect(clicks).toEqual([]);
+        return;
+      }
+      if (ambiguous || scenario === "number") {
+        ambiguous = false;
+        expect(
+          await handle.submitChallengeCode(
+            "buyer-target",
+            scenario === "number" ? "001234" : "CORRECTED",
+          ),
+        ).toBe(true);
+        expect(writes).toEqual([
+          scenario === "number" ? "001234" : "CORRECTED",
+        ]);
         expect(
           events.filter((e) => e.type === "challenge_prompt"),
         ).toHaveLength(1);
@@ -629,6 +725,9 @@ describe("passive 3-D Secure challenge handoff", () => {
         };
       };
       return {
+        input,
+        button,
+        world,
         setNow: (value: number) => {
           now = value;
         },
@@ -639,6 +738,77 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
     }
+
+    test.each(["absent", "ambiguous", "disabled"])(
+      "round8 %s Verify is not rejection evidence on either attempt",
+      async (scenario) => {
+        const clock = settledWorld();
+        await open();
+        for (const attempt of [1, 2]) {
+          expect(
+            await handle.submitChallengeCode("buyer-target", "CALLER"),
+          ).toBe(true);
+          const elements = clock.input.form.elements;
+          if (scenario === "absent") clock.input.form.elements = [];
+          if (scenario === "ambiguous")
+            clock.input.form.elements = [clock.button, { ...clock.button }];
+          Object.assign(clock.button, { disabled: scenario === "disabled" });
+          await clock.probe();
+          clock.setNow(attempt * 10000);
+          await clock.probe();
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(attempt);
+          expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+          clock.input.form.elements = elements;
+          Object.assign(clock.button, { disabled: false });
+          await clock.probe();
+          clock.setNow(attempt * 10000 + 1999);
+          await clock.probe();
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(attempt);
+          clock.setNow(attempt * 10000 + 2000);
+          await waitFor(
+            () =>
+              attempt === 1
+                ? events.filter((e) => e.type === "challenge_prompt").length ===
+                  2
+                : events.some((e) => e.type === "challenge_denied"),
+            "eligible retry settlement",
+          );
+        }
+      },
+    );
+
+    test.each(["input", "ancestor"])(
+      "round8 transparent %s cannot offer code submission",
+      async (scenario) => {
+        const clock = settledWorld();
+        const transparent = { parentElement: null };
+        if (scenario === "ancestor")
+          Object.assign(clock.input, { parentElement: transparent });
+        Object.assign(clock.world, {
+          getComputedStyle: (element: unknown) => ({
+            visibility: "visible",
+            opacity:
+              element === (scenario === "input" ? clock.input : transparent)
+                ? "0"
+                : "1",
+          }),
+        });
+        await open("code", false);
+        await clock.probe();
+        clock.setNow(2000);
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_prompt"),
+          "app prompt",
+        );
+        expect(events.find((e) => e.type === "challenge_prompt")).toMatchObject(
+          { kind: "app" },
+        );
+      },
+    );
 
     test.each(["Network.loadingFinished", "Network.loadingFailed"])(
       "in-flight ACS verification blocks rejection until %s and a fresh quiet window",
@@ -1045,9 +1215,11 @@ describe("passive 3-D Secure challenge handoff", () => {
       );
     });
 
-    test.each([false, true])(
-      "entry replacement once is populated; repeated replacement refuses %s",
-      async (repeat) => {
+    test.each(["once", "repeated", "number"])(
+      "entry replacement %s preserves caller code and attempt reservation",
+      async (scenario) => {
+        const repeat = scenario === "repeated";
+        const numeric = scenario === "number";
         const writes: string[] = [];
         const receipts: string[] = [];
         const values = new Map<unknown, string>();
@@ -1066,13 +1238,17 @@ describe("passive 3-D Secure challenge handoff", () => {
           matches: () => false,
           click: () => receipts.push(values.get(input) ?? "EMPTY"),
         };
-        const makeInput = (replace: boolean): Record<string, unknown> => ({
-          type: "password",
+        const makeInput = (
+          replace: boolean,
+          number = false,
+        ): Record<string, unknown> => ({
+          type: number ? "number" : "password",
           form,
           isConnected: true,
           getClientRects: () => [{}],
           dispatchEvent: (event: { type: string }) => {
-            if (replace && event.type === "input") input = makeInput(repeat);
+            if (replace && event.type === "input")
+              input = makeInput(repeat, numeric);
           },
           get value(): never {
             throw new Error("must never read code");
@@ -1135,9 +1311,19 @@ describe("passive 3-D Secure challenge handoff", () => {
             "buyer-target",
             "REPLACEMENT_CALLER",
           ),
-        ).toBe(!repeat);
-        expect(writes).toEqual(["REPLACEMENT_CALLER", "REPLACEMENT_CALLER"]);
-        expect(receipts).toEqual(repeat ? [] : ["REPLACEMENT_CALLER"]);
+        ).toBe(!repeat && !numeric);
+        expect(writes).toEqual(
+          numeric
+            ? ["REPLACEMENT_CALLER"]
+            : ["REPLACEMENT_CALLER", "REPLACEMENT_CALLER"],
+        );
+        expect(receipts).toEqual(
+          repeat || numeric ? [] : ["REPLACEMENT_CALLER"],
+        );
+        expect(
+          await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
+        ).toBe(false);
+        expect(writes).toHaveLength(numeric ? 1 : 2);
       },
     );
 

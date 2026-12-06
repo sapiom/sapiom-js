@@ -12,4 +12,6 @@ Recognize initially disabled Verify controls, exclude alternate submit actions, 
 
 Wait for ACS verification requests to finish before the two-second rejection window. Queue rejection behind received challenge responses, re-prompt replacement documents on the same attempt, and rewrite an entry-replaced input once before clicking. Pending navigation resets bank-app classification.
 
-Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, preserve native-validation corrections, and reserve uncertain auto-submission after entry events.
+Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, honor native validation opt-outs, and reserve every refusal after entry events, including native validation failures.
+
+Require an eligible Verify for rejection evidence. Exclude transparent controls and refuse incompatible numeric codes before entry.

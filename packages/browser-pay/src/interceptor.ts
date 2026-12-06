@@ -2258,6 +2258,8 @@ class PaymentInterceptor {
           const form = globalThis.__sapiomChallengeForm;
           if (!form || !form.ready()) return false;
           let input = form.input;
+          const canEnter = (element) => element.type !== "number" || !/[^0-9]/.test(code);
+          if (!canEnter(input)) return false;
           delete form.responseSince;
           const enter = (element) => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
@@ -2268,13 +2270,14 @@ class PaymentInterceptor {
           if (!form.ready()) return;
           if (form.input !== input) {
             input = form.input;
+            if (!canEnter(input)) return;
             enter(input);
             if (!form.ready() || form.input !== input) return;
           }
           if (form.submit.disabled || form.submit.matches?.(":disabled") ||
               form.submit.isConnected === false || input.isConnected === false ||
               ("form" in form.submit && form.submit.form !== input.form)) return;
-          if (!input.form.checkValidity()) return false;
+          if (!input.form.noValidate && !form.submit.formNoValidate && !input.form.checkValidity()) return;
           form.submit.click();
           return true;
         }`,
@@ -2599,8 +2602,13 @@ function challengeFormScript(
       state.noCodeSince ??= Date.now();
       return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
-    const visible = (element) => element.getClientRects().length > 0 &&
-      getComputedStyle(element).visibility !== "hidden";
+    const visible = (element) => {
+      if (!element.getClientRects().length || getComputedStyle(element).visibility === "hidden") return false;
+      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).opacity === "0") return false;
+      }
+      return true;
+    };
     state.inspect = () => {
       const inputs = [...document.querySelectorAll("input")].filter((input) =>
         ["text", "password", "tel", "number"].includes(input.type) && visible(input) && !input.disabled && !input.matches?.(":disabled"));
@@ -2629,7 +2637,7 @@ function challengeFormScript(
       state.responseKey = responseKey;
       delete state.responseSince;
     }
-    if (kind !== "code" || document.readyState !== "complete" || ${navigationPending} || ${networkPending}) {
+    if (kind !== "code" || !state.ready() || state.submit.disabled || state.submit.matches?.(":disabled") || document.readyState !== "complete" || ${navigationPending} || ${networkPending}) {
       delete state.responseSince;
       return "waiting";
     }
