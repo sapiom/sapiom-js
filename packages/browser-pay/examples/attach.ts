@@ -1,20 +1,15 @@
 /**
- * What an agent platform runs: attach the interceptor to a headed browser's
- * CDP URL and let the agent's own driver use that same URL. The browser keeps
- * its own identity and User-Agent (see "The checkout browser" in README.md).
+ * What an agent platform runs: open a Sapiom browser (captcha solving is the
+ * capability's own flag), attach the interceptor to the returned CDP URL, and
+ * let the agent's own driver use that same URL.
  *
- * Set CDP_URL to use a browser you started yourself, such as the local Chrome
- * from "The checkout browser" (CDP_URL=http://127.0.0.1:9222). Without
- * CDP_URL the script opens a headed Sapiom managed browser and closes it on
- * exit.
+ * A raw CDP URL works the same way: `attachInterceptor(process.env.CDP_URL, …)`.
  *
  *   SAPIOM_API_KEY=… TRANSACTION_ID=… INJECTION_REF=… PLACEHOLDER_NUMBER=… \
- *   [CDP_URL=…] npx tsx examples/attach.ts
+ *   npx tsx examples/attach.ts
  *
  * Set PROFILE_ID=shopify-card-vault for a Shopify checkout; leave it unset for
- * any other checkout. Without CDP_URL, set BROWSER_PROFILE_ID to a saved
- * browser profile (`browserAutomation.profiles`) to open the same signed-in
- * managed browser each time.
+ * any other checkout.
  */
 import { randomUUID } from "node:crypto";
 import { createClient } from "@sapiom/tools";
@@ -40,36 +35,31 @@ async function main(): Promise<void> {
   const injectionRef = process.env.INJECTION_REF;
   const number = process.env.PLACEHOLDER_NUMBER;
   const profileId = process.env.PROFILE_ID || undefined;
-  const browserProfileId = process.env.BROWSER_PROFILE_ID || undefined;
-  const cdpUrl = process.env.CDP_URL || undefined;
   if (!transactionId || !injectionRef || !number) {
     throw new Error(
       "TRANSACTION_ID, INJECTION_REF, and PLACEHOLDER_NUMBER are required",
     );
   }
 
-  // With CDP_URL the browser is yours: attach to it and leave it running.
-  const sapiom = cdpUrl ? undefined : createClient({ apiKey });
-  const session = await sapiom?.browserAutomation.sessions.createManaged({
+  const sapiom = createClient({ apiKey });
+  const session = await sapiom.browserAutomation.sessions.createManaged({
     idempotencyKey: randomUUID(),
     recording: false,
+    captchaSolver: true,
+    proxy: true,
+    stealth: true,
     headless: false,
-    ...(browserProfileId && { profileId: browserProfileId }),
   });
   let handle: InterceptorHandle | undefined;
   const shutdown = async () => {
     await handle?.detach()?.catch(() => {});
-    if (sapiom && session) {
-      await sapiom.browserAutomation.sessions
-        .closeManaged(session.sessionId)
-        .catch(() => {});
-      await sapiom.shutdown().catch(() => {});
-    }
+    await sapiom.browserAutomation.sessions
+      .closeManaged(session.sessionId)
+      .catch(() => {});
+    await sapiom.shutdown().catch(() => {});
   };
   try {
-    const target = cdpUrl ?? session?.cdpUrl;
-    if (!target) throw new Error("No CDP URL to attach to");
-    handle = await attachInterceptor(target, {
+    handle = await attachInterceptor(session.cdpUrl, {
       relay: httpPaymentRelay({
         baseUrl: process.env.SAPIOM_BASE_URL ?? "https://api.sapiom.ai",
         apiKey,
