@@ -109,7 +109,7 @@ describe("Adyen observations in existing documents", () => {
       ]) {
         expect(
           stub.commands.filter((command) => command.method === method),
-        ).toHaveLength(1);
+        ).toHaveLength(method === "Runtime.addBinding" ? 2 : 1);
       }
     } finally {
       releaseAutoAttach();
@@ -413,7 +413,7 @@ describe("Adyen observations in existing documents", () => {
           (command) =>
             command.sessionId === "page-1" && command.method === method,
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(method === "Runtime.addBinding" ? 2 : 1);
     }
   });
 });

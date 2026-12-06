@@ -14,6 +14,7 @@ import {
 import type { PaymentRelay, RelayCallOptions } from "./relay";
 import type {
   AdyenResultRequest,
+  HandoverReport,
   HeldPlaceholder,
   RelayRequest,
 } from "./index";
@@ -1443,6 +1444,98 @@ addEventListener("message", (event) => {
           await handle?.detach();
           shop.server.closeAllConnections();
           await new Promise((resolve) => shop.server.close(resolve));
+        }
+      },
+      60_000,
+    );
+
+    // Chrome resolves every `*.localhost` name to loopback. Hosts under one
+    // registrable name share a CDP target, so the frame is not among the
+    // attached ones; `127.0.0.1` gets its own.
+    it.each([
+      ["in its own target", "127.0.0.1", ["www.shop.localhost", "127.0.0.1"]],
+      [
+        "sharing the page's target",
+        "pay.shop.localhost",
+        ["www.shop.localhost"],
+      ],
+    ])(
+      "reports a placeholder typed into a card iframe %s when no request carried it",
+      async (_name, frameHost, frameHosts) => {
+        const script = {
+          status: 200,
+          headers: { "content-type": "text/javascript" },
+          body: "",
+        };
+        const pay = await startServer(
+          hits,
+          '<!doctype html><title>card</title><input id="number"><script src="/sdk.js?key=k"></script>',
+          "127.0.0.1",
+          { "/sdk.js": script },
+        );
+        const shop = await startServer(
+          hits,
+          `<!doctype html><title>merchant</title><script src="/app.js"></script><iframe src="http://${frameHost}:${pay.port}/frame.html?session=s"></iframe>`,
+          "127.0.0.1",
+          { "/app.js": script },
+        );
+        const reports: HandoverReport[] = [];
+        const events: InterceptorEvent[] = [];
+        const handle = await attachInterceptor(cdpUrl, {
+          relay: {
+            relay: async () => {
+              throw new Error("relay must not be called");
+            },
+            handoverReport: async (report) => {
+              reports.push(report);
+              return { recorded: true };
+            },
+          },
+          placeholder: PLACEHOLDER,
+        });
+        handle.on((event) => events.push(event));
+        const { chromium } = await import("playwright");
+        const browser = await chromium.connectOverCDP(cdpUrl);
+        let page: import("playwright").Page | undefined;
+        try {
+          page = await browser.contexts()[0].newPage();
+          await page.goto(`http://www.shop.localhost:${shop.port}/`, {
+            waitUntil: "load",
+          });
+          const field = page.frameLocator("iframe").locator("#number");
+          await field.pressSequentially("4111 1111 1111 1111");
+          await field.fill("");
+          await field.pressSequentially("4242 4242 4242 4242");
+          // A checkout that fails often leaves the page before detach().
+          await page.goto("about:blank");
+          await handle.detach();
+
+          expect(reports).toHaveLength(1);
+          expect({
+            ...reports[0],
+            scriptHosts: [...reports[0]!.scriptHosts].sort(),
+          }).toStrictEqual({
+            injectionRef: PLACEHOLDER.injectionRef,
+            reason: "placeholder_not_sent",
+            typedFrameHost: frameHost,
+            frameHosts,
+            scriptHosts: [frameHost, "www.shop.localhost"].sort(),
+            sdkVersion: nodeRequire("../package.json").version,
+          });
+          expect(events).toStrictEqual([
+            {
+              type: "not_sent",
+              url: `http://${frameHost}:${pay.port}`,
+              reported: true,
+            },
+          ]);
+        } finally {
+          await page?.close().catch(() => {});
+          await handle.detach();
+          for (const { server } of [pay, shop]) {
+            server.closeAllConnections();
+            await new Promise((resolve) => server.close(resolve));
+          }
         }
       },
       60_000,

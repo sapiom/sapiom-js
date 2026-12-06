@@ -1,6 +1,6 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import type { RelayRequest } from "./contract";
+import type { HandoverReport, RelayRequest } from "./contract";
 import {
   httpPaymentRelay,
   isRetryableRelayError,
@@ -678,4 +678,106 @@ describe("httpPaymentRelay adyenResult", () => {
       });
     }
   });
+});
+
+describe("httpPaymentRelay handoverReport", () => {
+  const REPORT: HandoverReport = {
+    injectionRef: "inj_fixture_report",
+    reason: "placeholder_not_sent",
+    typedFrameHost: "pay.psp.example",
+    frameHosts: ["shop.example", "pay.psp.example"],
+    scriptHosts: ["js.psp.example"],
+    sdkVersion: "0.10.0",
+  };
+
+  async function answering(
+    status: number,
+    body: string,
+    run: (
+      relay: ReturnType<typeof httpPaymentRelay>,
+      seen: { method?: string; url?: string; apiKey?: unknown; body?: string },
+    ) => Promise<void>,
+  ): Promise<void> {
+    const seen: Parameters<typeof run>[1] = {};
+    const server = await listen((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        seen.method = req.method;
+        seen.url = req.url;
+        seen.apiKey = req.headers["x-api-key"];
+        seen.body = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(body);
+      });
+    });
+    try {
+      await run(
+        httpPaymentRelay({
+          baseUrl: origin(server),
+          apiKey: "test-key",
+          transactionId: "tx_report",
+        }),
+        seen,
+      );
+    } finally {
+      server.close();
+    }
+  }
+
+  it("POSTs the report's own fields to the handover-report path with the api key", async () => {
+    await answering(
+      200,
+      JSON.stringify({ recorded: true, extra: "ignored" }),
+      async (relay, seen) => {
+        await expect(
+          relay.handoverReport!({
+            ...REPORT,
+            pageText: "not part of the contract",
+          } as HandoverReport),
+        ).resolves.toStrictEqual({ recorded: true });
+        expect(seen.method).toBe("POST");
+        expect(seen.url).toBe(
+          "/v1/transactions/tx_report/payment/handover-report",
+        );
+        expect(seen.apiKey).toBe("test-key");
+        expect(JSON.parse(seen.body ?? "")).toStrictEqual(REPORT);
+      },
+    );
+  });
+
+  it("returns recorded false for a repeat", async () => {
+    await answering(200, JSON.stringify({ recorded: false }), async (relay) => {
+      await expect(relay.handoverReport!(REPORT)).resolves.toStrictEqual({
+        recorded: false,
+      });
+    });
+  });
+
+  it("throws on a 404 from a backend without the endpoint, without retrying", async () => {
+    await answering(
+      404,
+      JSON.stringify({ message: "Cannot POST /v1/transactions/tx_report" }),
+      async (relay) => {
+        const error = await relay.handoverReport!(REPORT).catch(
+          (caught: unknown) => caught,
+        );
+        expect(error).toBeInstanceOf(RelayHttpError);
+        expect((error as RelayHttpError).status).toBe(404);
+        expect(isRetryableRelayError(error)).toBe(false);
+        expect((error as Error).message).not.toContain("tx_report");
+      },
+    );
+  });
+
+  it.each(["not json", JSON.stringify({ recorded: "yes" }), "null"])(
+    "throws without the response text on an unreadable 200: %s",
+    async (body) => {
+      await answering(200, body, async (relay) => {
+        await expect(relay.handoverReport!(REPORT)).rejects.toThrow(
+          "Handover report returned an unreadable response",
+        );
+      });
+    },
+  );
 });
