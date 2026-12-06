@@ -174,7 +174,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     let submitted: string[];
 
     beforeAll(() => {
-      challengeTimeoutMs = 800;
+      challengeTimeoutMs = 3000;
     });
     afterAll(() => {
       challengeTimeoutMs = 180;
@@ -203,7 +203,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       };
     });
 
-    async function open(kind: "app" | "code" = "code") {
+    async function open(kind: "app" | "code" = "code", waitForPrompt = true) {
       rendered = kind;
       await attachPage("buyer");
       stub.emit({
@@ -220,6 +220,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           },
         },
       });
+      if (!waitForPrompt) return;
       await waitFor(
         () => events.some((event) => event.type === "challenge_prompt"),
         "user prompt",
@@ -247,6 +248,89 @@ describe("passive 3-D Secure challenge handoff", () => {
           ).toBe(false);
           expect(submitted).toEqual([]);
         }
+      },
+    );
+
+    test.each(["delayed code", "app", "app fallback"] as const)(
+      "%s waits for rendered ACS structure before its first prompt",
+      async (scenario) => {
+        let now = 0;
+        let probes = 0;
+        let inputs: unknown[] = [];
+        const world = {
+          Date: { now: () => now },
+          location: { origin: ACS },
+          document: {
+            readyState: "interactive",
+            body: { firstElementChild: {} },
+            querySelectorAll: () => inputs,
+          },
+          getComputedStyle: () => ({ visibility: "visible" }),
+        };
+        evaluateReply = (command) => {
+          if (command.params.contextId !== 91) return;
+          probes++;
+          return {
+            result: {
+              value: runInNewContext(
+                command.params.expression as string,
+                world,
+              ),
+            },
+          };
+        };
+        const probe = async () => {
+          const before = probes;
+          await waitFor(() => probes > before, "ACS structure probe");
+          await pause(20);
+        };
+        const offerCode = () => {
+          const button = {
+            type: "submit",
+            getClientRects: () => [{}],
+          };
+          const input = {
+            type: "password",
+            getClientRects: () => [{}],
+            form: { querySelectorAll: () => [button] },
+            get value(): never {
+              throw new Error("must never read an input value");
+            },
+          };
+          inputs = [input];
+        };
+        await open("app", false);
+        await probe();
+        const prompts = () =>
+          events.filter((e) => e.type === "challenge_prompt");
+        expect(prompts()).toEqual([]);
+        now = 5000;
+        await probe();
+        expect(prompts()).toEqual([]);
+        world.document.readyState = "complete";
+        await probe();
+        now = 6999;
+        await probe();
+        expect(prompts()).toEqual([]);
+        if (scenario === "delayed code") offerCode();
+        else now = 7000;
+        await waitFor(() => prompts().length === 1, "settled first prompt");
+        expect(prompts()).toEqual([
+          {
+            type: "challenge_prompt",
+            kind: scenario === "delayed code" ? "code" : "app",
+            attempt: 1,
+            origin: ACS,
+            pageId: "buyer-target",
+          },
+        ]);
+        if (scenario === "app fallback") {
+          offerCode();
+          await waitFor(() => prompts().length === 2, "bank fallback to code");
+          expect(prompts().map((e) => e.kind)).toEqual(["app", "code"]);
+        }
+        await probe();
+        expect(prompts()).toHaveLength(scenario === "app fallback" ? 2 : 1);
       },
     );
 

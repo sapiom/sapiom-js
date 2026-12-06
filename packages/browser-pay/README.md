@@ -38,6 +38,7 @@ Each page has an independent challenge and deadline. Optional `pageId` is its to
 State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.
 An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing.
 On `challenge`, pause checkout automation. Wait for `challenge_prompt` with `origin`, optional `pageId`, `kind: "app" | "code"` and `attempt: 1 | 2`.
+An app challenge may later emit a `code` prompt when the bank offers a fallback such as SMS.
 For `kind: "app"`, tell the user to approve in their bank app, then wait for challenge end.
 For `kind: "code"`, ask the user for their checkout 3DS code. Pass only their reply to `await handle.submitChallengeCode(pageId, code)`.
 The method types that argument into the ACS form and submits. It returns `false` without a code-bearing error when unavailable, invalid, busy or terminal.

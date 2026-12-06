@@ -2316,23 +2316,33 @@ class PaymentInterceptor {
   }
 }
 
+const CHALLENGE_APP_SETTLE_MS = 2000;
+
 function challengeFormScript(origin: string, waiting: boolean): string {
   return `(() => {
-    if (location.origin !== ${JSON.stringify(origin)} || document.readyState === "loading" ||
-        !document.body || !document.body.firstElementChild) return;
+    if (location.origin !== ${JSON.stringify(origin)}) return;
     const state = globalThis.__sapiomChallengeForm ??= {};
+    if (document.readyState !== "complete" || !document.body?.firstElementChild)
+      delete state.noCodeSince;
+    if (!document.body?.firstElementChild) return;
+    const app = () => {
+      if (document.readyState !== "complete") return;
+      state.noCodeSince ??= Date.now();
+      return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
+    };
     const visible = (element) => element.getClientRects().length > 0 &&
       getComputedStyle(element).visibility !== "hidden" && !element.disabled;
     state.inspect = (waiting = false) => {
       const inputs = [...document.querySelectorAll("input")].filter((input) =>
         ["text", "password", "tel", "number"].includes(input.type) && visible(input));
-      if (inputs.length !== 1) return "app";
+      if (inputs.length !== 1) return app();
       const input = inputs[0];
       const form = input.form;
-      if (!form) return "app";
+      if (!form) return app();
       const submit = [...form.querySelectorAll('button, input[type="submit"]')].find((button) =>
         button.type === "submit" && visible(button));
-      if (!submit) return "app";
+      if (!submit) return app();
+      delete state.noCodeSince;
       state.input = input;
       state.submit = submit;
       if (waiting && state.offered === input) return "waiting";
