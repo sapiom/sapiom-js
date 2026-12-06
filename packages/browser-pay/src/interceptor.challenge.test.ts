@@ -331,6 +331,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   });
 
   test("one FIFO holds B's lifecycle behind A's pending acknowledgement", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await attachPage("A");
     await attachPage("B");
     const held = holdContinuation("A-start");
@@ -381,6 +382,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   });
 
   test("page ownership survives frame detachment before body resolution", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await attachPage("A");
     await attachPage("B");
     const held = holdBody("start");
@@ -485,6 +487,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     ["PaReq", "PaRes"],
     ["CrEq", "CrEs"],
   ])("%s from an iframe starts handoff; %s ends it", async (start, end) => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `${start}=${SENTINEL}`);
     await post("end", `${end}=${SENTINEL}`, MERCHANT + PATH);
     await waitFor(() => events.length >= 2, "lifecycle delivery");
@@ -521,6 +524,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     ["creq", "cres"],
     ["PaReq", "PaRes"],
   ])("%s plus %s ends an open challenge", async (start, end) => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `${start}=${SENTINEL}`);
     await post(
       "end",
@@ -532,7 +536,8 @@ describe("passive 3-D Secure challenge handoff", () => {
       { type: "challenge", origin: ACS },
       { type: "challenge_ended", origin: MERCHANT },
     ]);
-    await pause(240);
+    jest.advanceTimersByTime(240);
+    await pause(20);
     expect(events).toHaveLength(2);
   });
 
@@ -570,6 +575,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   });
 
   test("challenge waits for continuation acknowledgement", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     let acknowledge!: () => void;
     const pending = new Promise<void>((resolve) => {
       acknowledge = resolve;
@@ -638,6 +644,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   }
 
   test("queued handoff cannot detach an unrelated request before its continuation", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     const held = holdBody("analytics");
     const analytics = post("analytics", undefined);
     let detached: Promise<void> | undefined;
@@ -1260,6 +1267,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   });
 
   test("lifecycle events follow their continue command", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     const ordering: boolean[] = [];
     handle.on((event) => {
       const id = event.type === "challenge" ? "start" : "end";
@@ -1403,10 +1411,12 @@ describe("passive 3-D Secure challenge handoff", () => {
   });
 
   test("response clears the timer and a later challenge can open", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     await post("start", `creq=${SENTINEL}`);
     await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
     await waitFor(() => events.length === 2, "completed lifecycle delivery");
-    await pause(240);
+    jest.advanceTimersByTime(240);
+    await pause(20);
     expect(events).toHaveLength(2);
     await post("next", `creq=${SENTINEL}`);
     await waitFor(() => events.length === 3, "next challenge delivery");
