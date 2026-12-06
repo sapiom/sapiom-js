@@ -11,3 +11,5 @@ Bind each code prompt to its document. Settle submitted responses for two second
 Recognize initially disabled Verify controls, exclude alternate submit actions, follow only the original ACS HTTP redirect chain, and refuse same-origin checkout code prompts.
 
 Wait for ACS verification requests to finish before the two-second rejection window. Queue rejection behind received challenge responses, re-prompt replacement documents on the same attempt, and rewrite an entry-replaced input once before clicking. Pending navigation resets bank-app classification.
+
+Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, preserve native-validation corrections, and reserve uncertain auto-submission after entry events.

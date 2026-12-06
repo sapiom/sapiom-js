@@ -2256,7 +2256,7 @@ class PaymentInterceptor {
           functionDeclaration: `function(code, origin) {
           if (location.origin !== origin) return false;
           const form = globalThis.__sapiomChallengeForm;
-          if (!form || form.inspect() !== "code") return false;
+          if (!form || !form.ready()) return false;
           let input = form.input;
           delete form.responseSince;
           const enter = (element) => {
@@ -2265,15 +2265,16 @@ class PaymentInterceptor {
             element.dispatchEvent(new Event("change", { bubbles: true }));
           };
           enter(input);
-          if (form.inspect() !== "code") return false;
+          if (!form.ready()) return;
           if (form.input !== input) {
             input = form.input;
             enter(input);
-            if (form.inspect() !== "code" || form.input !== input) return false;
+            if (!form.ready() || form.input !== input) return;
           }
           if (form.submit.disabled || form.submit.matches?.(":disabled") ||
               form.submit.isConnected === false || input.isConnected === false ||
-              ("form" in form.submit && form.submit.form !== input.form)) return false;
+              ("form" in form.submit && form.submit.form !== input.form)) return;
+          if (!input.form.checkValidity()) return false;
           form.submit.click();
           return true;
         }`,
@@ -2602,21 +2603,24 @@ function challengeFormScript(
       getComputedStyle(element).visibility !== "hidden";
     state.inspect = () => {
       const inputs = [...document.querySelectorAll("input")].filter((input) =>
-        ["text", "password", "tel", "number"].includes(input.type) && visible(input) && !input.disabled);
+        ["text", "password", "tel", "number"].includes(input.type) && visible(input) && !input.disabled && !input.matches?.(":disabled"));
       if (inputs.length !== 1) return app();
       const input = inputs[0];
       const form = input.form;
       if (!form) return app();
-      const submits = [...form.querySelectorAll('button, input[type="submit"]')].filter((button) =>
-        button.type === "submit" && visible(button) &&
-        ![button.textContent, button.value, button.getAttribute?.("aria-label")].some((label) =>
-          /resend|send\\s+again|new\\s+code|cancel|back/i.test(label ?? "")));
-      if (submits.length !== 1) return app();
-      const submit = submits[0];
       delete state.noCodeSince;
       state.input = input;
-      state.submit = submit;
       return "code";
+    };
+    state.ready = () => {
+      if (state.inspect() !== "code") return false;
+      const submits = [...state.input.form.elements].filter((button) =>
+        button.type === "submit" && visible(button) &&
+        ![button.textContent, button.value, button.getAttribute?.("aria-label")].some((label) =>
+          /resend|send\\s+again|new\\s+code|cancel|back|another\\s+method|other\\s+method|try\\s+another\\s+way/i.test(label ?? "")));
+      if (submits.length !== 1) return false;
+      state.submit = submits[0];
+      return true;
     };
     const kind = state.inspect();
     if (!${waitingAttempt ?? 0}) return kind;

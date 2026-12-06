@@ -293,7 +293,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           const input = {
             type: "password",
             getClientRects: () => [{}],
-            form: { querySelectorAll: () => [button] },
+            form: { elements: [button], checkValidity: () => true },
             get value(): never {
               throw new Error("must never read an input value");
             },
@@ -348,7 +348,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         let input = {
           type: "password",
           getClientRects: () => [{}],
-          form: { querySelectorAll: () => [button] },
+          form: { elements: [button], checkValidity: () => true },
           get value(): never {
             throw new Error("must never read code");
           },
@@ -435,6 +435,171 @@ describe("passive 3-D Secure challenge handoff", () => {
       },
     );
 
+    test.each([
+      "another method",
+      "other method",
+      "try another way",
+      "ambiguous initial",
+      "external verify",
+      "disabled fieldset",
+      "invalid form",
+      "auto-submit disables",
+      "auto-submit removes",
+    ])("round7 %s", async (scenario) => {
+      const writes: string[] = [];
+      const clicks: string[] = [];
+      let available = true;
+      let fieldsetDisabled = scenario === "disabled fieldset";
+      let valid = scenario !== "invalid form";
+      let ambiguous = scenario === "ambiguous initial";
+      const verify = {
+        type: "submit",
+        textContent: "Verify",
+        disabled: false,
+        getClientRects: () => [{}],
+        click: () => clicks.push("verify"),
+      };
+      const alternate = {
+        ...verify,
+        textContent:
+          scenario === "another method"
+            ? "Use another method"
+            : scenario === "other method"
+              ? "Other method"
+              : "Try another way",
+        click: () => clicks.push("alternate"),
+      };
+      const form = {
+        get elements() {
+          return [
+            input,
+            verify,
+            ...(ambiguous
+              ? [{ ...verify, textContent: "Continue" }]
+              : scenario.endsWith("method") || scenario === "try another way"
+                ? [alternate]
+                : []),
+          ];
+        },
+        querySelectorAll: () =>
+          scenario === "external verify" ? [] : form.elements.slice(1),
+        checkValidity: () => valid,
+      };
+      const input = {
+        type: "text",
+        form,
+        disabled: false,
+        getClientRects: () => [{}],
+        matches: () => fieldsetDisabled,
+        dispatchEvent: (event: { type: string }) => {
+          if (event.type !== "input") return;
+          if (scenario === "auto-submit disables") fieldsetDisabled = true;
+          if (scenario === "auto-submit removes") available = false;
+        },
+      };
+      function Input() {}
+      Object.defineProperty(Input.prototype, "value", {
+        set: (code: string) => writes.push(code),
+        get: () => {
+          throw Error("must never read code");
+        },
+      });
+      const world = {
+        location: { origin: ACS },
+        HTMLInputElement: Input,
+        Event: class {
+          constructor(public type: string) {}
+        },
+        getComputedStyle: () => ({ visibility: "visible" }),
+        document: {
+          readyState: "complete",
+          body: { firstElementChild: {} },
+          querySelectorAll: () => (available ? [input] : []),
+        },
+      };
+      evaluateReply = (command) =>
+        command.params.contextId === 91
+          ? {
+              result: {
+                value: runInNewContext(
+                  command.params.expression as string,
+                  world,
+                ),
+              },
+            }
+          : undefined;
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return { executionContextId: 91 };
+        if (command.method === "Runtime.callFunctionOn")
+          return {
+            result: {
+              value: runInNewContext(
+                `(${command.params.functionDeclaration})(...args)`,
+                {
+                  ...world,
+                  globalThis: world,
+                  args: (command.params.arguments as { value: unknown }[]).map(
+                    (a) => a.value,
+                  ),
+                },
+              ),
+            },
+          };
+      };
+      await open("code", false);
+      if (scenario === "disabled fieldset") {
+        await pause(200);
+        expect(events.some((e) => e.type === "challenge_prompt")).toBe(false);
+        expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+          false,
+        );
+        expect(writes).toEqual([]);
+        return;
+      }
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_prompt"),
+        "round7 prompt",
+      );
+      expect(events.find((e) => e.type === "challenge_prompt")).toMatchObject({
+        kind: "code",
+        attempt: 1,
+      });
+      const refused = ambiguous || !valid || scenario.startsWith("auto-submit");
+      expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+        !refused,
+      );
+      expect(clicks).toEqual(refused ? [] : ["verify"]);
+      expect(writes).toEqual(ambiguous ? [] : ["CALLER"]);
+      if (ambiguous || !valid) {
+        ambiguous = false;
+        valid = true;
+        expect(
+          await handle.submitChallengeCode("buyer-target", "CORRECTED"),
+        ).toBe(true);
+        expect(writes).toEqual(
+          scenario === "invalid form" ? ["CALLER", "CORRECTED"] : ["CORRECTED"],
+        );
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+      }
+      if (scenario.startsWith("auto-submit")) {
+        available = true;
+        fieldsetDisabled = false;
+        expect(
+          await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
+        ).toBe(false);
+        expect(writes).toEqual(["CALLER"]);
+        await pagePost("buyer", "round7-auto-end", "cres");
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_ended"),
+          "auto-submit completion",
+        );
+        expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+      }
+    });
+
     function settledWorld(code = true) {
       let now = 0;
       let probes = 0;
@@ -442,7 +607,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       const input = {
         type: "password",
         getClientRects: () => [{}],
-        form: { querySelectorAll: () => [button] },
+        form: { elements: [button], checkValidity: () => true },
       };
       const world = {
         Date: { now: () => now },
@@ -827,7 +992,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       let input = {
         type: "password",
         getClientRects: () => [{}],
-        form: { querySelectorAll: () => [button] },
+        form: { elements: [button], checkValidity: () => true },
       };
       const world = {
         Date: { now: () => now },
@@ -887,7 +1052,12 @@ describe("passive 3-D Secure challenge handoff", () => {
         const receipts: string[] = [];
         const values = new Map<unknown, string>();
         let input: Record<string, unknown>;
-        const form = { querySelectorAll: () => [button] };
+        const form = {
+          get elements() {
+            return [button];
+          },
+          checkValidity: () => true,
+        };
         const button = {
           type: "submit",
           disabled: false,
@@ -990,7 +1160,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         };
         const input = {
           type: "password",
-          form: { querySelectorAll: () => [button] },
+          form: { elements: [button], checkValidity: () => true },
           getClientRects: () => [{}],
           dispatchEvent: () => {
             live = true;
@@ -1017,9 +1187,12 @@ describe("passive 3-D Secure challenge handoff", () => {
           get: () =>
             live
               ? form
-              : { querySelectorAll: () => [{ ...button, click: () => {} }] },
+              : {
+                  elements: [{ ...button, click: () => {} }],
+                  checkValidity: () => true,
+                },
         });
-        Object.assign(form, { querySelectorAll: () => [button] });
+        Object.assign(form, { elements: [button], checkValidity: () => true });
         function Input() {}
         Object.defineProperty(Input.prototype, "value", {
           set: (code: string) => observed.push(code),
@@ -1118,11 +1291,14 @@ describe("passive 3-D Secure challenge handoff", () => {
         let controlsAmbiguous = false;
         const other = control("Continue");
         const form = {
-          querySelectorAll: () => [
-            ...(resend ? [excluded] : []),
-            verify,
-            ...(controlsAmbiguous ? [other] : []),
-          ],
+          get elements() {
+            return [
+              ...(resend ? [excluded] : []),
+              verify,
+              ...(controlsAmbiguous ? [other] : []),
+            ];
+          },
+          checkValidity: () => true,
         };
         verify.form = excluded.form = other.form = form;
         const input = {
