@@ -16,6 +16,6 @@ Classify code inputs independently of submit readiness. Support form-associated 
 
 Require an eligible Verify for rejection evidence. Exclude transparent controls and refuse incompatible numeric codes before entry.
 
-Run entry, deferred replacement settlement and Verify within one browser function. Skip Verify only when entry triggers submission, frame navigation or a qualifying POST/document request; telemetry does not suppress Verify. Preserve frame navigation state while the challenge request body is still being decoded.
+Run entry, deferred replacement settlement and Verify within one browser function. Wait 800 ms after each entry. Skip Verify when entry triggers submission, frame navigation or a challenge-frame request containing the caller argument verbatim or URL-encoded, regardless of method or resource type; telemetry without the argument does not suppress Verify. Preserve frame navigation state while the challenge request body is still being decoded.
 
 Use monotonic receipt deadlines and private protocol correlation for passive responses. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.

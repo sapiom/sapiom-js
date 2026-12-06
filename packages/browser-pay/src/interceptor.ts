@@ -1627,20 +1627,6 @@ class PaymentInterceptor {
           inflightKey(interaction.sessionId, event.params.requestId),
         );
         verification.generation++;
-        if (
-          event.params.type === "Document" ||
-          (isRecord(event.params.request) &&
-            event.params.request.method === "POST" &&
-            ![
-              "Ping",
-              "Image",
-              "Media",
-              "Font",
-              "Stylesheet",
-              "Script",
-            ].includes(String(event.params.type)))
-        )
-          verification.triggered = true;
       }
     }
     const parsed = parsePaused(event.params);
@@ -2347,8 +2333,19 @@ class PaymentInterceptor {
     challenge.interaction = { ...interaction, phase: "submitting" };
     let invoked = false;
     let stopCheckpoint: (() => void) | undefined;
+    const pendingBodies = new Set<Promise<unknown>>();
+    let bodyReadFailed = false;
+    const containsCode = (value: unknown) =>
+      code.length > 0 &&
+      typeof value === "string" &&
+      [
+        code,
+        encodeURIComponent(code),
+        new URLSearchParams([["", code]]).toString().slice(1),
+      ].some((text) => value.includes(text));
     const binding = `__sapiomChallengeEntryReady_${++this.challengeSequence}`;
     try {
+      encodeURIComponent(code);
       const pageOrigin = await readPageOrigin(
         this.connection,
         this.sessions,
@@ -2392,7 +2389,40 @@ class PaymentInterceptor {
       }
       challenge.verification = { requests: new Set(), generation: 0 };
       const navigationGeneration = challenge.navigation?.generation ?? 0;
+      const verification = challenge.verification;
       stopCheckpoint = this.connection.onEvent((event) => {
+        if (
+          event.method === "Network.requestWillBeSent" &&
+          event.sessionId === interaction.sessionId &&
+          event.params.frameId === challenge.start.frameId &&
+          typeof event.params.requestId === "string" &&
+          isRecord(event.params.request)
+        ) {
+          const request = event.params.request;
+          if (containsCode(request.url) || containsCode(request.postData))
+            verification.triggered = true;
+          else if (
+            request.postData === undefined &&
+            request.hasPostData === true
+          ) {
+            const body = this.connection
+              .send(
+                "Network.getRequestPostData",
+                { requestId: event.params.requestId },
+                interaction.sessionId,
+              )
+              .then((result) => {
+                if (isRecord(result) && containsCode(result.postData))
+                  verification.triggered = true;
+              })
+              .catch(() => {
+                bodyReadFailed = true;
+              });
+            pendingBodies.add(body);
+            void body.finally(() => pendingBodies.delete(body));
+          }
+          return;
+        }
         if (
           event.method !== "Runtime.bindingCalled" ||
           event.sessionId !== interaction.sessionId ||
@@ -2400,25 +2430,30 @@ class PaymentInterceptor {
           event.params.name !== binding
         )
           return;
-        const safe =
-          this.canResolveChallenge(challenge) &&
-          challenge.interaction?.phase === "submitting" &&
-          challenge.interaction.contextId === interaction.contextId &&
-          !challenge.verification?.triggered &&
-          !challenge.navigation?.loading &&
-          !challenge.navigation?.scheduled &&
-          navigationGeneration === (challenge.navigation?.generation ?? 0);
-        void this.connection
-          .send(
-            "Runtime.evaluate",
-            {
-              expression: `globalThis.__sapiomChallengeForm?.entryReady?.(${safe})`,
-              contextId: interaction.contextId,
-              returnByValue: true,
-            },
-            interaction.sessionId,
-          )
-          .catch(() => {});
+        void (async () => {
+          while (pendingBodies.size) await Promise.all([...pendingBodies]);
+          if (!code) return;
+          const safe =
+            !bodyReadFailed &&
+            this.canResolveChallenge(challenge) &&
+            challenge.interaction?.phase === "submitting" &&
+            challenge.interaction.contextId === interaction.contextId &&
+            !challenge.verification?.triggered &&
+            !challenge.navigation?.loading &&
+            !challenge.navigation?.scheduled &&
+            navigationGeneration === (challenge.navigation?.generation ?? 0);
+          await this.connection
+            .send(
+              "Runtime.evaluate",
+              {
+                expression: `globalThis.__sapiomChallengeForm?.entryReady?.(${safe})`,
+                contextId: interaction.contextId,
+                returnByValue: true,
+              },
+              interaction.sessionId,
+            )
+            .catch(() => {});
+        })().catch(() => {});
       });
       invoked = true;
       const result = await this.connection.send(
@@ -2452,20 +2487,21 @@ class PaymentInterceptor {
             if (!safe || submitted) triggered = true;
             return !triggered;
           };
-          const enter = (element) => {
+          const enter = async (element) => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
             element.dispatchEvent(new Event("input", { bubbles: true }));
             element.dispatchEvent(new Event("change", { bubbles: true }));
+            await new Promise(resolve => setTimeout(resolve, ${CHALLENGE_ENTRY_DEBOUNCE_MS}));
           };
           document.addEventListener?.("submit", onSubmit, true);
           try {
-            enter(input);
+            await enter(input);
             if (!await checkpoint()) return;
             if (!form.ready()) return false;
             if (form.input !== input) {
               input = form.input;
               if (!canEnter(input)) return false;
-              enter(input);
+              await enter(input);
               if (!await checkpoint()) return;
               if (!form.ready() || form.input !== input) return false;
             }
@@ -2523,6 +2559,7 @@ class PaymentInterceptor {
       return false;
     } finally {
       stopCheckpoint?.();
+      code = "";
       await this.connection
         .send("Runtime.removeBinding", { name: binding }, interaction.sessionId)
         .catch(() => {});
@@ -2794,6 +2831,7 @@ class PaymentInterceptor {
   }
 }
 
+const CHALLENGE_ENTRY_DEBOUNCE_MS = 800;
 const CHALLENGE_APP_SETTLE_MS = 2000;
 
 function challengeFormScript(
