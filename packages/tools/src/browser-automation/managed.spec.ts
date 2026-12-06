@@ -1,7 +1,7 @@
 import { createClient } from "../client.js";
 import { createStubClient } from "../stub/index.js";
 import { Transport } from "../_client/index.js";
-import { managedBrowserApi } from "./managed.js";
+import { managedBrowserApi, managedSessionLifecycle } from "./managed.js";
 import { BrowserAutomationHttpError } from "./errors.js";
 
 const json = (body: unknown, status = 200) =>
@@ -11,6 +11,12 @@ const reply =
   (data: unknown, status = 200): typeof globalThis.fetch =>
   async () =>
     json({ data }, status);
+/** The three hosts: the router opens sessions; each later call goes to the host its ID names. */
+const HOSTS = {
+  automation: "https://fixture.test",
+  sessions: "https://sessions.fixture.test",
+  core: "https://core.fixture.test",
+};
 /** Fail every request with the gateway's error body: top-level fields, no `{ data }` envelope. */
 const fail =
   (status: number, body: Record<string, unknown>): typeof globalThis.fetch =>
@@ -39,7 +45,8 @@ function fixture(
   return {
     fetch,
     sent,
-    api: managedBrowserApi("https://fixture.test", transport),
+    transport,
+    api: managedBrowserApi(HOSTS, transport),
   };
 }
 const input = {
@@ -69,23 +76,112 @@ it("uses the public task contract and preserves one key across retries", async (
   }
 });
 
-it("creates a managed session with explicit recording consent and server-owned defaults", async () => {
-  const { sent, api } = fixture(
-    reply({ sessionId: "session-1", cdpUrl: "wss://fixture.test" }),
+it("opens a managed session through the router, with the key and declared features in the body", async () => {
+  const { sent, api } = fixture(async () =>
+    json({ sessionId: "session-1", cdpUrl: "wss://fixture.test" }, 201),
   );
   expect(
     await api.sessions.createManaged({
       recording: false,
       profileId: "secret-profile-id",
+      features: ["ai_tasks"],
       idempotencyKey: "create-key",
     }),
   ).toEqual({ sessionId: "session-1", cdpUrl: "wss://fixture.test" });
   const [request] = sent();
-  expect(request.url).toBe("https://fixture.test/v1/browser/sessions");
+  expect(request.method).toBe("POST");
+  expect(request.url).toBe(
+    "https://core.fixture.test/v1/capabilities/browser.session.create",
+  );
+  expect(request.headers.get("x-api-key")).toBe("test-key");
+  expect(request.headers.get("idempotency-key")).toBeNull();
   expect(request.body).toEqual({
+    idempotencyKey: "create-key",
     recording: false,
     profileId: "secret-profile-id",
+    features: ["ai_tasks"],
   });
+});
+
+it("keeps a router error's body out of its message and keeps its code", async () => {
+  const { api, fetch } = fixture(
+    fail(409, {
+      code: "operation_completed_usage_unconfirmed",
+      message: "private upstream detail",
+      retryable: false,
+    }),
+  );
+  const error = await api.sessions
+    .createManaged({ recording: false, idempotencyKey: "create-key" })
+    .catch((error: BrowserAutomationHttpError) => error);
+  expect(error).toBeInstanceOf(BrowserAutomationHttpError);
+  expect(error).toMatchObject({
+    status: 409,
+    code: "operation_completed_usage_unconfirmed",
+  });
+  expect((error as BrowserAutomationHttpError).message).toBe(
+    "Browser request failed: HTTP 409",
+  );
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("refuses an invalid creation key before asking the router", async () => {
+  const { api, fetch } = fixture();
+  await expect(
+    api.sessions.createManaged({ recording: false, idempotencyKey: "bad key" }),
+  ).rejects.toMatchObject({ status: 400, body: { error: "invalid_key" } });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("sends each session call to the host that serves the session", async () => {
+  const { sent, api } = fixture(reply({ status: "success" }));
+  for (const sessionId of ["kb_session-1", "session-1"]) {
+    await api.sessions.get(sessionId);
+    await api.recordings.list(sessionId);
+    await api.recordings.pause({ sessionId, idempotencyKey: "pause-key" });
+    await api.recordings.resume({ sessionId, idempotencyKey: "resume-key" });
+    await api.recordings.delete({ sessionId, recordingId: "primary" });
+    await api.recordings.fetch({ sessionId });
+    await api.tasks.start({ ...input, sessionId });
+    await api.profiles.save({ sessionId, idempotencyKey: "save-key" });
+    await api.sessions.closeManaged(sessionId);
+  }
+  const hosts = sent().map(({ url }) => new URL(url).host);
+  expect(hosts).toEqual([
+    ...Array(9).fill("sessions.fixture.test"),
+    ...Array(9).fill("fixture.test"),
+  ]);
+});
+
+it("sends profile reads and deletes to the host that saved the profile", async () => {
+  const { sent, api } = fixture(reply({ profileId: "kp_1", status: "ready" }));
+  for (const profileId of ["kp_profile-1", "profile-1"]) {
+    await api.profiles.get(profileId);
+    await api.profiles.delete({ profileId, idempotencyKey: "delete-key" });
+  }
+  expect(sent().map(({ url }) => url)).toEqual([
+    "https://sessions.fixture.test/v1/browser/profiles/kp_profile-1",
+    "https://sessions.fixture.test/v1/browser/profiles/kp_profile-1",
+    "https://fixture.test/v1/browser/profiles/profile-1",
+    "https://fixture.test/v1/browser/profiles/profile-1",
+  ]);
+});
+
+it("keeps task-ID calls on the host that runs tasks", async () => {
+  const { sent, api } = fixture();
+  await api.tasks.get("task-1");
+  await api.tasks.interventions("task-1");
+  await api.tasks.pause({ taskId: "task-1", idempotencyKey: "pause-key" });
+  await api.tasks.resume({ taskId: "task-1", idempotencyKey: "resume-key" });
+  await api.tasks.respond({
+    taskId: "task-1",
+    idempotencyKey: "respond-key",
+    requestId: "input-1",
+    response: "yes",
+  });
+  expect(new Set(sent().map(({ url }) => new URL(url).host))).toEqual(
+    new Set(["fixture.test"]),
+  );
 });
 
 it("binds controls to task IDs and sends only response fields", async () => {
@@ -110,16 +206,236 @@ it("binds controls to task IDs and sends only response fields", async () => {
   });
 });
 
-it("recovers a creation read-only with the original API key", async () => {
+it("recovers a creation read-only from both hosts with the original API key", async () => {
   const { sent, api } = fixture(
     reply({ status: "cleanup_only", sessions: [] }),
   );
   await api.sessions.recover("create-key");
-  const [request] = sent();
-  expect(request.headers.get("x-sapiom-api-key")).toBe("test-key");
-  expect(request.url).toBe(
+  const requests = sent();
+  expect(requests.map(({ url }) => url)).toEqual([
     "https://fixture.test/v1/browser/sessions/recovery/create-key",
-  );
+    "https://sessions.fixture.test/v1/browser/sessions/recovery/create-key",
+  ]);
+  for (const request of requests) {
+    expect(request.method).toBe("GET");
+    expect(request.headers.get("x-sapiom-api-key")).toBe("test-key");
+  }
+});
+
+describe("recovery across both hosts", () => {
+  type HostAnswer =
+    | Record<string, unknown>
+    | number
+    | Error
+    | "hang"
+    | "ignores-abort";
+  /**
+   * Answer each host's recovery with a `{ data }` body, an error status, a thrown
+   * network error, or no answer until the request is aborted.
+   */
+  const recoveryFixture = (answers: {
+    automation: HostAnswer;
+    sessions: HostAnswer;
+  }) =>
+    fixture(async (url, init) => {
+      const host =
+        new URL(String(url)).host === "sessions.fixture.test"
+          ? answers.sessions
+          : answers.automation;
+      if (host === "ignores-abort")
+        return new Promise<Response>(() => undefined);
+      if (host === "hang")
+        return new Promise<Response>((_resolve, reject) =>
+          init?.signal?.addEventListener("abort", () =>
+            reject(
+              new DOMException("The operation was aborted.", "AbortError"),
+            ),
+          ),
+        );
+      if (host instanceof Error) throw host;
+      if (typeof host === "number")
+        return json({ statusCode: host, requestId: "request-1" }, host);
+      return json({ data: host });
+    });
+  const lost = (sessionId: string) => ({
+    sessionId,
+    status: "active",
+    tags: [],
+  });
+
+  it("returns the session the host that served the open confirms", async () => {
+    const { api } = recoveryFixture({
+      automation: 404,
+      sessions: { status: "completed", sessions: [lost("kb_1")] },
+    });
+    await expect(api.sessions.recover("create-key")).resolves.toEqual({
+      status: "completed",
+      sessions: [lost("kb_1")],
+    });
+  });
+
+  it("lists every session either host holds", async () => {
+    const { api } = recoveryFixture({
+      automation: { status: "cleanup_only", sessions: [lost("session-1")] },
+      sessions: { status: "completed", sessions: [lost("kb_1")] },
+    });
+    await expect(api.sessions.recover("create-key")).resolves.toEqual({
+      status: "completed",
+      sessions: [lost("session-1"), lost("kb_1")],
+    });
+  });
+
+  it("keeps a confirmed session when the other host fails", async () => {
+    const { api } = recoveryFixture({
+      automation: { status: "cleanup_only", sessions: [lost("session-1")] },
+      sessions: 503,
+    });
+    await expect(api.sessions.recover("create-key")).resolves.toEqual({
+      status: "cleanup_only",
+      sessions: [lost("session-1")],
+    });
+  });
+
+  it("returns a confirmed session shortly after it, cancelling a host that never answers", async () => {
+    jest.useFakeTimers();
+    try {
+      const { api, sent } = recoveryFixture({
+        automation: { status: "completed", sessions: [lost("session-1")] },
+        sessions: "hang",
+      });
+      const recovered = api.sessions.recover("create-key");
+      await jest.advanceTimersByTimeAsync(2_000);
+      await expect(recovered).resolves.toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
+      const silent = sent().find(
+        ({ url }) => new URL(url).host === "sessions.fixture.test",
+      );
+      expect(silent?.signal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("returns a confirmed session as soon as the caller aborts, even when the other host ignores the abort", async () => {
+    jest.useFakeTimers();
+    try {
+      const { transport } = recoveryFixture({
+        automation: { status: "completed", sessions: [lost("session-1")] },
+        sessions: "ignores-abort",
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(500);
+      expect(outcome).toBe("pending");
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("returns a confirmation that arrives after the caller aborted without waiting out the grace", async () => {
+    jest.useFakeTimers();
+    try {
+      let confirm!: () => void;
+      const { transport } = fixture(async (url) => {
+        if (new URL(String(url)).host === "sessions.fixture.test")
+          return new Promise<Response>(() => undefined);
+        // Answers only when told to, ignoring the abort like the other host.
+        return new Promise<Response>((resolve) => {
+          confirm = () =>
+            resolve(
+              json({
+                data: { status: "completed", sessions: [lost("session-1")] },
+              }),
+            );
+        });
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(0);
+      controller.abort();
+      confirm();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toEqual({
+        status: "completed",
+        sessions: [lost("session-1")],
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("waits for a silent host until the caller's signal ends it, while no host has confirmed", async () => {
+    jest.useFakeTimers();
+    try {
+      const { transport } = recoveryFixture({
+        automation: 404,
+        sessions: "hang",
+      });
+      const controller = new AbortController();
+      let outcome: unknown = "pending";
+      void managedSessionLifecycle(HOSTS, transport)
+        .recover("create-key", controller.signal)
+        .then(
+          (recovery) => (outcome = recovery),
+          (error: unknown) => (outcome = error),
+        );
+      await jest.advanceTimersByTimeAsync(60_000);
+      expect(outcome).toBe("pending");
+      controller.abort();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(outcome).toMatchObject({ name: "AbortError" });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("answers unknown when one host is unsure and the other never saw the key", async () => {
+    const { api } = recoveryFixture({
+      automation: { status: "unknown", sessions: [] },
+      sessions: 404,
+    });
+    await expect(api.sessions.recover("create-key")).resolves.toEqual({
+      status: "unknown",
+      sessions: [],
+    });
+  });
+
+  it("fails while a host that might hold the session can't answer", async () => {
+    const { api } = recoveryFixture({
+      automation: 404,
+      sessions: new TypeError("fetch failed"),
+    });
+    await expect(api.sessions.recover("create-key")).rejects.toThrow(
+      "fetch failed",
+    );
+  });
+
+  it("stays a 404 when neither host saw the key", async () => {
+    const { api } = recoveryFixture({ automation: 404, sessions: 404 });
+    await expect(api.sessions.recover("create-key")).rejects.toMatchObject({
+      status: 404,
+    });
+  });
 });
 
 it("exposes the new methods through the explicit client and the local stub", async () => {
@@ -134,6 +450,7 @@ it("exposes the new methods through the explicit client and the local stub", asy
   const stub = createStubClient();
   const session = await stub.browserAutomation.sessions.createManaged({
     recording: false,
+    features: ["ai_tasks"],
     idempotencyKey: "create-key",
   });
   expect(

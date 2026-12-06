@@ -1,0 +1,84 @@
+{
+  "host": "sessions",
+  "source": "Captured from the gateway's HTTP test harness: its real controllers, guards and Postgres, with the browser vendor's API faked. Sessions were opened with the capability router's proof. Sapiom commit 00f45c4eb (SAP-5451), Dec 3 2026. Recordings and profiles on this host follow SAP-5452 and SAP-5471.",
+  "exchanges": [
+    {
+      "name": "sessions.open (gateway, via the router)",
+      "method": "POST",
+      "route": "/v1/browser/sessions",
+      "status": 200,
+      "body": {
+        "data": {
+          "sessionId": "kb_18f8906fc20c4854bffcc9d0",
+          "cdpUrl": "wss://cdp.sessions.test/18f8906fc20c4854bffcc9d0?jwt=token",
+          "liveViewUrl": "https://live.sessions.test/18f8906fc20c4854bffcc9d0"
+        }
+      }
+    },
+    {
+      "name": "sessions.get",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 200,
+      "body": {
+        "data": {
+          "sessionId": "kb_18f8906fc20c4854bffcc9d0",
+          "status": "active",
+          "tags": ["contract"]
+        }
+      }
+    },
+    {
+      "name": "sessions.recover.completed",
+      "method": "GET",
+      "route": "/v1/browser/sessions/recovery/:idempotencyKey",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "completed",
+          "sessions": [
+            {
+              "sessionId": "kb_18f8906fc20c4854bffcc9d0",
+              "tags": ["contract"],
+              "status": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sessions.recover.not_found",
+      "method": "GET",
+      "route": "/v1/browser/sessions/recovery/:idempotencyKey",
+      "status": 404,
+      "body": {
+        "message": "Unknown browser creation",
+        "error": "Not Found",
+        "statusCode": 404
+      }
+    },
+    {
+      "name": "sessions.closeManaged",
+      "method": "DELETE",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "terminated",
+          "settlement": "completed"
+        }
+      }
+    },
+    {
+      "name": "sessions.get.not_found",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 404,
+      "body": {
+        "message": "Unknown browser resource",
+        "error": "Not Found",
+        "statusCode": 404
+      }
+    }
+  ]
+}

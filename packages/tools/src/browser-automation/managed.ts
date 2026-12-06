@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { Transport, defaultTransport } from "../_client/index.js";
+import {
+  Transport,
+  capabilityCall,
+  defaultTransport,
+} from "../_client/index.js";
 import { BrowserAutomationHttpError, ensureOk } from "./errors.js";
 
 /** Reuse this key for retries of the same mutation and input. */
 export interface BrowserMutation {
   idempotencyKey: string;
 }
+/**
+ * A capability a managed session must support beyond a CDP client driving it.
+ * `ai_tasks`: the session will run `browserAutomation.tasks`.
+ */
+export type ManagedSessionFeature = "ai_tasks";
 export interface ManagedSessionInput extends BrowserMutation {
   recording: boolean;
   tags?: string[];
@@ -17,6 +26,8 @@ export interface ManagedSessionInput extends BrowserMutation {
   stealth?: true;
   captchaSolver?: true;
   proxy?: true;
+  /** Declare every feature you will use on the session; a session opened without `ai_tasks` may refuse tasks. */
+  features?: ManagedSessionFeature[];
 }
 /** A session accessed with its secret sessionId. Both a CDP client and a managed task can control it, at separate times. */
 export interface ManagedBrowserSession {
@@ -154,6 +165,16 @@ function pathOf({ template, ids }: Route): string {
   });
 }
 
+/** Refuse a key the browser API would reject, before anything is sent. */
+function assertIdempotencyKey(key: string): void {
+  if (!/^[a-zA-Z0-9_.:-]{1,512}$/.test(key) || key === "." || key === "..")
+    throw new BrowserAutomationHttpError(
+      "Invalid browser idempotency key",
+      400,
+      { error: "invalid_key" },
+    );
+}
+
 function browserRequests(baseUrl: string, transport?: Transport) {
   const send = async (path: Route, init: RequestInit, errorPrefix: string) =>
     ensureOk(
@@ -171,15 +192,7 @@ function browserRequests(baseUrl: string, transport?: Transport) {
     key?: string,
     signal?: AbortSignal,
   ): Promise<T> {
-    if (
-      key !== undefined &&
-      (!/^[a-zA-Z0-9_.:-]{1,512}$/.test(key) || key === "." || key === "..")
-    )
-      throw new BrowserAutomationHttpError(
-        "Invalid browser idempotency key",
-        400,
-        { error: "invalid_key" },
-      );
+    if (key !== undefined) assertIdempotencyKey(key);
     const response = await send(
       path,
       {
@@ -199,21 +212,64 @@ function browserRequests(baseUrl: string, transport?: Transport) {
   return { send, call };
 }
 
+type BrowserRequests = ReturnType<typeof browserRequests>;
+
+/**
+ * Where managed browser requests go. A session opens through the Sapiom API's
+ * capability router, which chooses the browser; every later request goes to the
+ * host that serves that session or profile, which its ID names.
+ */
+export interface ManagedBrowserHosts {
+  /** Serves every session, profile, and task whose ID carries no `sessions` prefix. */
+  automation: string;
+  /** Serves the sessions and profiles whose IDs carry its prefixes. */
+  sessions: string;
+  /** Sapiom API base URL for the routed open. Omitted: the transport's, then the environment's. */
+  core?: string;
+}
+
+// The `sessions` host issues IDs with these prefixes.
+const SESSIONS_HOST_SESSION_PREFIX = "kb_";
+const SESSIONS_HOST_PROFILE_PREFIX = "kp_";
+
+function managedRequests(hosts: ManagedBrowserHosts, transport?: Transport) {
+  const automation = browserRequests(hosts.automation, transport);
+  const sessions = browserRequests(hosts.sessions, transport);
+  const byPrefix = (id: unknown, prefix: string) =>
+    typeof id === "string" && id.startsWith(prefix) ? sessions : automation;
+  return {
+    automation,
+    sessions,
+    /** The host serving this session. */
+    forSession: (sessionId: unknown) =>
+      byPrefix(sessionId, SESSIONS_HOST_SESSION_PREFIX),
+    /** The host that saved this profile: a profile reopens only there. */
+    forProfile: (profileId: unknown) =>
+      byPrefix(profileId, SESSIONS_HOST_PROFILE_PREFIX),
+  };
+}
+
 /** Internal binding shared by the named namespace and an explicit client. */
-export function managedBrowserApi(baseUrl: string, transport?: Transport) {
-  const { send, call } = browserRequests(baseUrl, transport);
-  const lifecycle = managedSessionLifecycleFromCall(call);
+export function managedBrowserApi(
+  hosts: ManagedBrowserHosts,
+  transport?: Transport,
+) {
+  const requests = managedRequests(hosts, transport);
+  const { automation } = requests;
+  const lifecycle = lifecycleOf(hosts, requests, transport);
   /** POST the input as the body, sending its idempotency key as a header. */
   const post = <T>(
-    path: "/sessions" | "/profiles" | "/tasks",
+    host: BrowserRequests,
+    path: "/profiles" | "/tasks",
     { idempotencyKey, ...body }: BrowserMutation,
-  ) => call<T>("POST", route(path, {}), body, idempotencyKey);
+  ) => host.call<T>("POST", route(path, {}), body, idempotencyKey);
+  // Only one host runs tasks, so a task ID needs no routing.
   const taskControl = (
     operation: "pause" | "resume" | "respond",
     input: BrowserTaskControl,
     body: unknown = {},
   ) =>
-    call<BrowserTaskControlResult>(
+    automation.call<BrowserTaskControlResult>(
       "POST",
       route(`/tasks/:taskId/${operation}`, input),
       body,
@@ -223,22 +279,26 @@ export function managedBrowserApi(baseUrl: string, transport?: Transport) {
     operation: "pause" | "resume",
     input: BrowserRecordingControl,
   ) =>
-    call<BrowserRecordingControlResult>(
-      "POST",
-      route(`/sessions/:sessionId/recordings/${operation}`, input),
-      {},
-      input.idempotencyKey,
-    );
+    requests
+      .forSession(input.sessionId)
+      .call<BrowserRecordingControlResult>(
+        "POST",
+        route(`/sessions/:sessionId/recordings/${operation}`, input),
+        {},
+        input.idempotencyKey,
+      );
   return {
     sessions: {
       /** Create a session for CDP control or managed tasks. Defaults: idle 5 minutes, maximum 20 minutes. Existing sessions.create remains unchanged. */
       createManaged: (input: ManagedSessionInput) =>
         lifecycle.createManaged(input),
       get: (sessionId: string) =>
-        call<BrowserSessionInfo>(
-          "GET",
-          route("/sessions/:sessionId", { sessionId }),
-        ),
+        requests
+          .forSession(sessionId)
+          .call<BrowserSessionInfo>(
+            "GET",
+            route("/sessions/:sessionId", { sessionId }),
+          ),
       /** Recover with the original API key and creation key. Never creates or pays again. */
       recover: (idempotencyKey: string) => lifecycle.recover(idempotencyKey),
       /** Close only sessions created with createManaged. Retry when settlement is pending. */
@@ -247,39 +307,46 @@ export function managedBrowserApi(baseUrl: string, transport?: Transport) {
     profiles: {
       /** Save an unrecorded session without protected inputs. Close it to finish the save. */
       save: (input: BrowserProfileInput) =>
-        post<BrowserProfile>("/profiles", input),
-      get: (profileId: string) =>
-        call<BrowserProfile>(
-          "GET",
-          route("/profiles/:profileId", { profileId }),
+        post<BrowserProfile>(
+          requests.forSession(input.sessionId),
+          "/profiles",
+          input,
         ),
+      get: (profileId: string) =>
+        requests
+          .forProfile(profileId)
+          .call<BrowserProfile>(
+            "GET",
+            route("/profiles/:profileId", { profileId }),
+          ),
       /** Reuse the original key if deletion needs reconciliation. */
       delete: (input: BrowserProfileDelete) =>
-        call<{ status: "deleted" }>(
-          "DELETE",
-          route("/profiles/:profileId", input),
-          undefined,
-          input.idempotencyKey,
-        ),
+        requests.forProfile(input.profileId).call<{
+          status: "deleted";
+        }>("DELETE", route("/profiles/:profileId", input), undefined, input.idempotencyKey),
     },
     recordings: {
       list: (sessionId: string) =>
-        call<BrowserRecordings>(
-          "GET",
-          route("/sessions/:sessionId/recordings", { sessionId }),
-        ),
+        requests
+          .forSession(sessionId)
+          .call<BrowserRecordings>(
+            "GET",
+            route("/sessions/:sessionId/recordings", { sessionId }),
+          ),
       pause: (input: BrowserRecordingControl) =>
         recordingControl("pause", input),
       resume: (input: BrowserRecordingControl) =>
         recordingControl("resume", input),
       delete: (input: BrowserRecordingDelete) =>
-        call<BrowserRecordingDeleteResult>(
-          "DELETE",
-          route("/sessions/:sessionId/recordings/:recordingId", input),
-        ),
+        requests
+          .forSession(input.sessionId)
+          .call<BrowserRecordingDeleteResult>(
+            "DELETE",
+            route("/sessions/:sessionId/recordings/:recordingId", input),
+          ),
       /** Stream the primary video through Sapiom. The response retains range headers and HTTP 206. */
       fetch: (input: BrowserRecordingFetch) =>
-        send(
+        requests.forSession(input.sessionId).send(
           route("/sessions/:sessionId/recordings/primary/fetch", input),
           {
             method: "GET",
@@ -294,15 +361,23 @@ export function managedBrowserApi(baseUrl: string, transport?: Transport) {
     },
     tasks: {
       /** Start one task using its secret sessionId. Stop client CDP actions before this call. */
-      start: (input: BrowserTaskInput) => post<BrowserTask>("/tasks", input),
+      start: (input: BrowserTaskInput) =>
+        post<BrowserTask>(
+          requests.forSession(input.sessionId),
+          "/tasks",
+          input,
+        ),
       get: (taskId: string) =>
-        call<BrowserTask>("GET", route("/tasks/:taskId", { taskId })),
+        automation.call<BrowserTask>(
+          "GET",
+          route("/tasks/:taskId", { taskId }),
+        ),
       /** Request pause. Confirm paused state before a CDP client or person acts. */
       pause: (input: BrowserTaskControl) => taskControl("pause", input),
       /** Stop client CDP actions before resuming the task. */
       resume: (input: BrowserTaskControl) => taskControl("resume", input),
       interventions: (taskId: string) =>
-        call<BrowserInterventions>(
+        automation.call<BrowserInterventions>(
           "GET",
           route("/tasks/:taskId/interventions", { taskId }),
         ),
@@ -333,48 +408,168 @@ export interface ManagedSessionLifecycle {
   ): Promise<ManagedSessionSettlement>;
 }
 
-type BrowserCall = <T>(
-  method: string,
-  path: Route,
-  body?: unknown,
-  key?: string,
+/**
+ * Open a session through the Sapiom API's capability router, which chooses the
+ * browser and counts the session against the plan. The router answers with the
+ * session itself, not a `{ data }` envelope.
+ */
+async function openThroughRouter(
+  hosts: ManagedBrowserHosts,
+  transport: Transport | undefined,
+  input: ManagedSessionInput,
   signal?: AbortSignal,
-) => Promise<T>;
+): Promise<ManagedBrowserSession> {
+  assertIdempotencyKey(input.idempotencyKey);
+  return capabilityCall<ManagedBrowserSession>(
+    "browser.session.create",
+    { ...input },
+    {
+      transport,
+      baseUrl: hosts.core,
+      errorPrefix: "Browser request failed",
+      // The shared message carries the response body; this error keeps the body out of its message.
+      makeError: (_message, status, body) =>
+        new BrowserAutomationHttpError(
+          `Browser request failed: HTTP ${status}`,
+          status,
+          body,
+        ),
+      signal,
+    },
+  );
+}
 
-function managedSessionLifecycleFromCall(
-  call: BrowserCall,
+type RecoveryAnswer =
+  | { recovery: BrowserCreationRecovery }
+  | { error: unknown };
+
+const isNotFound = (error: unknown) =>
+  error instanceof BrowserAutomationHttpError && error.status === 404;
+
+const confirmsSession = (answer: RecoveryAnswer) =>
+  "recovery" in answer &&
+  (answer.recovery?.status === "completed" ||
+    answer.recovery?.status === "cleanup_only");
+
+/**
+ * Once one host confirms a session, recovery waits this long for the other. A host
+ * that never answers must not hide a session the caller has to close: without the
+ * limit, the caller's request timeout would end recovery before it returned.
+ */
+const RECOVERY_PEER_GRACE_MS = 2_000;
+
+/**
+ * Ask both hosts, because a creation key doesn't say which browser served the open.
+ * A 404 means that host never saw the key. A session either host confirms wins, with
+ * every session both listed; a host still silent `RECOVERY_PEER_GRACE_MS` after the
+ * other confirmed, or when the caller's signal aborts, is cancelled, and the confirmed
+ * sessions are returned. Otherwise a host that failed with anything but a 404
+ * fails the call, so the caller asks again; then any answer is `unknown`; and a 404
+ * from both stays a 404.
+ */
+async function recoverFromEitherHost(
+  requests: ReturnType<typeof managedRequests>,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<BrowserCreationRecovery> {
+  const path = route("/sessions/recovery/:idempotencyKey", { idempotencyKey });
+  const hosts = [requests.automation, requests.sessions];
+  const settled: Array<RecoveryAnswer | undefined> = hosts.map(() => undefined);
+  const confirmed = () =>
+    settled.some((answer) => answer !== undefined && confirmsSession(answer));
+  // Ends both requests: the caller's signal, or the grace running out.
+  const requestsEnd = new AbortController();
+  let finish!: () => void;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  // The other host's request may ignore the abort, so a session already confirmed
+  // is returned at once rather than after the grace.
+  const onCallerAbort = () => {
+    requestsEnd.abort();
+    if (confirmed()) finish();
+  };
+  let grace: ReturnType<typeof setTimeout> | undefined;
+  let unanswered = hosts.length;
+  if (signal?.aborted) onCallerAbort();
+  else signal?.addEventListener("abort", onCallerAbort, { once: true });
+  hosts.forEach((host, index) => {
+    void host
+      .call<BrowserCreationRecovery>(
+        "GET",
+        path,
+        undefined,
+        undefined,
+        requestsEnd.signal,
+      )
+      .then(
+        (recovery): RecoveryAnswer => ({ recovery }),
+        (error: unknown): RecoveryAnswer => ({ error }),
+      )
+      .then((answer) => {
+        settled[index] = answer;
+        if (--unanswered === 0) finish();
+        else if (confirmsSession(answer)) {
+          // Once the caller has given up, a confirmation can't wait for the grace.
+          if (signal?.aborted) finish();
+          else grace ??= setTimeout(finish, RECOVERY_PEER_GRACE_MS);
+        }
+      });
+  });
+  try {
+    await finished;
+  } finally {
+    clearTimeout(grace);
+    signal?.removeEventListener("abort", onCallerAbort);
+    // Cancels a host still unanswered; a no-op once both answered.
+    requestsEnd.abort();
+  }
+  const answers = settled.filter(
+    (answer): answer is RecoveryAnswer => answer !== undefined,
+  );
+  const recoveries = answers.flatMap((answer) =>
+    "recovery" in answer ? [answer.recovery] : [],
+  );
+  const sessions = recoveries.flatMap((recovery) =>
+    Array.isArray(recovery?.sessions) ? recovery.sessions : [],
+  );
+  const reported = (status: BrowserCreationRecovery["status"]) =>
+    recoveries.some((recovery) => recovery?.status === status);
+  if (reported("completed")) return { status: "completed", sessions };
+  if (reported("cleanup_only")) return { status: "cleanup_only", sessions };
+  for (const answer of answers)
+    if ("error" in answer && !isNotFound(answer.error)) throw answer.error;
+  if (recoveries.length > 0) return { status: "unknown", sessions };
+  throw (answers[0] as { error: unknown }).error;
+}
+
+function lifecycleOf(
+  hosts: ManagedBrowserHosts,
+  requests: ReturnType<typeof managedRequests>,
+  transport?: Transport,
 ): ManagedSessionLifecycle {
   return {
-    createManaged: (input, signal) => {
-      const { idempotencyKey, ...body } = input;
-      return call("POST", route("/sessions", {}), body, idempotencyKey, signal);
-    },
+    createManaged: (input, signal) =>
+      openThroughRouter(hosts, transport, input, signal),
     recover: (idempotencyKey, signal) =>
-      call(
-        "GET",
-        route("/sessions/recovery/:idempotencyKey", { idempotencyKey }),
-        undefined,
-        undefined,
-        signal,
-      ),
+      recoverFromEitherHost(requests, idempotencyKey, signal),
     closeManaged: (sessionId, signal) =>
-      call(
-        "DELETE",
-        route("/sessions/:sessionId", { sessionId }),
-        undefined,
-        undefined,
-        signal,
-      ),
+      requests
+        .forSession(sessionId)
+        .call(
+          "DELETE",
+          route("/sessions/:sessionId", { sessionId }),
+          undefined,
+          undefined,
+          signal,
+        ),
   };
 }
 
 /** @internal Session lifecycle requests for withManagedSession; each accepts an abort signal. */
 export function managedSessionLifecycle(
-  baseUrl: string,
+  hosts: ManagedBrowserHosts,
   transport?: Transport,
 ): ManagedSessionLifecycle {
-  const { call } = browserRequests(baseUrl, transport);
-  return managedSessionLifecycleFromCall(call);
+  return lifecycleOf(hosts, managedRequests(hosts, transport), transport);
 }
 
 export type WithManagedSessionInput = Omit<
@@ -395,6 +590,8 @@ const RECOVERY_INTERVAL_MS = 10_000;
 const CLOSE_WINDOW_MS = 90_000;
 const CLOSE_INTERVAL_MS = 5_000;
 const REQUEST_TIMEOUT_MS = 30_000;
+/** How long a timed-out request may take to settle on its own once aborted. */
+const ABORT_SETTLE_MS = 100;
 
 const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -405,14 +602,21 @@ async function withRequestTimeout<T>(
 ): Promise<T> {
   const controller = new AbortController();
   const { signal } = controller;
+  const timedOut = () => {
+    const error = new Error("Browser request timed out");
+    error.name = "TimeoutError";
+    return error;
+  };
   let rejectTimeout!: (error: Error) => void;
   const timeout = new Promise<never>((_, reject) => {
     rejectTimeout = reject;
   });
+  // An op that answers as soon as it is aborted wins over the timeout: recovery then
+  // returns a session one host confirmed while the other never answered. An op that
+  // ignores its signal still times out.
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
   const onAbort = () => {
-    const error = new Error("Browser request timed out");
-    error.name = "TimeoutError";
-    rejectTimeout(error);
+    settleTimer = setTimeout(() => rejectTimeout(timedOut()), ABORT_SETTLE_MS);
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const timer = setTimeout(
@@ -421,20 +625,39 @@ async function withRequestTimeout<T>(
   );
 
   try {
-    return await Promise.race([op(signal), timeout]);
+    return await Promise.race([
+      // A failure caused by the abort is still reported as the timeout.
+      op(signal).catch((error: unknown) => {
+        throw signal.aborted ? timedOut() : error;
+      }),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(settleTimer);
     signal.removeEventListener("abort", onAbort);
   }
 }
 
 function isUncertain(error: unknown): boolean {
+  if (!(error instanceof BrowserAutomationHttpError)) return true;
+  // A plan's quota, allocation, or overage limit holds until its window resets;
+  // only a rate limit clears within seconds.
+  if (error.code === "capability_usage_limit")
+    return usageLimitReason(error.body) === "rate";
   return (
-    !(error instanceof BrowserAutomationHttpError) ||
     error.status === 429 ||
     error.status >= 500 ||
-    error.code === "browser_outcome_unknown"
+    error.code === "browser_outcome_unknown" ||
+    // The session opened but the router couldn't record its usage; the same key returns it.
+    error.code === "operation_completed_usage_unconfirmed"
   );
+}
+
+function usageLimitReason(body: unknown): unknown {
+  return typeof body === "object" && body !== null
+    ? (body as { reason?: unknown }).reason
+    : undefined;
 }
 
 async function closeWithRetry(
