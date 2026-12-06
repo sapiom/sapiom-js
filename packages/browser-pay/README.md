@@ -15,7 +15,7 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 ## Typing the card
 
-The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry. Read each field's value back after typing and retype it if it differs: Shopify's expiry mask can drop digits typed quickly, and a checkout with a bad expiry sends no card request, so Pay just hangs.
+The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
 
 ## Adyen secured fields
 
@@ -38,19 +38,24 @@ Each page has an independent challenge and deadline. Optional `pageId` is its to
 State and deadlines follow monotonic receipt time. Events wait for their request's successful continuation and earlier events. A dropped start emits neither a handoff nor an end; another start remains eligible until the first continuation succeeds.
 An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing. When available, private 3DS2 transaction IDs or 3DS1 `MD` correlate responses to their challenge; mismatched responses cannot close a newer challenge. Missing correlation retains per-page matching. Correlation values never enter events or logs.
 On `challenge`, pause checkout automation. Wait for `challenge_prompt` with `origin`, optional `pageId`, `kind: "app" | "code"` and `attempt: 1 | 2`.
+If no `challenge_prompt` arrives within a few seconds of `challenge`, hand the live window to the buyer instead of waiting for `challengeTimeoutMs`. Same-origin or unclassifiable ACS pages need this handoff.
+Once you hand the window to the buyer, ignore any later `challenge_prompt` for that challenge and never call `submitChallengeCode` for it. Keep listening for lifecycle events and read the payment result.
 An app challenge may later emit a `code` prompt when the bank offers a fallback such as SMS. App classification requires a complete document and 2000 ms without a code form; loading or scheduled navigation resets that window.
 For `kind: "app"`, tell the user to approve in their bank app, then wait for challenge end.
 The prompt's `origin` is the ACS origin, including an HTTP redirect of the original challenge request. Show this origin to the user when asking for their code. The ACS document must have a different origin from the top-level checkout page; same-origin documents receive no prompt and submission is refused.
 For `kind: "code"`, ask the user for their checkout 3DS code. Pass only their reply to `await handle.submitChallengeCode(pageId, code)`.
 The method types that argument into the ACS form and submits. It returns `false` without a code-bearing error when unavailable, invalid, busy or terminal.
 The SDK identifies code challenges from exactly one visible, enabled text/password/tel/number input associated with a form, including fieldset disablement. Visible inputs and controls require a positive-area client rectangle and computed visibility `visible`. Zero opacity, including through ancestors, makes them invisible. Number inputs accept only caller arguments consisting entirely of ASCII digits; incompatible arguments refuse before entry without consuming the attempt. Classification does not require a submit control. At submission, controls associated through the form or an external `form` attribute are considered. Controls labeled resend, send again, new code, cancel, back, another method, other method or try another way are excluded (case-insensitive). Exactly one remaining visible submit control is required; it must become enabled after entry before clicking. Ambiguous controls cause submission to return `false` without typing; the agent then hands the headed window to the user. Enter and `requestSubmit` are never fallbacks. It inspects only that ACS frame's structure, never input values.
-Use a fresh Chrome `--user-data-dir` for each checkout and delete that profile after Chrome stops. Persistent profiles can retain typed codes in Session/Tabs files.
+Use a fresh Chrome `--user-data-dir` for each checkout and delete that profile after Chrome stops. This avoids retaining codes in session restore files.
+If checkout uses the persistent profile from the checkout-browser recipe below, type 3DS codes only if you will remove that Chrome profile's `Sessions/` directory after Chrome stops (`Default/Sessions/Session_*` and `Default/Sessions/Tabs_*`, verified on Chrome 158), plus legacy `Current Session`, `Current Tabs`, `Last Session`, and `Last Tabs` files if present in that profile directory. Otherwise, hand the live window to the buyer.
 Codes must come only from the user's message. Never fetch, guess, autofill or read them from the page, storage, SMS, email or another source. Never log the argument. This exception applies only to checkout 3DS; other OTP/2FA handling is unchanged.
 After submission, the interceptor waits for the ACS document to finish loading with no pending navigation and no in-flight requests started by that ACS frame after submission. It then requires a code input with exactly one eligible, enabled Verify control for 2000 ms of network quiet without a challenge response. After attempt 1 this prompts attempt 2; after attempt 2 it emits `challenge_denied`. Input replacement alone does not indicate rejection. Already-received CRes/PaRes observations precede rejection settlement, including pending body reads; A later request continues independently of earlier observation body reads.
 Each code prompt belongs to its exact document instance. Before submission, a replacement eligible ACS document with a code form emits a fresh prompt with the same attempt number. Prompts and submission wait for loading or scheduled frame navigation to clear. Submission checks the pinned document before typing; readiness never silently transfers to an unprompted document.
 Entry, an 800 ms debounce window after each entry, microtask/animation-frame settlement, replacement handling and Verify run in one browser function. The debounce window covers short delayed entry handlers; arbitrary later timers remain outside that window. If entry replaces the input, the function writes the same caller argument into the replacement once with the same events and reselects the control. Another replacement refuses before clicking. A submit event, challenge-frame navigation, or a request from that frame containing the caller argument in its URL or body suppresses Verify, regardless of method or resource type. Matching compares whole decoded URL query and form field values or JSON string/number leaves with the caller argument or its standard/URL-safe base64 (padding optional), compares only in memory during the call, and reads an omitted request body through CDP only when `hasPostData` is true. Substrings never count. Entry-triggered verification skips the click, returns `false`, and reserves the attempt while waiting. A connected, enabled Verify click consumes the attempt even without a `submit` event. A proven refusal before any verification trigger preserves the attempt, including native validation failure. Forms with `noValidate` or Verify controls with `formNoValidate` skip that validation gate. A CDP error or timeout after invocation reserves the attempt because execution may continue; `false` alone does not authorize resending.
 Encrypted or otherwise transformed payloads remain undetectable; such an ACS may receive Verify after its own auto-submit.
 The browser rechecks the receipt deadline immediately before each code entry and Verify click.
+An authorization reply sent before detach cannot be withdrawn; the browser refuses entry if it arrives later than 500 ms after its request.
+If the form becomes invalid after entry, at the final check before Verify, the SDK skips Verify but still uses the attempt: the code is already typed and the page or ACS may submit it on its own, so it is never resent into the same attempt.
 `submitChallengeCode` refuses after challenge end, timeout, denial, detach, or while awaiting a submitted code's result. Missing `pageId` or unavailable ACS frame prevents submission.
 `challenge_ended` is not payment success. Read the payment result from the page, `adyen_result`, or the order; that result decides.
 Adyen's real TEST ACS ends on a wrong code with `challenge_ended` and payment `Refused`, without a re-ask. `Refused` after a code is final for this checkout; never retry Pay.
@@ -224,26 +229,6 @@ The injection is consumed. The paused request fails and the same body is not sen
 
 A redirect, a non-2xx HTTP status other than 502, 503, or 504, or an unreadable body fails the paused browser request. The payment relay returns HTTP 200 for every outcome, so a 401 or 500 is not read as `unknown` or `refused`. It is not fulfilled with the error JSON. A transport error, a per-attempt timeout, and a router HTTP 502, 503, or 504 are posted again with the same idempotency key. If fulfill fails, the paused request is failed and the agent event is `relayed_unfulfilled`.
 
-## The checkout browser
-
-Browser Pay never changes how the browser identifies itself, and neither should the agent. Run the checkout the way the buyer would:
-
-- Headed: `headless: false` for a Sapiom browser, no `--headless` for a local Chrome.
-- A persistent profile, so the merchant sees the same signed-in browser each time: a saved `profileId` from `browserAutomation.profiles` for a Sapiom browser, or a fixed `--user-data-dir` for a local Chrome.
-- The browser's own User-Agent. Do not pass `--user-agent` or override it over CDP. A merchant can serve a bot-check page to a browser whose User-Agent does not match its version.
-- When a merchant shows a captcha or a bot check, stop and hand the checkout to the buyer.
-- Do not use stealth plugins, a proxy, or a `captchaSolver` for the checkout browser.
-
-For a local Chrome, start it once with its own profile directory and a debugging port. Chrome opens the port only for a profile directory other than its default one:
-
-```sh
-"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
-  --user-data-dir="$HOME/.config/sapiom-checkout-chrome" \
-  --remote-debugging-port=9222
-```
-
-Then call `attachInterceptor("http://127.0.0.1:9222", …)` and connect the agent's driver to the same URL. Reuse the same `--user-data-dir` for every checkout, and quit Chrome normally (or send CDP `Browser.close`): killing the process can drop the profile's last writes.
-
 ## What an agent does
 
 ```typescript
@@ -293,4 +278,4 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check.
 
-`examples/attach.ts` is the agent-side script. Set `CDP_URL` to attach to the Chrome you started above; without it the script opens a headed Sapiom managed browser. It is not published.
+`examples/attach.ts` is the agent-side script. It is not published.

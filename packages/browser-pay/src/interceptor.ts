@@ -2369,6 +2369,7 @@ class PaymentInterceptor {
           .toLowerCase() === "application/x-www-form-urlencoded"
       )
         return [...new URLSearchParams(value).values()].some(matchesValue);
+      if (value === code) return true;
       try {
         const leafMatches = (leaf: unknown): boolean =>
           matchesValue(leaf) ||
@@ -2568,7 +2569,8 @@ class PaymentInterceptor {
             }
             const safe = await new Promise(resolve => {
               const timer = typeof setTimeout === "function" ? setTimeout(() => resolve(false), 1000) : undefined;
-              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe); };
+              const requestedAt = performance.now();
+              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe && performance.now() - requestedAt <= ${CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS}); };
               globalThis[binding]("");
             });
             delete form.entryReady;
@@ -2585,6 +2587,8 @@ class PaymentInterceptor {
           };
           document.addEventListener?.("submit", onSubmit, true);
           try {
+            if (!await checkpoint()) return false;
+            if (!form.ready() || form.input !== input) return false;
             if (!await enter(input)) return false;
             if (!await checkpoint()) return;
             if (!form.ready()) return false;
@@ -2606,6 +2610,8 @@ class PaymentInterceptor {
                 submit.disabled || submit.matches?.(":disabled") ||
                 submit.isConnected === false || input.isConnected === false ||
                 ("form" in submit && submit.form !== input.form)) return false;
+            if (!input.form.noValidate && !submit.formNoValidate &&
+                Array.from(input.form.elements).some(control => control.willValidate && !control.validity.valid)) return;
             if (performance.now() >= deadline) return false;
             submit.click();
             return true;
@@ -2924,6 +2930,7 @@ class PaymentInterceptor {
 }
 
 const CHALLENGE_ENTRY_DEBOUNCE_MS = 800;
+const CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS = 500;
 const CHALLENGE_APP_SETTLE_MS = 2000;
 
 function challengeFormScript(
@@ -2948,8 +2955,8 @@ function challengeFormScript(
     if (!document.body?.firstElementChild) return;
     const app = () => {
       if (document.readyState !== "complete" || ${navigationPending}) return;
-      state.noCodeSince ??= Date.now();
-      return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
+      state.noCodeSince ??= performance.now();
+      return performance.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
     const visible = (element) => {
       if (![...element.getClientRects()].some(rect => rect.width > 0 && rect.height > 0) || getComputedStyle(element).visibility !== "visible") return false;
@@ -2990,8 +2997,8 @@ function challengeFormScript(
       delete state.responseSince;
       return "waiting";
     }
-    state.responseSince ??= Date.now();
-    return Date.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
+    state.responseSince ??= performance.now();
+    return performance.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
   })()`;
 }
 

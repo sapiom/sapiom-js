@@ -39,6 +39,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   let bodyReply: ((command: CdpCommand) => unknown) | undefined;
   let formReply: ((command: CdpCommand) => unknown) | undefined;
   let challengeWorld: Record<string, unknown> | undefined;
+  let entryReply: ((command: CdpCommand) => unknown) | undefined;
   let entryBindings = new Set<string>();
   function runInNewContext(source: string, world: Record<string, unknown>) {
     const target = (world.globalThis ?? world) as Record<string, unknown>;
@@ -67,6 +68,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     evaluateReply = undefined;
     fetchedBody = undefined;
     challengeWorld = undefined;
+    entryReply = undefined;
     entryBindings = new Set();
     stub = await startCdpStub((command) => {
       if (
@@ -82,6 +84,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           "globalThis.__sapiomChallengeForm?.entryReady",
         )
       ) {
+        if (entryReply) return entryReply(command);
         return {
           result: {
             value: runInVm(String(command.params.expression), {
@@ -425,10 +428,12 @@ describe("passive 3-D Secure challenge handoff", () => {
       "%s waits for rendered ACS structure before its first prompt",
       async (scenario) => {
         let now = 0;
+        let wallNow = 0;
         let probes = 0;
         let inputs: unknown[] = [];
         const world = {
-          Date: { now: () => now },
+          Date: { now: () => wallNow },
+          performance: { now: () => now },
           location: { origin: ACS },
           document: {
             readyState: "interactive",
@@ -480,10 +485,12 @@ describe("passive 3-D Secure challenge handoff", () => {
         world.document.readyState = "complete";
         await probe();
         now = 6999;
+        wallNow = 1000000;
         await probe();
         expect(prompts()).toEqual([]);
         if (scenario === "delayed code") offerCode();
         else now = 7000;
+        wallNow = -1000000;
         await waitFor(() => prompts().length === 1, "settled first prompt");
         expect(prompts()).toEqual([
           {
@@ -512,6 +519,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       "%s uses settled response evidence, never input identity",
       async (scenario) => {
         let now = 0;
+        let wallNow = 0;
         let probes = 0;
         const button = {
           type: "submit",
@@ -526,7 +534,8 @@ describe("passive 3-D Secure challenge handoff", () => {
           },
         };
         const world = {
-          Date: { now: () => now },
+          Date: { now: () => wallNow },
+          performance: { now: () => now },
           location: { origin: ACS },
           document: {
             readyState: "complete",
@@ -565,6 +574,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           });
         }
         await probe();
+        wallNow = 1000000;
         now = scenario === "pending navigation" ? 9000 : 1999;
         await probe();
         expect(
@@ -582,6 +592,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
           return;
         }
+        wallNow = -1000000;
         now = 2000;
         await waitFor(
           () =>
@@ -615,6 +626,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "external verify",
       "disabled fieldset",
       "invalid form",
+      "late invalid",
+      "late invalid novalidate",
+      "late invalid formnovalidate",
       "novalidate",
       "formnovalidate",
       "number",
@@ -631,6 +645,8 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit valid network multipart",
       "auto-submit valid network base64",
       "auto-submit valid network base64url",
+      "auto-submit valid network raw-leading-zero",
+      "auto-submit valid network raw-alphabetic",
       "telemetry omitted-body",
       "telemetry POST",
       "telemetry Document",
@@ -654,8 +670,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit disables",
       "auto-submit removes",
     ])("round7 %s", async (scenario) => {
-      const caller =
-        scenario.includes("encoded") || scenario.endsWith("lowercase")
+      const caller = scenario.endsWith("raw-leading-zero")
+        ? "00" + "3819"
+        : scenario.includes("encoded") || scenario.endsWith("lowercase")
           ? "CALLER +/?"
           : scenario.endsWith("base64url")
             ? ">>?"
@@ -682,7 +699,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       const verify = {
         type: "submit",
         textContent: "Verify",
-        formNoValidate: scenario === "formnovalidate",
+        formNoValidate: scenario.endsWith("formnovalidate"),
         disabled: false,
         getClientRects: () => [{ width: 100, height: 20 }],
         click: () => clicks.push("verify"),
@@ -700,8 +717,15 @@ describe("passive 3-D Secure challenge handoff", () => {
       let submittedDuringEntry = false;
       const listeners = new Map<string, () => void>();
       let duringValidity: (() => void) | undefined;
+      let validationReached = false;
       const form = {
-        noValidate: scenario === "novalidate",
+        get noValidate() {
+          validationReached = writes.length > 0;
+          return (
+            scenario.endsWith("novalidate") &&
+            !scenario.endsWith("formnovalidate")
+          );
+        },
         get elements() {
           return [
             input,
@@ -721,6 +745,10 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
       const input = {
+        willValidate: true,
+        get validity() {
+          return { valid };
+        },
         type: scenario === "number" ? "number" : "text",
         form,
         disabled: false,
@@ -809,6 +837,13 @@ describe("passive 3-D Secure challenge handoff", () => {
                         : scenario.endsWith("PUT")
                           ? "PUT"
                           : "POST",
+                    ...(scenario.includes("raw-")
+                      ? {
+                          headers: {
+                            "Content-Type": "text/plain;charset=UTF-8",
+                          },
+                        }
+                      : {}),
                     ...(scenario.endsWith("encoded-url")
                       ? {}
                       : scenario.endsWith("omitted-body") ||
@@ -816,33 +851,37 @@ describe("passive 3-D Secure challenge handoff", () => {
                           scenario.endsWith("overlapping-bodies")
                         ? { hasPostData: true }
                         : {
-                            postData: scenario.endsWith("leading-dashes")
-                              ? "--code=" + caller
-                              : scenario.endsWith("json-number")
-                                ? JSON.stringify({ nested: [Number(caller)] })
-                                : scenario.endsWith("json")
-                                  ? JSON.stringify({ nested: [caller] })
-                                  : scenario.endsWith("multipart")
-                                    ? '--boundary\r\nContent-Disposition: form-data; name="code"\r\n\r\n' +
-                                      caller +
-                                      "\r\n--boundary--\r\n"
-                                    : "code=" +
-                                      (scenario.endsWith("lowercase")
-                                        ? encoded.replace(
-                                            /%[A-F0-9]{2}/g,
-                                            (escape) => escape.toLowerCase(),
-                                          )
-                                        : scenario.endsWith("base64url")
-                                          ? Buffer.from(caller).toString(
-                                              "base64url",
+                            postData: scenario.includes("raw-")
+                              ? caller
+                              : scenario.endsWith("leading-dashes")
+                                ? "--code=" + caller
+                                : scenario.endsWith("json-number")
+                                  ? JSON.stringify({ nested: [Number(caller)] })
+                                  : scenario.endsWith("json")
+                                    ? JSON.stringify({ nested: [caller] })
+                                    : scenario.endsWith("multipart")
+                                      ? '--boundary\r\nContent-Disposition: form-data; name="code"\r\n\r\n' +
+                                        caller +
+                                        "\r\n--boundary--\r\n"
+                                      : "code=" +
+                                        (scenario.endsWith("lowercase")
+                                          ? encoded.replace(
+                                              /%[A-F0-9]{2}/g,
+                                              (escape) => escape.toLowerCase(),
                                             )
-                                          : scenario.endsWith("base64")
+                                          : scenario.endsWith("base64url")
                                             ? Buffer.from(caller).toString(
-                                                "base64",
+                                                "base64url",
                                               )
-                                            : scenario.endsWith("encoded-body")
-                                              ? encoded
-                                              : caller),
+                                            : scenario.endsWith("base64")
+                                              ? Buffer.from(caller).toString(
+                                                  "base64",
+                                                )
+                                              : scenario.endsWith(
+                                                    "encoded-body",
+                                                  )
+                                                ? encoded
+                                                : caller),
                           }),
                   },
                 },
@@ -915,8 +954,12 @@ describe("passive 3-D Secure challenge handoff", () => {
         ? "event=entry"
         : "code=" + caller;
       const world = {
-        performance: { now: () => (expired ? Infinity : performance.now()) },
-        Date: { now: () => now },
+        requestAnimationFrame: (callback: () => void) => {
+          if (validationReached && scenario.startsWith("late invalid"))
+            valid = false;
+          setTimeout(callback, 0);
+        },
+        performance: { now: () => (expired ? Infinity : now) },
         location: { origin: ACS },
         HTMLInputElement: Input,
         Event: class {
@@ -989,6 +1032,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         scenario.startsWith("expired") ||
         ambiguous ||
         scenario === "invalid form" ||
+        scenario === "late invalid" ||
         scenario === "number" ||
         scenario.startsWith("auto-submit");
       expect(await handle.submitChallengeCode("buyer-target", caller)).toBe(
@@ -1012,6 +1056,27 @@ describe("passive 3-D Secure challenge handoff", () => {
             ? 1
             : 0,
       );
+      if (scenario === "late invalid") {
+        valid = true;
+        expect(
+          await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
+        ).toBe(false);
+        expect(writes).toEqual([caller]);
+        await probe();
+        now = 2000;
+        await probe();
+        await waitFor(
+          () =>
+            events.filter((e) => e.type === "challenge_prompt").length === 2,
+          "late-invalid reserved attempt",
+        );
+        expect(
+          events
+            .filter((e) => e.type === "challenge_prompt")
+            .map((e) => e.attempt),
+        ).toEqual([1, 2]);
+        return;
+      }
       if (scenario.startsWith("auto-submit valid"))
         expect(submittedDuringEntry).toBe(true);
       expect(writes).toEqual(
@@ -1125,6 +1190,7 @@ describe("passive 3-D Secure challenge handoff", () => {
 
     function settledWorld(code = true) {
       let now = 0;
+      let wallNow = 0;
       let probes = 0;
       const button = {
         type: "submit",
@@ -1136,7 +1202,8 @@ describe("passive 3-D Secure challenge handoff", () => {
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
-        Date: { now: () => now },
+        performance: { now: () => now },
+        Date: { now: () => wallNow },
         location: { origin: ACS },
         document: {
           readyState: "complete",
@@ -1158,6 +1225,9 @@ describe("passive 3-D Secure challenge handoff", () => {
         input,
         button,
         world,
+        setWallNow: (value: number) => {
+          wallNow = value;
+        },
         setNow: (value: number) => {
           now = value;
         },
@@ -1168,6 +1238,34 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
     }
+
+    test("round14 wall jumps cannot re-prompt or deny before monotonic quiet", async () => {
+      const clock = settledWorld();
+      await open();
+      for (const attempt of [1, 2]) {
+        expect(
+          await handle.submitChallengeCode("buyer-target", "CLOCK_CALLER"),
+        ).toBe(true);
+        await clock.probe();
+        clock.setWallNow(attempt * 1000000);
+        clock.setNow(attempt * 2000 - 1);
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(attempt);
+        expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+        clock.setWallNow(-attempt * 1000000);
+        clock.setNow(attempt * 2000);
+        await clock.probe();
+        await waitFor(
+          () =>
+            attempt === 1
+              ? events.filter((e) => e.type === "challenge_prompt").length === 2
+              : events.some((e) => e.type === "challenge_denied"),
+          "monotonic rejection settlement",
+        );
+      }
+    });
 
     test.each([
       "zero input",
@@ -1704,7 +1802,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
-        Date: { now: () => now },
+        performance: { now: () => now },
         location: { origin: ACS },
         document: {
           readyState: "complete",
@@ -2285,6 +2383,162 @@ describe("passive 3-D Secure challenge handoff", () => {
       )!;
       expect(call.params.arguments).toContainEqual({ value: destination });
     });
+
+    test.each(["detach", "close"])(
+      "queued browser submission after %s never enters caller code",
+      async (cleanup) => {
+        await open();
+        const writes: string[] = [];
+        const clicks: boolean[] = [];
+        const input = {
+          type: "text",
+          dispatchEvent: () => {},
+          form: { checkValidity: () => true },
+        };
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (value: string) => writes.push(value),
+        });
+        const world = {
+          location: { origin: ACS },
+          document: { readyState: "complete" },
+          HTMLInputElement: Input,
+          Event: class {},
+          __sapiomChallengeForm: {
+            ready: () => true,
+            input,
+            submit: { click: () => clicks.push(true) },
+          },
+        };
+        let release: (() => void) | undefined;
+        let execution: Promise<unknown> | undefined;
+        formReply = async (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method !== "Runtime.callFunctionOn") return;
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          execution = Promise.resolve(
+            runInNewContext(
+              `(${command.params.functionDeclaration})(...args)`,
+              {
+                ...world,
+                globalThis: world,
+                args: (command.params.arguments as { value: unknown }[]).map(
+                  (a) => a.value,
+                ),
+              },
+            ),
+          );
+          return { result: { value: await execution } };
+        };
+        const pending = handle.submitChallengeCode("buyer-target", SENTINEL);
+        await waitFor(() => release !== undefined, "queued browser submission");
+        if (cleanup === "detach") await handle.detach();
+        else await stub.close();
+        await pause(20);
+        const before = [...events];
+        release!();
+        await waitFor(
+          () => execution !== undefined,
+          "browser execution after cleanup",
+        );
+        await execution;
+        expect(await pending).toBe(false);
+        expect(writes).toHaveLength(0);
+        expect(clicks).toHaveLength(0);
+        expect(events).toEqual(before);
+      },
+    );
+
+    test.each(["detach", "close", "live", "prompt"])(
+      "positive authorization reply after %s respects entry freshness",
+      async (scenario) => {
+        await open();
+        const writes: string[] = [];
+        const clicks: boolean[] = [];
+        let now = performance.now();
+        const input = {
+          type: "text",
+          dispatchEvent: () => {},
+          form: { checkValidity: () => true, elements: [] },
+        };
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (value: string) => writes.push(value),
+        });
+        const world = {
+          performance: { now: () => now },
+          location: { origin: ACS },
+          document: { readyState: "complete" },
+          HTMLInputElement: Input,
+          Event: class {},
+          __sapiomChallengeForm: {
+            ready: () => true,
+            input,
+            submit: { click: () => clicks.push(true) },
+          },
+        };
+        let release: (() => void) | undefined;
+        let execution: Promise<unknown> | undefined;
+        entryReply = (command) => {
+          release = () => {
+            runInVm(String(command.params.expression), { globalThis: world });
+          };
+          return {};
+        };
+        formReply = (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method !== "Runtime.callFunctionOn") return;
+          execution = Promise.resolve(
+            runInNewContext(
+              `(${command.params.functionDeclaration})(...args)`,
+              {
+                ...world,
+                globalThis: world,
+                args: (command.params.arguments as { value: unknown }[]).map(
+                  (a) => a.value,
+                ),
+              },
+            ),
+          );
+          return { result: { value: execution } };
+        };
+        const pending = handle.submitChallengeCode("buyer-target", SENTINEL);
+        await waitFor(() => release !== undefined, "positive authorization");
+        expect(
+          stub.commands.some(
+            (c) =>
+              c.params.expression ===
+              "globalThis.__sapiomChallengeForm?.entryReady?.(true)",
+          ),
+        ).toBe(true);
+        if (scenario === "detach") await handle.detach();
+        if (scenario === "close") await stub.close();
+        if (scenario !== "prompt") now += 1400;
+        entryReply = undefined;
+        release!();
+        await execution;
+        expect(await pending).toBe(scenario === "prompt");
+        expect(writes.length).toBe(scenario === "prompt" ? 1 : 0);
+        expect(writes.every((value) => value === SENTINEL)).toBe(true);
+        expect(clicks).toEqual(scenario === "prompt" ? [true] : []);
+        if (scenario === "live") {
+          expect(
+            await handle.submitChallengeCode("buyer-target", SENTINEL),
+          ).toBe(true);
+          expect(writes.length).toBe(1);
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(1);
+        }
+        expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+          SENTINEL,
+        );
+      },
+    );
 
     test("types only caller argument, never a DOM value or another source", async () => {
       const code = "CALLER_CODE_SENTINEL_741";
