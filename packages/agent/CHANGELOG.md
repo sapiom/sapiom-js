@@ -1,5 +1,12 @@
 # @sapiom/orchestration
 
+## 0.14.14
+
+### Patch Changes
+
+- Updated dependencies [542e257]
+  - @sapiom/tools@0.50.0
+
 ## 0.14.13
 
 ### Patch Changes
