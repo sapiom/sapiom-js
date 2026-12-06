@@ -15,3 +15,5 @@ Wait for ACS verification requests to finish before the two-second rejection win
 Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, honor native validation opt-outs, and reserve every refusal after entry events, including native validation failures.
 
 Require an eligible Verify for rejection evidence. Exclude transparent controls and refuse incompatible numeric codes before entry.
+
+Skip Verify when entry already triggers submission, navigation or an ACS request. Preserve frame navigation state while the challenge request body is still being decoded.

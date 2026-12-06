@@ -527,6 +527,10 @@ export async function attachInterceptor(
 class PaymentInterceptor {
   private readonly sessions = new Map<string, Session>();
   private readonly byTarget = new Map<string, Session>();
+  private readonly frameNavigation = new Map<
+    string,
+    { sessionId?: string; state: NonNullable<PageChallenge["navigation"]> }
+  >();
   private readonly enabledSessions = new Set<string>();
   private readonly listeners = new Set<Listener>();
   private readonly inflight = new Map<string, Inflight>();
@@ -624,6 +628,8 @@ class PaymentInterceptor {
       event.method === "Page.frameDetached" &&
       event.params.reason !== "swap"
     ) {
+      if (typeof event.params.frameId === "string")
+        this.frameNavigation.delete(event.params.frameId);
       for (const challenge of this.challenges.open.values()) {
         if (challenge.start.frameId === event.params.frameId) {
           challenge.interaction = undefined;
@@ -638,23 +644,28 @@ class PaymentInterceptor {
         "Page.frameClearedScheduledNavigation",
       ].includes(event.method)
     ) {
+      const frameId = readStringField(event.params, "frameId");
+      if (!frameId) return;
+      const tracked = this.frameNavigation.get(frameId) ?? {
+        sessionId: event.sessionId,
+        state: { loading: false, scheduled: false, generation: 0 },
+      };
+      tracked.sessionId = event.sessionId;
+      this.frameNavigation.set(frameId, tracked);
+      const navigation = tracked.state;
+      if (event.method === "Page.frameStartedLoading") {
+        navigation.loading = true;
+        navigation.generation++;
+      } else if (event.method === "Page.frameStoppedLoading") {
+        navigation.loading = false;
+        navigation.scheduled = false;
+      } else if (event.method === "Page.frameScheduledNavigation") {
+        navigation.scheduled = true;
+        navigation.generation++;
+      } else navigation.scheduled = false;
       for (const challenge of this.challenges.open.values()) {
-        if (challenge.start.frameId !== event.params.frameId) continue;
-        const navigation = (challenge.navigation ??= {
-          loading: false,
-          scheduled: false,
-          generation: 0,
-        });
-        if (event.method === "Page.frameStartedLoading") {
-          navigation.loading = true;
-          navigation.generation++;
-        } else if (event.method === "Page.frameStoppedLoading") {
-          navigation.loading = false;
-          navigation.scheduled = false;
-        } else if (event.method === "Page.frameScheduledNavigation") {
-          navigation.scheduled = true;
-          navigation.generation++;
-        } else navigation.scheduled = false;
+        if (challenge.start.frameId === frameId)
+          challenge.navigation = navigation;
       }
     } else if (event.method === "Target.targetInfoChanged") {
       this.onTargetInfoChanged(event);
@@ -714,8 +725,12 @@ class PaymentInterceptor {
   private onDetached(event: CdpEvent): void {
     const sessionId = readStringField(event.params, "sessionId");
     if (!sessionId) return;
+    for (const [frameId, tracked] of this.frameNavigation) {
+      if (tracked.sessionId === sessionId) this.frameNavigation.delete(frameId);
+    }
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    this.frameNavigation.delete(session.targetId);
     for (const challenge of this.challenges.open.values()) {
       if (
         challenge.owner === sessionId ||
@@ -1923,6 +1938,9 @@ class PaymentInterceptor {
             start: entry,
             state: "open",
             interaction: { phase: "locating" },
+            navigation: entry.frameId
+              ? this.frameNavigation.get(entry.frameId)?.state
+              : undefined,
             world: `sapiom-3ds-${++this.challengeSequence}`,
           };
           entry.challenge = challenge;
@@ -2249,8 +2267,9 @@ class PaymentInterceptor {
         return false;
       }
       challenge.verification = { requests: new Set(), generation: 0 };
+      const navigationGeneration = challenge.navigation?.generation ?? 0;
       invoked = true;
-      const result = await this.connection.send(
+      let result = await this.connection.send(
         "Runtime.callFunctionOn",
         {
           functionDeclaration: `function(code, origin) {
@@ -2261,25 +2280,28 @@ class PaymentInterceptor {
           const canEnter = (element) => element.type !== "number" || !/[^0-9]/.test(code);
           if (!canEnter(input)) return false;
           delete form.responseSince;
+          let submitted = false;
+          const onSubmit = () => { submitted = true; };
           const enter = (element) => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
             element.dispatchEvent(new Event("input", { bubbles: true }));
             element.dispatchEvent(new Event("change", { bubbles: true }));
           };
+          document.addEventListener?.("submit", onSubmit, true);
+          try {
           enter(input);
-          if (!form.ready()) return;
+          if (submitted || !form.ready()) return;
           if (form.input !== input) {
             input = form.input;
             if (!canEnter(input)) return;
             enter(input);
-            if (!form.ready() || form.input !== input) return;
+            if (submitted || !form.ready() || form.input !== input) return;
           }
-          if (form.submit.disabled || form.submit.matches?.(":disabled") ||
-              form.submit.isConnected === false || input.isConnected === false ||
-              ("form" in form.submit && form.submit.form !== input.form)) return;
-          if (!input.form.noValidate && !form.submit.formNoValidate && !input.form.checkValidity()) return;
-          form.submit.click();
-          return true;
+          form.enteredInput = input;
+          return "entered";
+          } finally {
+            document.removeEventListener?.("submit", onSubmit, true);
+          }
         }`,
           executionContextId: interaction.contextId,
           arguments: [
@@ -2290,6 +2312,41 @@ class PaymentInterceptor {
         },
         interaction.sessionId,
       );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (
+        isRecord(result) &&
+        isRecord(result.result) &&
+        result.result.value === "entered"
+      ) {
+        if (
+          challenge.verification?.generation ||
+          navigationGeneration !== (challenge.navigation?.generation ?? 0)
+        ) {
+          result = undefined;
+        } else {
+          result = await this.connection.send(
+            "Runtime.callFunctionOn",
+            {
+              functionDeclaration: `function(origin) {
+          if (location.origin !== origin) return;
+          const form = globalThis.__sapiomChallengeForm;
+          if (!form || !form.ready() || form.input !== form.enteredInput) return;
+          const input = form.input;
+          if (form.submit.disabled || form.submit.matches?.(":disabled") ||
+              form.submit.isConnected === false || input.isConnected === false ||
+              ("form" in form.submit && form.submit.form !== input.form)) return;
+          if (!input.form.noValidate && !form.submit.formNoValidate && !input.form.checkValidity()) return;
+          form.submit.click();
+          return true;
+        }`,
+              executionContextId: interaction.contextId,
+              arguments: [{ value: challenge.start.documentOrigin }],
+              returnByValue: true,
+            },
+            interaction.sessionId,
+          );
+        }
+      }
       if (!this.canResolveChallenge(challenge)) return false;
       const value =
         isRecord(result) && isRecord(result.result)
@@ -2506,6 +2563,7 @@ class PaymentInterceptor {
     for (const challenge of this.challenges.open.values())
       clearTimeout(challenge.poll);
     this.challenges.open.clear();
+    this.frameNavigation.clear();
     this.challenges.log.length = 0;
     if (this.backlog)
       this.backlog = this.backlog.filter((event) => !("origin" in event));
