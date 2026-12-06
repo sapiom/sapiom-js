@@ -1059,6 +1059,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       await start;
       await pause(20);
       jest.advanceTimersByTime(240);
+      await pause(20);
       expect(events.filter((event) => "origin" in event)).toEqual([]);
       expect(relay).not.toHaveBeenCalled();
     } finally {
@@ -1082,6 +1083,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       held.acknowledge();
       await pause(20);
       jest.advanceTimersByTime(240);
+      await pause(20);
       expect(events.map((event) => event.type)).toEqual([
         "challenge",
         "challenge_ended",
