@@ -1,3 +1,4 @@
+import { adyenBodies, hmBody } from "../test/adyen-bodies";
 import { createHash } from "node:crypto";
 
 import { ADYEN_BLOB_BINDING, ADYEN_WATCH_WORLD } from "./adyen-blobs";
@@ -32,10 +33,14 @@ const frameUrl = (key: string, field = "encryptedCardNumber") =>
 
 /** What the page's secured fields encrypted: the placeholder card. */
 const PLACEHOLDER_BLOBS = {
-  encryptedCardNumber: "eyJ.PLACEHOLDER_NUMBER_BLOB",
-  encryptedExpiryMonth: "eyJ.PLACEHOLDER_MONTH_BLOB",
-  encryptedExpiryYear: "eyJ.PLACEHOLDER_YEAR_BLOB",
-  encryptedSecurityCode: "eyJ.PLACEHOLDER_CVC_BLOB",
+  encryptedCardNumber:
+    "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.PLACEHOLDER_NUMBER_BLOB.aXY.Y2lwaGVy.dGFn",
+  encryptedExpiryMonth:
+    "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.PLACEHOLDER_MONTH_BLOB.aXY.Y2lwaGVy.dGFn",
+  encryptedExpiryYear:
+    "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.PLACEHOLDER_YEAR_BLOB.aXY.Y2lwaGVy.dGFn",
+  encryptedSecurityCode:
+    "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.PLACEHOLDER_CVC_BLOB.aXY.Y2lwaGVy.dGFn",
 };
 type BlobField = keyof typeof PLACEHOLDER_BLOBS;
 
@@ -94,6 +99,8 @@ async function arm(options: {
   frames?: { sessionId: string; url: string }[];
   recoveredFrames?: { sessionId: string; url: string; pageSessionId: string }[];
   existingPages?: number;
+  attachAnnouncement?: "before-reply" | "after-reply";
+  evaluate?: (command: CdpCommand) => unknown;
   answer?: (request: RelayRequest) => Promise<RelayResponse>;
   profileId?: string;
   attemptTimeoutMs?: number;
@@ -109,7 +116,32 @@ async function arm(options: {
   /** Paused requests whose `Fetch.fulfillRequest` the browser never acknowledges. */
   unacknowledged?: string[];
 }): Promise<Harness> {
+  const announced = new Set<string>();
+  const announceFrame = (frame: { sessionId: string; url: string }) => {
+    announced.add(frame.sessionId);
+    stub.emit({
+      method: "Target.attachedToTarget",
+      params: {
+        sessionId: frame.sessionId,
+        waitingForDebugger: false,
+        targetInfo: {
+          targetId: `target-${frame.sessionId}`,
+          type: "iframe",
+          url: frame.url,
+        },
+      },
+    });
+  };
   const stub = await startCdpStub((command) => {
+    if (
+      command.method === "Target.setAutoAttach" &&
+      options.attachAnnouncement === "after-reply"
+    ) {
+      const frame = options.recoveredFrames?.find(
+        (frame) => frame.sessionId === command.sessionId,
+      );
+      if (frame && !announced.has(frame.sessionId)) announceFrame(frame);
+    }
     if (command.method === "Target.getTargets" && options.recoveredFrames) {
       for (let index = 1; index <= (options.existingPages ?? 1); index++) {
         stub.emit({
@@ -137,6 +169,9 @@ async function arm(options: {
       const frame = options.recoveredFrames.find(
         (frame) => `target-${frame.sessionId}` === command.params.targetId,
       );
+      if (frame && options.attachAnnouncement === "before-reply") {
+        announceFrame(frame);
+      }
       return frame ? { sessionId: frame.sessionId } : undefined;
     }
     if (command.method === "Page.getFrameTree" && options.recoveredFrames) {
@@ -174,6 +209,7 @@ async function arm(options: {
       return { body, base64Encoded: false };
     }
     if (command.method !== "Runtime.evaluate") return undefined;
+    if (options.evaluate) return options.evaluate(command);
     if (
       command.params.expression === "location.origin" ||
       (options.recoveredFrames &&
@@ -305,6 +341,7 @@ function pause(
   request: {
     url: string;
     body?: unknown;
+    rawBody?: string;
     method?: string;
     headers?: Record<string, string>;
   },
@@ -321,8 +358,11 @@ function pause(
         url: request.url,
         method: request.method ?? "POST",
         headers: { "content-type": "application/json", ...request.headers },
-        ...(request.body !== undefined
-          ? { postData: JSON.stringify(request.body), hasPostData: true }
+        ...(request.rawBody !== undefined || request.body !== undefined
+          ? {
+              postData: request.rawBody ?? JSON.stringify(request.body),
+              hasPostData: true,
+            }
           : {}),
       },
     },
@@ -413,6 +453,438 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     await harness?.detach();
     await harness?.stub.close();
     harness = undefined;
+  });
+
+  it.each(["location.origin", "location.origin + location.pathname"])(
+    "validates observations arriving while %s is pending",
+    async (expression) => {
+      let release: (() => void) | undefined;
+      harness = await arm({
+        frames: KEY_FRAME,
+        observed: {},
+        evaluate: (command) =>
+          command.params.expression === expression
+            ? new Promise((resolve) => {
+                release = () =>
+                  resolve({ result: { type: "string", value: PAGE_ORIGIN } });
+              })
+            : { result: { type: "string", value: PAGE_ORIGIN } },
+      });
+      pause(harness.stub, "late-observations", ADVANCED);
+      await waitFor(() => release !== undefined, "page read pending");
+      observe(harness.stub, PLACEHOLDER_BLOBS, "frame-number");
+      release!();
+      expect((await settle(harness.stub, "late-observations")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(
+        HASHES,
+      );
+
+      const before = failures(harness).length;
+      release = undefined;
+      pause(harness.stub, "late-unobserved", {
+        ...ADVANCED,
+        rawBody: JSON.stringify(ADVANCED.body).replace(
+          "PLACEHOLDER_NUMBER_BLOB",
+          "UNOBSERVED_NUMBER_BLOB",
+        ),
+      });
+      await waitFor(() => release !== undefined, "second page read pending");
+      release!();
+      expect((await settle(harness.stub, "late-unobserved")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(await nextFailure(harness, before)).toMatchObject({
+        reason: "adyen_placeholder_unobserved",
+      });
+      expect(harness.relayCalls).toHaveLength(1);
+    },
+  );
+
+  it.each(["before-reply", "after-reply"] as const)(
+    "shares recovered iframe observations only with its page (%s)",
+    async (attachAnnouncement) => {
+      harness = await arm({
+        existingPages: 2,
+        recoveredFrames: [
+          {
+            sessionId: "frame-key",
+            url: frameUrl(CLIENT_KEY),
+            pageSessionId: "page-2",
+          },
+        ],
+        attachAnnouncement,
+        observed: {},
+      });
+      observe(harness.stub, PLACEHOLDER_BLOBS, "frame-key");
+      pause(harness.stub, "own-page", ADVANCED, "page-2");
+      expect((await settle(harness.stub, "own-page")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(
+        HASHES,
+      );
+
+      pause(harness.stub, "other-page", ADVANCED, "page-1");
+      expect((await settle(harness.stub, "other-page")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(await nextFailure(harness, 0)).toMatchObject({
+        reason: "adyen_placeholder_unobserved",
+      });
+      expect(harness.relayCalls).toHaveLength(1);
+      for (const method of ["Fetch.enable", "Target.setAutoAttach"]) {
+        expect(
+          harness.stub.commands.filter(
+            (command) =>
+              command.method === method && command.sessionId === "frame-key",
+          ),
+        ).toHaveLength(1);
+      }
+      expect(count(harness.stub.commands, "Target.detachFromTarget")).toBe(0);
+    },
+  );
+
+  it("relays H&M's same-origin proceed body with exactly four observed hashes", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const body = hmBody(PLACEHOLDER_BLOBS);
+    pause(harness.stub, "hm", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: body,
+    });
+    expect((await settle(harness.stub, "hm")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(1);
+    expect(harness.relayCalls[0]).toMatchObject({
+      profileId: "adyen-checkout",
+      request: { body, url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed` },
+      adyen: { placeholderBlobHashes: HASHES },
+    });
+    expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(HASHES);
+  });
+
+  it("refuses H&M's body with one unobserved ciphertext before asking relay", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-unobserved", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody({
+        ...PLACEHOLDER_BLOBS,
+        encryptedSecurityCode:
+          "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.other.aXY.Y2lwaGVy.dGFn",
+      }),
+    });
+    expect((await settle(harness.stub, "hm-unobserved")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("continues proceed without ciphertexts or recognized names despite prior observations", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-no-match", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: JSON.stringify({
+        cartId: "synthetic-cart",
+        opaque: "synthetic-opaque-payment",
+      }),
+    });
+    expect((await settle(harness.stub, "hm-no-match")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("refuses proceed when blobs were observed but every ciphertext differs", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "hm-stale", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody(
+        Object.fromEntries(
+          Object.entries(PLACEHOLDER_BLOBS).map(([field, blob]) => [
+            field,
+            blob.replace("PLACEHOLDER", "UNOBSERVED"),
+          ]),
+        ),
+      ),
+    });
+    expect((await settle(harness.stub, "hm-stale")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("continues a body with an unobserved ciphertext when no blob was ever observed", async () => {
+    harness = await arm({ frames: KEY_FRAME, observed: {} });
+    pause(harness.stub, "hm-unwatched", {
+      url: `${PAGE_ORIGIN}/en_us/v2/checkout/proceed`,
+      rawBody: hmBody(PLACEHOLDER_BLOBS),
+    });
+    expect((await settle(harness.stub, "hm-unwatched")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("continues Adyen's own bin lookup although its encryptedBin matches no observed blob", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "bin-lookup", {
+      url: "https://checkoutshopper-test.adyen.com/checkoutshopper/v3/bin/binLookup",
+      rawBody: JSON.stringify({
+        encryptedBin: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+          "PLACEHOLDER",
+          "BINLOOKUP",
+        ),
+      }),
+    });
+    expect((await settle(harness.stub, "bin-lookup")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("keeps one tab's observed blobs from refusing another tab's ciphertext", async () => {
+    harness = await arm({
+      existingPages: 2,
+      recoveredFrames: [
+        {
+          sessionId: "frame-key",
+          url: frameUrl(CLIENT_KEY),
+          pageSessionId: "page-1",
+        },
+        {
+          sessionId: "frame-other",
+          url: `${PAGE_ORIGIN}/other`,
+          pageSessionId: "page-2",
+        },
+      ],
+    });
+    pause(
+      harness.stub,
+      "other-tab",
+      {
+        url: `${PAGE_ORIGIN}/api/session`,
+        rawBody: JSON.stringify({
+          token: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+            "PLACEHOLDER",
+            "OTHERTAB",
+          ),
+        }),
+      },
+      "frame-other",
+    );
+    expect((await settle(harness.stub, "other-tab")).method).toBe(
+      "Fetch.continueRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(0);
+    expect(harness.events).toEqual([]);
+  });
+
+  it("still refuses an unobserved ciphertext in the tab that observed blobs", async () => {
+    harness = await arm({
+      existingPages: 2,
+      recoveredFrames: [
+        {
+          sessionId: "frame-key",
+          url: frameUrl(CLIENT_KEY),
+          pageSessionId: "page-1",
+        },
+        {
+          sessionId: "frame-other",
+          url: `${PAGE_ORIGIN}/other`,
+          pageSessionId: "page-2",
+        },
+      ],
+    });
+    pause(
+      harness.stub,
+      "same-tab",
+      {
+        url: `${PAGE_ORIGIN}/api/session`,
+        rawBody: JSON.stringify({
+          token: PLACEHOLDER_BLOBS.encryptedCardNumber.replace(
+            "PLACEHOLDER",
+            "SAMETAB",
+          ),
+        }),
+      },
+      "frame-key",
+    );
+    expect((await settle(harness.stub, "same-tab")).method).toBe(
+      "Fetch.failRequest",
+    );
+    expect(await nextFailure(harness, 0)).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+  });
+
+  it.each(adyenBodies(PLACEHOLDER_BLOBS))(
+    "relays $name byte-for-byte with the four observed hashes and merchant headers",
+    async ({ body, contentType }) => {
+      harness = await arm({ frames: KEY_FRAME });
+      pause(harness.stub, "format", {
+        url: ADVANCED.url,
+        rawBody: body,
+        headers: {
+          "content-type": contentType,
+          Cookie: "synthetic=session",
+          "x-csrf-token": "synthetic-csrf",
+          "x-xsrf-token": "synthetic-xsrf",
+          "csrf-token": "synthetic-token",
+          "x-requested-with": "XMLHttpRequest",
+          "content-length": String(Buffer.byteLength(body)),
+        },
+      });
+      expect((await settle(harness.stub, "format")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(1);
+      expect(harness.relayCalls[0].request.body).toBe(body);
+      expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(
+        HASHES,
+      );
+      expect(harness.relayCalls[0].request.headers).toMatchObject({
+        "content-type": contentType,
+        cookie: "synthetic=session",
+        "x-csrf-token": "synthetic-csrf",
+        "x-xsrf-token": "synthetic-xsrf",
+        "csrf-token": "synthetic-token",
+        "x-requested-with": "XMLHttpRequest",
+      });
+      expect(harness.relayCalls[0].request.headers).not.toHaveProperty(
+        "content-length",
+      );
+    },
+  );
+
+  it.each(adyenBodies(PLACEHOLDER_BLOBS))(
+    "refuses $name when the body lacks one observed blob",
+    async ({ body, contentType }) => {
+      harness = await arm({ frames: KEY_FRAME });
+      pause(harness.stub, "missing", {
+        url: ADVANCED.url,
+        rawBody: body.replace(
+          PLACEHOLDER_BLOBS.encryptedSecurityCode,
+          "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.other.aXY.Y2lwaGVy.dGFn",
+        ),
+        headers: { "content-type": contentType },
+      });
+      expect((await settle(harness.stub, "missing")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(0);
+      await waitFor(
+        () => harness!.events.some((e) => e.type === "failed"),
+        "refusal event",
+      );
+      expect(harness.events).toContainEqual(
+        expect.objectContaining({
+          type: "failed",
+          reason: "adyen_placeholder_unobserved",
+        }),
+      );
+    },
+  );
+
+  it.each(adyenBodies(PLACEHOLDER_BLOBS))(
+    "refuses $name when one body blob was never observed",
+    async ({ body, contentType }) => {
+      const observed: Partial<Record<BlobField, string>> = {
+        ...PLACEHOLDER_BLOBS,
+      };
+      delete observed.encryptedSecurityCode;
+      harness = await arm({ frames: KEY_FRAME, observed });
+      pause(harness.stub, "unobserved-format", {
+        url: ADVANCED.url,
+        rawBody: body,
+        headers: { "content-type": contentType },
+      });
+      expect((await settle(harness.stub, "unobserved-format")).method).toBe(
+        "Fetch.failRequest",
+      );
+      await waitFor(() => failures(harness!).length === 1, "unobserved blob");
+      expect(failures(harness)[0]).toMatchObject({
+        reason: "adyen_placeholder_unobserved",
+      });
+      expect(harness.relayCalls).toHaveLength(0);
+    },
+  );
+
+  it("refuses an unobserved raw fifth JWE beside all four observed blobs", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    pause(harness.stub, "unknown-fifth", {
+      ...ADVANCED,
+      body: {
+        ...ADVANCED.body,
+        extra:
+          "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.UNKNOWN.aXY.Y2lwaGVy.dGFn",
+      },
+    });
+    expect((await settle(harness.stub, "unknown-fifth")).method).toBe(
+      "Fetch.failRequest",
+    );
+    await waitFor(
+      () => failures(harness!).length === 1,
+      "unobserved fifth blob",
+    );
+    expect(failures(harness)[0]).toMatchObject({
+      reason: "adyen_placeholder_unobserved",
+    });
+    expect(harness.relayCalls).toHaveLength(0);
+  });
+
+  it("forwards only Adyen headers for a form Pay to the sessions endpoint", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const { body, contentType } = adyenBodies(PLACEHOLDER_BLOBS).find(
+      ({ name }) => name.startsWith("urlencoded"),
+    )!;
+    pause(harness.stub, "sessions-form", {
+      url: SESSIONS.url,
+      rawBody: body,
+      headers: {
+        Accept: "application/json",
+        "content-type": contentType,
+        Cookie: "shop_session=abc",
+        "X-Csrf-Token": "t1",
+        "x-requested-with": "XMLHttpRequest",
+      },
+    });
+    expect((await settle(harness.stub, "sessions-form")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(1);
+    expect(harness.relayCalls[0].request.body).toBe(body);
+    expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(HASHES);
+    expect({ ...harness.relayCalls[0].request.headers }).toStrictEqual({
+      accept: "application/json",
+      "content-type": contentType,
+      origin: PAGE_ORIGIN,
+    });
+  });
+
+  it("relays opaque fields by hashes observed through a nested iframe binding", async () => {
+    harness = await arm({ frames: KEY_FRAME, observed: {} });
+    observe(harness.stub, PLACEHOLDER_BLOBS, "frame-number");
+    pause(harness.stub, "opaque", {
+      url: ADVANCED.url,
+      rawBody: Object.values(PLACEHOLDER_BLOBS).join("&"),
+      headers: { "content-type": "text/plain" },
+    });
+    expect((await settle(harness.stub, "opaque")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls[0].adyen?.placeholderBlobHashes).toEqual(HASHES);
   });
 
   it("relays the merchant's /payments call verbatim with profile adyen-checkout and the frame's client key, and fulfils the page with the relay's answer", async () => {
@@ -745,7 +1217,9 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
         if (request.request.url.endsWith("/unknown")) {
           return { outcome: "unknown" };
         }
-        throw new Error("connect ECONNREFUSED eyJ.PLACEHOLDER_NUMBER_BLOB");
+        throw new Error(
+          "connect ECONNREFUSED eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.PLACEHOLDER_NUMBER_BLOB.aXY.Y2lwaGVy.dGFn",
+        );
       },
     });
     pause(harness.stub, "req-unknown", {
@@ -824,11 +1298,11 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     });
     pause(harness.stub, "req-other", {
       url: "https://shop.example/api/cart",
-      body: { encryptedCardNumber: "eyJ.top-level-is-not-adyen" },
+      body: { opaque: "eyJ.not-a-secured-field" },
     });
     pause(harness.stub, "req-form", {
       url: "https://shop.example/api/payments",
-      body: "paymentMethod.encryptedCardNumber=eyJ",
+      body: "paymentMethod=scheme",
     });
     pause(harness.stub, "req-get", {
       url: "https://shop.example/api/payments",
@@ -1158,15 +1632,30 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     harness = await arm({ frames: KEY_FRAME });
     observe(
       harness.stub,
-      { encryptedSecurityCode: "eyJ.RETYPED_CVC_BLOB" },
+      {
+        encryptedSecurityCode:
+          "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.RETYPED_CVC_BLOB.aXY.Y2lwaGVy.dGFn",
+      },
       "frame-number",
     );
-    pause(harness.stub, "req-latest", ADVANCED);
+    pause(harness.stub, "req-latest", {
+      ...ADVANCED,
+      body: {
+        ...ADVANCED.body,
+        paymentMethod: {
+          ...ADVANCED.body.paymentMethod,
+          encryptedSecurityCode:
+            "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.RETYPED_CVC_BLOB.aXY.Y2lwaGVy.dGFn",
+        },
+      },
+    });
     await settle(harness.stub, "req-latest");
 
     expect(harness.relayCalls[0]?.adyen?.placeholderBlobHashes).toStrictEqual({
       ...HASHES,
-      encryptedSecurityCode: sha256("eyJ.RETYPED_CVC_BLOB"),
+      encryptedSecurityCode: sha256(
+        "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.RETYPED_CVC_BLOB.aXY.Y2lwaGVy.dGFn",
+      ),
     });
   });
 });
@@ -2610,6 +3099,77 @@ describe("interceptor after an Adyen 3-D Secure challenge", () => {
     expect(harness.events.at(-1)).toMatchObject({
       type: "adyen_result",
       reported: true,
+    });
+  });
+});
+
+describe("Adyen ciphertexts an escape or a late parent would hide", () => {
+  let harness: Harness | undefined;
+  afterEach(async () => {
+    await harness?.detach();
+    await harness?.stub.close();
+    harness = undefined;
+  });
+  async function drain(id: string) {
+    await settle(harness!.stub, id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    const last = failures(harness!).at(-1);
+    return {
+      method: settledWith(harness!.stub, id)?.method,
+      reason:
+        last?.type === "failed"
+          ? (last as { reason: string }).reason
+          : undefined,
+      relayCalls: harness!.relayCalls.length,
+    };
+  }
+
+  it("treats a JSON-escaped placeholder ciphertext and field name as an Adyen Pay", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const rawBody = JSON.stringify(ADVANCED.body)
+      .replace(/\./g, "\\u002e")
+      .replace("encryptedCardNumber", "\\u0065ncryptedCardNumber");
+    expect(JSON.parse(rawBody)).toEqual(ADVANCED.body);
+    pause(harness.stub, "escaped", {
+      url: "https://outside.example/collect",
+      rawBody,
+    });
+    expect(await drain("escaped")).toEqual({
+      method: "Fetch.failRequest",
+      reason: "destination_not_allowed",
+      relayCalls: 0,
+    });
+  });
+
+  it("refuses an observed ciphertext the relay could not swap byte for byte", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const json = JSON.stringify(ADVANCED.body);
+    const rawBody = `dwfrm_adyPaydata_adyenStateData=${encodeURIComponent(json).replace(/\./g, "%2E")}`;
+    pause(harness.stub, "encoded", {
+      url: ADVANCED.url,
+      rawBody,
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+    });
+    expect(await drain("encoded")).toEqual({
+      method: "Fetch.failRequest",
+      reason: "adyen_placeholder_unobserved",
+      relayCalls: 0,
+    });
+  });
+
+  it("refuses an escaped unobserved fifth ciphertext beside four observed ones", async () => {
+    harness = await arm({ frames: KEY_FRAME });
+    const unknown =
+      "eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.UNKNOWN_CVC.aXY.Y2lwaGVy.dGFn";
+    const rawBody = JSON.stringify({
+      paymentMethod: PLACEHOLDER_BLOBS,
+      extra: unknown,
+    }).replace(unknown, unknown.replace(/\./g, "\\u002e"));
+    pause(harness.stub, "unknown-escaped", { url: ADVANCED.url, rawBody });
+    expect(await drain("unknown-escaped")).toEqual({
+      method: "Fetch.failRequest",
+      reason: "adyen_placeholder_unobserved",
+      relayCalls: 0,
     });
   });
 });
