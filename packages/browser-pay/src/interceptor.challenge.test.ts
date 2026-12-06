@@ -50,6 +50,8 @@ describe("passive 3-D Secure challenge handoff", () => {
           sessionId: "buyer-frame",
           params: { name, executionContextId: 91, payload: "" },
         });
+    world.setTimeout ??= setTimeout;
+    world.clearTimeout ??= clearTimeout;
     return runInVm(source, world);
   }
 
@@ -269,6 +271,126 @@ describe("passive 3-D Secure challenge handoff", () => {
       );
     }
 
+    test("receipt expiry refuses code while an earlier form body blocks timeout", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await open();
+      const held = holdBody("background");
+      const background = post("background", undefined);
+      try {
+        await held.requested();
+        jest.advanceTimersByTime(3000);
+        expect(events.some((e) => e.type === "challenge_timeout")).toBe(false);
+        expect(
+          await handle.submitChallengeCode("buyer-target", "EXPIRED_CALLER"),
+        ).toBe(false);
+        expect(submitted).toEqual([]);
+      } finally {
+        held.release("unrelated=background");
+      }
+      await background;
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_timeout"),
+        "ordered receipt timeout",
+      );
+      expect(events.map((e) => e.type)).toEqual([
+        "challenge",
+        "challenge_prompt",
+        "challenge_timeout",
+      ]);
+    });
+
+    test.each(["app", "code"] as const)(
+      "receipt expiry suppresses a delayed %s probe while timeout is queued",
+      async (kind) => {
+        jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+        let releaseProbe: ((value: unknown) => void) | undefined;
+        evaluateReply = (command) => {
+          if (command.params.contextId === 91)
+            return new Promise((resolve) => {
+              releaseProbe = resolve;
+            });
+        };
+        await open(kind, false);
+        await waitFor(() => releaseProbe !== undefined, "held form probe");
+        const held = holdBody("background");
+        const background = post("background", undefined);
+        try {
+          await held.requested();
+          jest.advanceTimersByTime(3000);
+          releaseProbe!({ result: { value: kind } });
+          await pause(30);
+          expect(events.map((e) => e.type)).toEqual(["challenge"]);
+          expect(
+            await handle.submitChallengeCode("buyer-target", "EXPIRED_CALLER"),
+          ).toBe(false);
+          expect(submitted).toEqual([]);
+        } finally {
+          held.release("unrelated=background");
+        }
+        await background;
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_timeout"),
+          "ordered receipt timeout",
+        );
+        expect(events.map((e) => e.type)).toEqual([
+          "challenge",
+          "challenge_timeout",
+        ]);
+      },
+    );
+
+    test("receipt expiry during submission preflight refuses before entry", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await open();
+      const held = holdBody("background");
+      let releaseWorld: ((value: unknown) => void) | undefined;
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return new Promise((resolve) => {
+            releaseWorld = resolve;
+          });
+        if (command.method === "Runtime.callFunctionOn") {
+          const args = command.params.arguments as { value: string }[];
+          submitted.push(args[0].value);
+          return { result: { value: true } };
+        }
+      };
+      const background = post("background", undefined);
+      try {
+        await held.requested();
+        const pending = handle.submitChallengeCode(
+          "buyer-target",
+          "EXPIRED_CALLER",
+        );
+        await waitFor(
+          () => releaseWorld !== undefined,
+          "held submit preflight",
+        );
+        jest.advanceTimersByTime(3000);
+        releaseWorld!({ executionContextId: 91 });
+        expect(await pending).toBe(false);
+        expect(submitted).toEqual([]);
+      } finally {
+        held.release("unrelated=background");
+      }
+      await background;
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_timeout"),
+        "ordered receipt timeout",
+      );
+    });
+
+    test("non-encodable caller argument refuses before entry", async () => {
+      await open();
+      expect(
+        await handle.submitChallengeCode(
+          "buyer-target",
+          String.fromCharCode(0xd800),
+        ),
+      ).toBe(false);
+      expect(submitted).toEqual([]);
+    });
+
     test.each(["app", "code"] as const)(
       "prompts user for %s challenge without relaying ACS request",
       async (kind) => {
@@ -487,9 +609,21 @@ describe("passive 3-D Secure challenge handoff", () => {
       "novalidate",
       "formnovalidate",
       "number",
+      "telemetry omitted-body",
+      "telemetry POST",
+      "telemetry Document",
       "telemetry GET",
       "telemetry Ping",
       "telemetry Image",
+      "auto-submit valid network GET",
+      "auto-submit valid network PUT",
+      "auto-submit valid network encoded-url",
+      "auto-submit valid network encoded-body",
+      "auto-submit valid network omitted-body",
+      "auto-submit valid network unreadable-body",
+      "auto-submit valid network overlapping-bodies",
+      "auto-submit valid network delayed",
+      "auto-submit valid network Ping",
       "auto-submit valid network",
       "auto-submit valid submit",
       "auto-submit valid navigation",
@@ -498,6 +632,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit disables",
       "auto-submit removes",
     ])("round7 %s", async (scenario) => {
+      const caller = scenario.includes("encoded") ? "CALLER +/?" : "CALLER";
       const writes: string[] = [];
       const clicks: string[] = [];
       let now = 0;
@@ -531,6 +666,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       };
       let submittedDuringEntry = false;
       const listeners = new Map<string, () => void>();
+      let duringValidity: (() => void) | undefined;
       const form = {
         noValidate: scenario === "novalidate",
         get elements() {
@@ -546,7 +682,10 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
         querySelectorAll: () =>
           scenario === "external verify" ? [] : form.elements.slice(1),
-        checkValidity: () => valid,
+        checkValidity: () => {
+          duringValidity?.();
+          return valid;
+        },
       };
       const input = {
         type: scenario === "number" ? "number" : "text",
@@ -580,21 +719,75 @@ describe("passive 3-D Secure challenge handoff", () => {
                 request: {
                   url: ACS + "/telemetry",
                   method: kind === "GET" ? "GET" : "POST",
+                  ...(kind === "omitted-body"
+                    ? { hasPostData: true }
+                    : { postData: "event=entry" }),
                 },
               },
             });
           }
-          if (scenario === "auto-submit valid network") {
-            submittedDuringEntry = true;
-            stub.emit({
-              method: "Network.requestWillBeSent",
-              sessionId: "buyer-frame",
-              params: {
-                requestId: "entry-auto",
-                frameId: "acs-document",
-                request: { url: ACS + "/verify", method: "POST" },
-              },
-            });
+          if (scenario.startsWith("auto-submit valid network")) {
+            const send = () => {
+              submittedDuringEntry = true;
+              const encoded = encodeURIComponent(caller);
+              stub.emit({
+                method: "Network.requestWillBeSent",
+                sessionId: "buyer-frame",
+                params: {
+                  requestId: "entry-auto",
+                  frameId: "acs-document",
+                  type: scenario.endsWith("Ping") ? "Ping" : "Fetch",
+                  request: {
+                    url:
+                      ACS +
+                      "/verify" +
+                      (scenario.endsWith("GET") ||
+                      scenario.endsWith("encoded-url")
+                        ? "?code=" + encoded
+                        : ""),
+                    method:
+                      scenario.endsWith("GET") ||
+                      scenario.endsWith("encoded-url")
+                        ? "GET"
+                        : scenario.endsWith("PUT")
+                          ? "PUT"
+                          : "POST",
+                    ...(scenario.endsWith("encoded-url")
+                      ? {}
+                      : scenario.endsWith("omitted-body") ||
+                          scenario.endsWith("unreadable-body") ||
+                          scenario.endsWith("overlapping-bodies")
+                        ? { hasPostData: true }
+                        : {
+                            postData:
+                              "code=" +
+                              (scenario.endsWith("encoded-body")
+                                ? encoded
+                                : caller),
+                          }),
+                  },
+                },
+              });
+            };
+            if (scenario.endsWith("overlapping-bodies")) {
+              duringValidity = () => {
+                stub.emit({
+                  method: "Network.requestWillBeSent",
+                  sessionId: "buyer-frame",
+                  params: {
+                    requestId: "slow-telemetry",
+                    frameId: "acs-document",
+                    request: {
+                      url: ACS + "/telemetry",
+                      method: "POST",
+                      hasPostData: true,
+                    },
+                  },
+                });
+                setTimeout(send, 100);
+              };
+            } else if (scenario.endsWith("delayed")) setTimeout(send, 200);
+            else send();
           }
           if (scenario === "auto-submit disables" && writes.length === 1)
             fieldsetDisabled = true;
@@ -613,7 +806,12 @@ describe("passive 3-D Secure challenge handoff", () => {
                 requestId: "entry-verify",
                 frameId: "acs-document",
                 type: "Fetch",
-                request: { url: ACS + "/verify", method: "POST", headers: {} },
+                request: {
+                  url: ACS + "/verify",
+                  method: "POST",
+                  headers: {},
+                  postData: "code=" + caller,
+                },
               },
             });
           }
@@ -626,6 +824,17 @@ describe("passive 3-D Secure challenge handoff", () => {
           throw Error("must never read code");
         },
       });
+      if (scenario.endsWith("unreadable-body")) bodyError = true;
+      if (scenario.endsWith("overlapping-bodies")) {
+        bodyReply = async (command) => {
+          const telemetry = command.params.requestId === "slow-telemetry";
+          await pause(telemetry ? 200 : 300);
+          return { postData: telemetry ? "event=entry" : "code=" + caller };
+        };
+      }
+      fetchedBody = scenario.startsWith("telemetry")
+        ? "event=entry"
+        : "code=" + caller;
       const world = {
         Date: { now: () => now },
         location: { origin: ACS },
@@ -680,7 +889,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       if (scenario === "disabled fieldset") {
         await pause(200);
         expect(events.some((e) => e.type === "challenge_prompt")).toBe(false);
-        expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+        expect(await handle.submitChallengeCode("buyer-target", caller)).toBe(
           false,
         );
         expect(writes).toEqual([]);
@@ -699,14 +908,31 @@ describe("passive 3-D Secure challenge handoff", () => {
         scenario === "invalid form" ||
         scenario === "number" ||
         scenario.startsWith("auto-submit");
-      expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+      expect(await handle.submitChallengeCode("buyer-target", caller)).toBe(
         !refused,
       );
       expect(clicks).toEqual(refused ? [] : ["verify"]);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(caller);
+      expect(
+        stub.commands.filter(
+          (command) =>
+            command.method === "Network.getRequestPostData" &&
+            ["entry-auto", "telemetry", "slow-telemetry"].includes(
+              String(command.params.requestId),
+            ),
+        ),
+      ).toHaveLength(
+        scenario.endsWith("overlapping-bodies")
+          ? 2
+          : scenario.endsWith("omitted-body") ||
+              scenario.endsWith("unreadable-body")
+            ? 1
+            : 0,
+      );
       if (scenario.startsWith("auto-submit valid"))
         expect(submittedDuringEntry).toBe(true);
       expect(writes).toEqual(
-        ambiguous || scenario === "number" ? [] : ["CALLER"],
+        ambiguous || scenario === "number" ? [] : [caller],
       );
       if (
         [
@@ -721,7 +947,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         expect(
           await handle.submitChallengeCode("buyer-target", "CORRECTED"),
         ).toBe(true);
-        expect(writes).toEqual(["CALLER", "CORRECTED"]);
+        expect(writes).toEqual([caller, "CORRECTED"]);
         expect(clicks).toEqual(["verify"]);
         expect(
           events.filter((e) => e.type === "challenge_prompt"),
@@ -733,7 +959,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         expect(
           await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
         ).toBe(false);
-        expect(writes).toEqual(["CALLER"]);
+        expect(writes).toEqual([caller]);
       }
       if (scenario === "number") {
         for (const incompatible of [
@@ -802,7 +1028,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         expect(
           await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
         ).toBe(false);
-        expect(writes).toEqual(["CALLER"]);
+        expect(writes).toEqual([caller]);
         await pagePost("buyer", "round7-auto-end", "cres");
         await waitFor(
           () => events.some((e) => e.type === "challenge_ended"),
