@@ -322,10 +322,12 @@ describe("Adyen secured-fields payment bodies", () => {
     // loaded runner don't read as growth.
     const small = body(8_000);
     const large = body(64_000);
+    // CPU time, not wall time, so a runner that deschedules this worker doesn't read as growth.
     const time = (text: string) => {
-      const started = performance.now();
+      const started = process.cpuUsage();
       expect(adyenPayCandidate(text, [])).toBe(candidate);
-      return performance.now() - started;
+      const { user, system } = process.cpuUsage(started);
+      return (user + system) / 1000;
     };
     // Warm both sizes up, then alternate them so load hits both, and keep the fastest of each.
     time(small);
