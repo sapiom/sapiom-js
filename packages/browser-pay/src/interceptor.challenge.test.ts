@@ -50,6 +50,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           sessionId: "buyer-frame",
           params: { name, executionContextId: 91, payload: "" },
         });
+    world.performance ??= performance;
     world.setTimeout ??= setTimeout;
     world.clearTimeout ??= clearTimeout;
     return runInVm(source, world);
@@ -99,6 +100,11 @@ describe("passive 3-D Secure challenge handoff", () => {
           return answer;
         });
       }
+      if (
+        command.method === "Runtime.evaluate" &&
+        command.params.expression === "performance.now()"
+      )
+        return { result: { value: performance.now() } };
       if (command.method === "Runtime.evaluate")
         return evaluateReply?.(command);
       if (command.method === "Fetch.continueRequest")
@@ -451,11 +457,11 @@ describe("passive 3-D Secure challenge handoff", () => {
         const offerCode = () => {
           const button = {
             type: "submit",
-            getClientRects: () => [{}],
+            getClientRects: () => [{ width: 100, height: 20 }],
           };
           const input = {
             type: "password",
-            getClientRects: () => [{}],
+            getClientRects: () => [{ width: 100, height: 20 }],
             form: { elements: [button], checkValidity: () => true },
             get value(): never {
               throw new Error("must never read an input value");
@@ -507,10 +513,13 @@ describe("passive 3-D Secure challenge handoff", () => {
       async (scenario) => {
         let now = 0;
         let probes = 0;
-        const button = { type: "submit", getClientRects: () => [{}] };
+        const button = {
+          type: "submit",
+          getClientRects: () => [{ width: 100, height: 20 }],
+        };
         let input = {
           type: "password",
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           form: { elements: [button], checkValidity: () => true },
           get value(): never {
             throw new Error("must never read code");
@@ -609,6 +618,19 @@ describe("passive 3-D Secure challenge handoff", () => {
       "novalidate",
       "formnovalidate",
       "number",
+      "expired entry",
+      "expired click",
+      "telemetry numeric-key",
+      "telemetry multipart-boundary",
+      "auto-submit valid network leading-dashes",
+      "telemetry substring",
+      "telemetry json-substring",
+      "auto-submit valid network lowercase",
+      "auto-submit valid network json-number",
+      "auto-submit valid network json",
+      "auto-submit valid network multipart",
+      "auto-submit valid network base64",
+      "auto-submit valid network base64url",
       "telemetry omitted-body",
       "telemetry POST",
       "telemetry Document",
@@ -632,7 +654,18 @@ describe("passive 3-D Secure challenge handoff", () => {
       "auto-submit disables",
       "auto-submit removes",
     ])("round7 %s", async (scenario) => {
-      const caller = scenario.includes("encoded") ? "CALLER +/?" : "CALLER";
+      const caller =
+        scenario.includes("encoded") || scenario.endsWith("lowercase")
+          ? "CALLER +/?"
+          : scenario.endsWith("base64url")
+            ? ">>?"
+            : scenario.endsWith("base64")
+              ? "CALLER!"
+              : scenario === "telemetry numeric-key" ||
+                  scenario.endsWith("json-number")
+                ? "381947"
+                : "CALLER";
+      let expired = false;
       const writes: string[] = [];
       const clicks: string[] = [];
       let now = 0;
@@ -651,7 +684,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         textContent: "Verify",
         formNoValidate: scenario === "formnovalidate",
         disabled: false,
-        getClientRects: () => [{}],
+        getClientRects: () => [{ width: 100, height: 20 }],
         click: () => clicks.push("verify"),
       };
       const alternate = {
@@ -691,10 +724,11 @@ describe("passive 3-D Secure challenge handoff", () => {
         type: scenario === "number" ? "number" : "text",
         form,
         disabled: false,
-        getClientRects: () => [{}],
+        getClientRects: () => [{ width: 100, height: 20 }],
         matches: () => fieldsetDisabled,
         dispatchEvent: (event: { type: string }) => {
           if (event.type !== "input") return;
+          if (scenario === "expired click") expired = true;
           if (scenario === "auto-submit valid submit") {
             submittedDuringEntry = true;
             listeners.get("submit")?.();
@@ -718,10 +752,33 @@ describe("passive 3-D Secure challenge handoff", () => {
                 type: kind === "GET" ? "Fetch" : kind,
                 request: {
                   url: ACS + "/telemetry",
+                  headers: {
+                    "Content-Type":
+                      kind === "multipart-boundary"
+                        ? "multipart/form-data; boundary=boundary"
+                        : kind === "json-substring"
+                          ? "application/json"
+                          : "application/x-www-form-urlencoded",
+                  },
                   method: kind === "GET" ? "GET" : "POST",
                   ...(kind === "omitted-body"
                     ? { hasPostData: true }
-                    : { postData: "event=entry" }),
+                    : {
+                        postData:
+                          kind === "numeric-key"
+                            ? caller
+                            : kind === "multipart-boundary"
+                              ? '--boundary\r\nContent-Disposition: form-data; name="tracking"\r\n\r\n' +
+                                caller +
+                                "--boundarysuffix\r\n--boundary--\r\n"
+                              : kind === "substring"
+                                ? "tracking=prefix" + caller + "suffix"
+                                : kind === "json-substring"
+                                  ? JSON.stringify({
+                                      tracking: "prefix" + caller + "suffix",
+                                    })
+                                  : "event=entry",
+                      }),
                 },
               },
             });
@@ -759,11 +816,33 @@ describe("passive 3-D Secure challenge handoff", () => {
                           scenario.endsWith("overlapping-bodies")
                         ? { hasPostData: true }
                         : {
-                            postData:
-                              "code=" +
-                              (scenario.endsWith("encoded-body")
-                                ? encoded
-                                : caller),
+                            postData: scenario.endsWith("leading-dashes")
+                              ? "--code=" + caller
+                              : scenario.endsWith("json-number")
+                                ? JSON.stringify({ nested: [Number(caller)] })
+                                : scenario.endsWith("json")
+                                  ? JSON.stringify({ nested: [caller] })
+                                  : scenario.endsWith("multipart")
+                                    ? '--boundary\r\nContent-Disposition: form-data; name="code"\r\n\r\n' +
+                                      caller +
+                                      "\r\n--boundary--\r\n"
+                                    : "code=" +
+                                      (scenario.endsWith("lowercase")
+                                        ? encoded.replace(
+                                            /%[A-F0-9]{2}/g,
+                                            (escape) => escape.toLowerCase(),
+                                          )
+                                        : scenario.endsWith("base64url")
+                                          ? Buffer.from(caller).toString(
+                                              "base64url",
+                                            )
+                                          : scenario.endsWith("base64")
+                                            ? Buffer.from(caller).toString(
+                                                "base64",
+                                              )
+                                            : scenario.endsWith("encoded-body")
+                                              ? encoded
+                                              : caller),
                           }),
                   },
                 },
@@ -836,6 +915,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         ? "event=entry"
         : "code=" + caller;
       const world = {
+        performance: { now: () => (expired ? Infinity : performance.now()) },
         Date: { now: () => now },
         location: { origin: ACS },
         HTMLInputElement: Input,
@@ -869,7 +949,8 @@ describe("passive 3-D Secure challenge handoff", () => {
       formReply = (command) => {
         if (command.method === "Page.createIsolatedWorld")
           return { executionContextId: 91 };
-        if (command.method === "Runtime.callFunctionOn")
+        if (command.method === "Runtime.callFunctionOn") {
+          if (scenario === "expired entry") expired = true;
           return {
             result: {
               value: runInNewContext(
@@ -884,6 +965,7 @@ describe("passive 3-D Secure challenge handoff", () => {
               ),
             },
           };
+        }
       };
       await open("code", false);
       if (scenario === "disabled fieldset") {
@@ -904,6 +986,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         attempt: 1,
       });
       const refused =
+        scenario.startsWith("expired") ||
         ambiguous ||
         scenario === "invalid form" ||
         scenario === "number" ||
@@ -932,7 +1015,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       if (scenario.startsWith("auto-submit valid"))
         expect(submittedDuringEntry).toBe(true);
       expect(writes).toEqual(
-        ambiguous || scenario === "number" ? [] : [caller],
+        ambiguous || scenario === "number" || scenario === "expired entry"
+          ? []
+          : [caller],
       );
       if (
         [
@@ -1041,10 +1126,13 @@ describe("passive 3-D Secure challenge handoff", () => {
     function settledWorld(code = true) {
       let now = 0;
       let probes = 0;
-      const button = { type: "submit", getClientRects: () => [{}] };
+      const button = {
+        type: "submit",
+        getClientRects: () => [{ width: 100, height: 20 }],
+      };
       const input = {
         type: "password",
-        getClientRects: () => [{}],
+        getClientRects: () => [{ width: 100, height: 20 }],
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
@@ -1080,6 +1168,55 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
     }
+
+    test.each([
+      "zero input",
+      "collapsed input",
+      "zero verify",
+      "collapsed verify",
+    ])("round13 ignores %s", async (scenario) => {
+      const clock = settledWorld();
+      const invisible = {
+        ...clock.input,
+        getClientRects: () => [{ width: 0, height: 20 }],
+      };
+      if (scenario.endsWith("input"))
+        clock.world.document.querySelectorAll = () => [clock.input, invisible];
+      else {
+        Object.assign(clock.button, { click: jest.fn() });
+        const hiddenButton = {
+          ...clock.button,
+          getClientRects: () => [{ width: 0, height: 20 }],
+        };
+        clock.input.form.elements.push(hiddenButton);
+        Object.assign(invisible, hiddenButton);
+        clock.input.form.elements[1] = invisible;
+      }
+      clock.world.getComputedStyle = ((element: unknown) => ({
+        visibility:
+          element === invisible && scenario.startsWith("collapsed")
+            ? "collapse"
+            : "visible",
+      })) as typeof clock.world.getComputedStyle;
+      if (scenario.startsWith("collapsed"))
+        invisible.getClientRects = () => [{ width: 100, height: 20 }];
+      await open("code", false);
+      await clock.probe();
+      expect(events.filter((e) => e.type === "challenge_prompt")).toMatchObject(
+        [{ kind: "code" }],
+      );
+      if (scenario.endsWith("verify")) {
+        expect(
+          await handle.submitChallengeCode("buyer-target", "VISIBILITY_CALLER"),
+        ).toBe(true);
+        await clock.probe();
+        clock.setNow(2000);
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toMatchObject([{ attempt: 1 }, { attempt: 2 }]);
+      }
+    });
 
     test.each(["absent", "ambiguous", "disabled"])(
       "round8 %s Verify is not rejection evidence on either attempt",
@@ -1557,10 +1694,13 @@ describe("passive 3-D Secure challenge handoff", () => {
     test("slow submit reply still settles a rejection and prompts once more", async () => {
       let now = 0;
       let probes = 0;
-      const button = { type: "submit", getClientRects: () => [{}] };
+      const button = {
+        type: "submit",
+        getClientRects: () => [{ width: 100, height: 20 }],
+      };
       let input = {
         type: "password",
-        getClientRects: () => [{}],
+        getClientRects: () => [{ width: 100, height: 20 }],
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
@@ -1592,6 +1732,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           );
           input = { ...input };
           await pause(450);
+          now = 1000;
           return { result: { value: true } };
         }
       };
@@ -1603,7 +1744,13 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
         1,
       );
-      now = 2000;
+      await pause(150);
+      now = 2999;
+      await pause(150);
+      expect(events.filter((e) => e.type === "challenge_prompt")).toHaveLength(
+        1,
+      );
+      now = 3000;
       await waitFor(
         () =>
           events.some((e) => e.type === "challenge_prompt" && e.attempt === 2),
@@ -1694,7 +1841,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           type: "submit",
           disabled: false,
           isConnected: true,
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           matches: () => false,
           click: () => receipts.push(values.get(input) ?? "EMPTY"),
         };
@@ -1705,7 +1852,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           type: number ? "number" : "password",
           form,
           isConnected: true,
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           dispatchEvent: (event: { type: string }) => {
             if (replace && event.type === "input") {
               if (scenario.startsWith("microtask"))
@@ -1810,7 +1957,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         let live = false;
         const button = {
           type: "submit",
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           click: () => {
             if (live && fires) {
               observed.push("submitted");
@@ -1821,7 +1968,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         const input = {
           type: "password",
           form: { elements: [button], checkValidity: () => true },
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           dispatchEvent: () => {
             live = true;
           },
@@ -1935,7 +2082,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           disabled: false,
           isConnected: true,
           form: undefined as unknown,
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           getAttribute: () => null,
           click() {
             clicks.push(label);
@@ -1964,7 +2111,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         const input = {
           type: "text",
           form,
-          getClientRects: () => [{}],
+          getClientRects: () => [{ width: 100, height: 20 }],
           dispatchEvent() {
             verify.isConnected = false;
             verify = control("Verify");
