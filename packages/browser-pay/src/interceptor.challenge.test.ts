@@ -271,6 +271,115 @@ describe("passive 3-D Secure challenge handoff", () => {
       );
     }
 
+    test("receipt expiry refuses code while an earlier form body blocks timeout", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await open();
+      const held = holdBody("background");
+      const background = post("background", undefined);
+      try {
+        await held.requested();
+        jest.advanceTimersByTime(3000);
+        expect(events.some((e) => e.type === "challenge_timeout")).toBe(false);
+        expect(
+          await handle.submitChallengeCode("buyer-target", "EXPIRED_CALLER"),
+        ).toBe(false);
+        expect(submitted).toEqual([]);
+      } finally {
+        held.release("unrelated=background");
+      }
+      await background;
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_timeout"),
+        "ordered receipt timeout",
+      );
+      expect(events.map((e) => e.type)).toEqual([
+        "challenge",
+        "challenge_prompt",
+        "challenge_timeout",
+      ]);
+    });
+
+    test.each(["app", "code"] as const)(
+      "receipt expiry suppresses a delayed %s probe while timeout is queued",
+      async (kind) => {
+        jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+        let releaseProbe: ((value: unknown) => void) | undefined;
+        evaluateReply = (command) => {
+          if (command.params.contextId === 91)
+            return new Promise((resolve) => {
+              releaseProbe = resolve;
+            });
+        };
+        await open(kind, false);
+        await waitFor(() => releaseProbe !== undefined, "held form probe");
+        const held = holdBody("background");
+        const background = post("background", undefined);
+        try {
+          await held.requested();
+          jest.advanceTimersByTime(3000);
+          releaseProbe!({ result: { value: kind } });
+          await pause(30);
+          expect(events.map((e) => e.type)).toEqual(["challenge"]);
+          expect(
+            await handle.submitChallengeCode("buyer-target", "EXPIRED_CALLER"),
+          ).toBe(false);
+          expect(submitted).toEqual([]);
+        } finally {
+          held.release("unrelated=background");
+        }
+        await background;
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_timeout"),
+          "ordered receipt timeout",
+        );
+        expect(events.map((e) => e.type)).toEqual([
+          "challenge",
+          "challenge_timeout",
+        ]);
+      },
+    );
+
+    test("receipt expiry during submission preflight refuses before entry", async () => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      await open();
+      const held = holdBody("background");
+      let releaseWorld: ((value: unknown) => void) | undefined;
+      formReply = (command) => {
+        if (command.method === "Page.createIsolatedWorld")
+          return new Promise((resolve) => {
+            releaseWorld = resolve;
+          });
+        if (command.method === "Runtime.callFunctionOn") {
+          const args = command.params.arguments as { value: string }[];
+          submitted.push(args[0].value);
+          return { result: { value: true } };
+        }
+      };
+      const background = post("background", undefined);
+      try {
+        await held.requested();
+        const pending = handle.submitChallengeCode(
+          "buyer-target",
+          "EXPIRED_CALLER",
+        );
+        await waitFor(
+          () => releaseWorld !== undefined,
+          "held submit preflight",
+        );
+        jest.advanceTimersByTime(3000);
+        releaseWorld!({ executionContextId: 91 });
+        expect(await pending).toBe(false);
+        expect(submitted).toEqual([]);
+      } finally {
+        held.release("unrelated=background");
+      }
+      await background;
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_timeout"),
+        "ordered receipt timeout",
+      );
+    });
+
     test("non-encodable caller argument refuses before entry", async () => {
       await open();
       expect(

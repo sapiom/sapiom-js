@@ -2147,6 +2147,7 @@ class PaymentInterceptor {
       !this.closed &&
       !this.challenges.stopped &&
       challenge.state === "open" &&
+      performance.now() < challenge.start.deadline &&
       this.challenges.open.get(challenge.owner) === challenge &&
       challenge.interaction !== undefined &&
       this.sessions.has(challenge.owner) &&

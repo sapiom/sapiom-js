@@ -2,7 +2,7 @@
 "@sapiom/browser-pay": minor
 ---
 
-Emit 3-D Secure lifecycle and typed user prompts. Let agents submit only caller-supplied checkout 3DS codes through `submitChallengeCode`, with one retry and terminal denial. App approval waits for the user; timeout or denial never retries Pay. Codes are excluded from events, logs and errors.
+Emit 3-D Secure lifecycle and typed user prompts. Let agents submit only caller-supplied checkout 3DS codes through `submitChallengeCode`, with one retry when the ACS offers the code form again, then terminal denial. App approval waits for the user; timeout or denial never retries Pay. Codes are excluded from events, logs and errors.
 
 Offer code prompts when the ACS form appears with no pending frame navigation. Wait for document completion and a two-second no-code settle window before asking for bank-app approval.
 
@@ -18,4 +18,4 @@ Require an eligible Verify for rejection evidence. Exclude transparent controls 
 
 Run entry, deferred replacement settlement and Verify within one browser function. Wait 800 ms after each entry. Skip Verify when entry triggers submission, frame navigation or a challenge-frame request containing the caller argument verbatim or URL-encoded, regardless of method or resource type; telemetry without the argument does not suppress Verify. Preserve frame navigation state while the challenge request body is still being decoded.
 
-Use monotonic receipt deadlines and private protocol correlation for passive responses. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.
+Use monotonic receipt deadlines for prompt and submission eligibility as well as passive responses, with private protocol correlation. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.
