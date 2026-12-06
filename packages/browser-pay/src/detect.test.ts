@@ -318,17 +318,25 @@ describe("Adyen secured-fields payment bodies", () => {
   );
   // Growing the input eightfold must take far less than the 64 times a quadratic scan would.
   const growth = (body: (n: number) => string, candidate: boolean) => {
-    const time = (n: number) => {
-      const text = body(n);
+    // Sizes that take milliseconds yet stay small enough that cache and GC pressure on a
+    // loaded runner don't read as growth.
+    const small = body(8_000);
+    const large = body(64_000);
+    const time = (text: string) => {
       const started = performance.now();
       expect(adyenPayCandidate(text, [])).toBe(candidate);
       return performance.now() - started;
     };
-    // Sizes large enough to take milliseconds, and the best of three runs each, so CI noise
-    // doesn't read as growth.
-    const best = (n: number) => Math.min(time(n), time(n), time(n));
-    time(25_000);
-    return best(200_000) / Math.max(best(25_000), 1);
+    // Warm both sizes up, then alternate them so load hits both, and keep the fastest of each.
+    time(small);
+    time(large);
+    let bestSmall = Infinity;
+    let bestLarge = Infinity;
+    for (let run = 0; run < 7; run++) {
+      bestSmall = Math.min(bestSmall, time(small));
+      bestLarge = Math.min(bestLarge, time(large));
+    }
+    return bestLarge / Math.max(bestSmall, 1);
   };
   it("reads a long body of near-matches in linear time", () => {
     const body = (n: number) =>
