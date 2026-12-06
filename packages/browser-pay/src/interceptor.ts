@@ -208,6 +208,44 @@ const RELAY_POLL_MAX_MS = 2_000;
 const TARGET_FILTER = [{ type: "page" }, { type: "iframe" }];
 const CHILD_FILTER = [{ type: "iframe" }];
 
+function challengeIdentity(
+  form: Map<string, string>,
+  v2Field: string,
+  v1Field: string,
+): Record<string, string> | undefined {
+  if (form.has(v2Field)) {
+    try {
+      const payload: unknown = JSON.parse(
+        Buffer.from(form.get(v2Field)!, "base64url").toString("utf8"),
+      );
+      if (!payload || typeof payload !== "object") return;
+      const identity: Record<string, string> = {};
+      for (const field of ["threeDSServerTransID", "acsTransID"]) {
+        const value = (payload as Record<string, unknown>)[field];
+        if (typeof value === "string" && value) identity[field] = value;
+      }
+      return Object.keys(identity).length ? identity : undefined;
+    } catch {
+      // Opaque or malformed protocol payloads provide no correlation identity.
+      return;
+    }
+  }
+  const md = form.get("md");
+  return form.has(v1Field) && md ? { MD: md } : undefined;
+}
+
+function matchesChallenge(
+  start: Record<string, string> | undefined,
+  end: Record<string, string> | undefined,
+): boolean {
+  // Missing response IDs cannot close an identified start; retain its deadline.
+  if (!start || !end) return !start && !end;
+  const shared = Object.keys(start).filter((field) => field in end);
+  return (
+    shared.length > 0 && shared.every((field) => start[field] === end[field])
+  );
+}
+
 function eventUrl(value: string, number: string): string {
   let parsed: URL;
   try {
@@ -357,6 +395,8 @@ interface ChallengeObservation {
   origin: string;
   start: boolean;
   end: boolean;
+  startIdentity?: Record<string, string>;
+  endIdentity?: Record<string, string>;
 }
 
 type ChallengeEvent = Extract<
@@ -365,6 +405,7 @@ type ChallengeEvent = Extract<
 >;
 
 interface PageChallenge {
+  identity?: Record<string, string>;
   owner: string;
   start: ChallengeRequest;
   state: "open" | "ending" | "ended" | "timed_out";
@@ -1622,13 +1663,18 @@ class PaymentInterceptor {
         // URLSearchParams accepts JSON with ampersands, so exclude JSON first.
       }
     }
-    const names = new Set(
-      [...new URLSearchParams(body).keys()].map((name) => name.toLowerCase()),
+    const form = new Map(
+      [...new URLSearchParams(body)].map(([name, value]) => [
+        name.toLowerCase(),
+        value,
+      ]),
     );
     return {
       origin: eventUrl(request.url, this.number),
-      start: CHALLENGE_FIELDS.some((fields) => names.has(fields.start)),
-      end: CHALLENGE_FIELDS.some((fields) => names.has(fields.end)),
+      start: CHALLENGE_FIELDS.some((fields) => form.has(fields.start)),
+      end: CHALLENGE_FIELDS.some((fields) => form.has(fields.end)),
+      startIdentity: challengeIdentity(form, "creq", "pareq"),
+      endIdentity: challengeIdentity(form, "cres", "pares"),
     };
   }
 
@@ -1718,7 +1764,7 @@ class PaymentInterceptor {
         const { origin, start, end } = observation;
         const open = this.challenges.open.get(entry.owner);
         if (open) {
-          if (end) {
+          if (end && matchesChallenge(open.identity, observation.endIdentity)) {
             open.state = "ending";
             this.challenges.open.delete(entry.owner);
             entry.challenge = open;
@@ -1737,6 +1783,7 @@ class PaymentInterceptor {
             ...(entry.pageId ? { pageId: entry.pageId } : {}),
           };
           const challenge: PageChallenge = {
+            identity: observation.startIdentity,
             owner: entry.owner,
             start: entry,
             state: "open",

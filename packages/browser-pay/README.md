@@ -36,6 +36,7 @@ Browser Pay observes urlencoded or no-content-type form POSTs to any ACS. Field 
 `challenge_ended` follows `cres` or `PaRes`. Its `origin` is the notification origin.
 Each page has an independent challenge and deadline. Optional `pageId` is its top-level CDP target ID, captured at receipt; absent if unknown.
 State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.
+Responses must match available 3DS2 transaction IDs or 3DS1 `MD`; missing or mismatched IDs leave identified challenges open until timeout.
 An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing.
 On `challenge`, stop driving the page and hand the headed window to the buyer.
 For a managed session, hand over its live view. Never read or type the code.
