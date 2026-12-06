@@ -1,7 +1,6 @@
 /**
- * What an agent platform runs: open a Sapiom browser (captcha solving is the
- * capability's own flag), attach the interceptor to the returned CDP URL, and
- * let the agent's own driver use that same URL.
+ * What an agent platform runs: open a Sapiom browser, attach the interceptor to
+ * the returned CDP URL, and let the agent's own driver use that same URL.
  *
  * A raw CDP URL works the same way: `attachInterceptor(process.env.CDP_URL, …)`.
  *
@@ -45,10 +44,6 @@ async function main(): Promise<void> {
   const session = await sapiom.browserAutomation.sessions.createManaged({
     idempotencyKey: randomUUID(),
     recording: false,
-    captchaSolver: true,
-    proxy: true,
-    stealth: true,
-    headless: false,
   });
   let handle: InterceptorHandle | undefined;
   const shutdown = async () => {
