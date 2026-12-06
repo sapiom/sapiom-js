@@ -238,8 +238,8 @@ function matchesChallenge(
   start: Record<string, string> | undefined,
   end: Record<string, string> | undefined,
 ): boolean {
-  // Missing response IDs cannot close an identified start; retain its deadline.
-  if (!start || !end) return !start && !end;
+  // Opaque or ID-less payloads keep per-page matching, as some ACS pages send them.
+  if (!start || !end) return true;
   const shared = Object.keys(start).filter((field) => field in end);
   return (
     shared.length > 0 && shared.every((field) => start[field] === end[field])

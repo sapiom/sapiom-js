@@ -1352,7 +1352,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   );
 
   test.each(["threeDSServerTransID", "acsTransID", "MD"])(
-    "response without identity retains identified challenge until timeout: %s",
+    "response without identity falls back to per-page matching: %s",
     async (field) => {
       jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
       await post("start", correlatedForm(field, false, "A"));
@@ -1362,11 +1362,11 @@ describe("passive 3-D Secure challenge handoff", () => {
         `${field === "MD" ? "PaRes" : "cres"}=${SENTINEL}`,
         MERCHANT + PATH,
       );
-      await pause(20);
-      expect(events).toEqual([{ type: "challenge", origin: ACS }]);
+      await waitFor(() => events.length === 2, "fallback end");
+      expect(events[1]).toEqual({ type: "challenge_ended", origin: MERCHANT });
       jest.advanceTimersByTime(180);
-      await waitFor(() => events.length === 2, "original deadline");
-      expect(events[1]).toEqual({ type: "challenge_timeout", origin: ACS });
+      await pause(20);
+      expect(events).toHaveLength(2);
     },
   );
 
@@ -1376,8 +1376,8 @@ describe("passive 3-D Secure challenge handoff", () => {
     [{ threeDSServerTransID: "server", acsTransID: "acs" }, true],
     [{ threeDSServerTransID: "server", acsTransID: "other" }, false],
     [{ threeDSServerTransID: "other", acsTransID: "acs" }, false],
-    [{ unrelated: "server" }, false],
-    [{ threeDSServerTransID: 123 }, false],
+    [{ unrelated: "server" }, true],
+    [{ threeDSServerTransID: 123 }, true],
   ])("3DS2 response %j ends challenge = %s", async (response, matches) => {
     jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
     const form = (field: string, payload: unknown) =>
