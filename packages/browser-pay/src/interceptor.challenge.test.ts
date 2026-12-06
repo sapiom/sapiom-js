@@ -2699,6 +2699,16 @@ describe("passive 3-D Secure challenge handoff", () => {
     ]);
     jest.advanceTimersByTime(15_000);
     await noise;
+    await waitFor(
+      () =>
+        events.some(
+          (e) =>
+            e.type === "failed" &&
+            e.url === ACS &&
+            e.reason === "unreadable_body",
+        ),
+      "unreadable body failure event",
+    );
     expect(events).toContainEqual({
       type: "failed",
       url: ACS,
@@ -3190,6 +3200,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       { type: "challenge_timeout", origin: ACS },
     ]);
     await post("late", `cres=${SENTINEL}`, MERCHANT + PATH);
+    await pause(20);
     expect(events).toHaveLength(2);
   });
 
@@ -3215,6 +3226,7 @@ describe("passive 3-D Secure challenge handoff", () => {
 
   test("a response while idle emits nothing", async () => {
     await post("missed", `cres=${SENTINEL}`, MERCHANT + PATH);
+    await pause(20);
     expect(events).toEqual([]);
   });
 
@@ -3227,12 +3239,14 @@ describe("passive 3-D Secure challenge handoff", () => {
     ["creq=value", { "content-type": "text/plain" }],
   ])("ignores non-protocol body %s", async (body, headers) => {
     await post("miss", body, ACS + PATH, headers);
+    await pause(20);
     expect(events).toEqual([]);
     expect(relay).not.toHaveBeenCalled();
   });
 
   test("a GET with protocol-looking data emits nothing", async () => {
     await post("get", `creq=${SENTINEL}`, ACS + PATH, {}, {}, "GET");
+    await pause(20);
     expect(events).toEqual([]);
   });
 
