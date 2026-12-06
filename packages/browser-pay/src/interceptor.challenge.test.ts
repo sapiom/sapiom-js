@@ -1,5 +1,5 @@
 import { setTimeout as pause } from "node:timers/promises";
-import { runInNewContext } from "node:vm";
+import { runInNewContext as runInVm } from "node:vm";
 import {
   startCdpStub,
   NO_REPLY,
@@ -38,6 +38,20 @@ describe("passive 3-D Secure challenge handoff", () => {
   let evaluateReply: ((command: CdpCommand) => unknown) | undefined;
   let bodyReply: ((command: CdpCommand) => unknown) | undefined;
   let formReply: ((command: CdpCommand) => unknown) | undefined;
+  let challengeWorld: Record<string, unknown> | undefined;
+  let entryBindings = new Set<string>();
+  function runInNewContext(source: string, world: Record<string, unknown>) {
+    const target = (world.globalThis ?? world) as Record<string, unknown>;
+    challengeWorld = target;
+    for (const name of entryBindings)
+      target[name] = () =>
+        stub.emit({
+          method: "Runtime.bindingCalled",
+          sessionId: "buyer-frame",
+          params: { name, executionContextId: 91, payload: "" },
+        });
+    return runInVm(source, world);
+  }
 
   beforeEach(async () => {
     events = [];
@@ -49,12 +63,39 @@ describe("passive 3-D Secure challenge handoff", () => {
     formReply = undefined;
     evaluateReply = undefined;
     fetchedBody = undefined;
+    challengeWorld = undefined;
+    entryBindings = new Set();
     stub = await startCdpStub((command) => {
+      if (
+        command.method === "Runtime.addBinding" &&
+        String(command.params.name).startsWith("__sapiomChallengeEntryReady_")
+      ) {
+        entryBindings.add(String(command.params.name));
+        return {};
+      }
+      if (
+        command.method === "Runtime.evaluate" &&
+        String(command.params.expression).startsWith(
+          "globalThis.__sapiomChallengeForm?.entryReady",
+        )
+      ) {
+        return {
+          result: {
+            value: runInVm(String(command.params.expression), {
+              globalThis: challengeWorld,
+            }),
+          },
+        };
+      }
       if (
         command.method === "Page.createIsolatedWorld" ||
         command.method === "Runtime.callFunctionOn"
       ) {
-        return formReply?.(command);
+        return Promise.resolve(formReply?.(command)).then(async (answer) => {
+          const value = answer as { result?: { value?: unknown } } | undefined;
+          if (value?.result) value.result.value = await value.result.value;
+          return answer;
+        });
       }
       if (command.method === "Runtime.evaluate")
         return evaluateReply?.(command);
@@ -446,6 +487,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "novalidate",
       "formnovalidate",
       "number",
+      "telemetry GET",
+      "telemetry Ping",
+      "telemetry Image",
       "auto-submit valid network",
       "auto-submit valid submit",
       "auto-submit valid navigation",
@@ -524,6 +568,22 @@ describe("passive 3-D Secure challenge handoff", () => {
               params: { frameId: "acs-document" },
             });
           }
+          if (scenario.startsWith("telemetry")) {
+            const kind = scenario.split(" ")[1];
+            stub.emit({
+              method: "Network.requestWillBeSent",
+              sessionId: "buyer-frame",
+              params: {
+                requestId: "telemetry",
+                frameId: "acs-document",
+                type: kind === "GET" ? "Fetch" : kind,
+                request: {
+                  url: ACS + "/telemetry",
+                  method: kind === "GET" ? "GET" : "POST",
+                },
+              },
+            });
+          }
           if (scenario === "auto-submit valid network") {
             submittedDuringEntry = true;
             stub.emit({
@@ -536,8 +596,10 @@ describe("passive 3-D Secure challenge handoff", () => {
               },
             });
           }
-          if (scenario === "auto-submit disables") fieldsetDisabled = true;
-          if (scenario === "auto-submit removes") available = false;
+          if (scenario === "auto-submit disables" && writes.length === 1)
+            fieldsetDisabled = true;
+          if (scenario === "auto-submit removes" && writes.length === 1)
+            available = false;
           if (
             ["auto-submit invalid", "auto-submit clears required"].includes(
               scenario,
@@ -646,7 +708,27 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(writes).toEqual(
         ambiguous || scenario === "number" ? [] : ["CALLER"],
       );
-      if (scenario === "invalid form" || scenario.startsWith("auto-submit")) {
+      if (
+        [
+          "invalid form",
+          "auto-submit disables",
+          "auto-submit removes",
+        ].includes(scenario)
+      ) {
+        valid = true;
+        available = true;
+        fieldsetDisabled = false;
+        expect(
+          await handle.submitChallengeCode("buyer-target", "CORRECTED"),
+        ).toBe(true);
+        expect(writes).toEqual(["CALLER", "CORRECTED"]);
+        expect(clicks).toEqual(["verify"]);
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+        return;
+      }
+      if (scenario.startsWith("auto-submit")) {
         valid = true;
         expect(
           await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
@@ -1306,10 +1388,71 @@ describe("passive 3-D Secure challenge handoff", () => {
       );
     });
 
-    test.each(["once", "repeated", "number"])(
-      "entry replacement %s preserves caller code and attempt reservation",
+    test.each(["Page.frameStartedLoading", "Page.frameScheduledNavigation"])(
+      "pending %s refuses an already prompted document without entry",
+      async (method) => {
+        await open();
+        stub.emit({
+          method,
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await pause(25);
+        expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+          false,
+        );
+        expect(submitted).toEqual([]);
+        stub.emit({
+          method: "Page.frameStoppedLoading",
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await pause(25);
+        expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+          true,
+        );
+        expect(submitted).toEqual(["CALLER"]);
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
+      },
+    );
+
+    test.each(["Page.frameStartedLoading", "Page.frameScheduledNavigation"])(
+      "pending %s never prompts the reused frame's old code form",
+      async (method) => {
+        await attachPage("buyer");
+        stub.emit({
+          method,
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await open("code", false);
+        await pause(250);
+        expect(events.filter((e) => e.type === "challenge_prompt")).toEqual([]);
+        stub.emit({
+          method: "Page.frameStoppedLoading",
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_prompt"),
+          "navigation settled code prompt",
+        );
+      },
+    );
+
+    test.each([
+      "once",
+      "microtask",
+      "microtask repeated",
+      "repeated",
+      "number",
+    ])(
+      "entry replacement %s preserves caller-only entry and proven refusals",
       async (scenario) => {
-        const repeat = scenario === "repeated";
+        const repeat =
+          scenario === "repeated" || scenario === "microtask repeated";
         const numeric = scenario === "number";
         const writes: string[] = [];
         const receipts: string[] = [];
@@ -1338,8 +1481,13 @@ describe("passive 3-D Secure challenge handoff", () => {
           isConnected: true,
           getClientRects: () => [{}],
           dispatchEvent: (event: { type: string }) => {
-            if (replace && event.type === "input")
-              input = makeInput(repeat, numeric);
+            if (replace && event.type === "input") {
+              if (scenario.startsWith("microtask"))
+                Promise.resolve().then(() => {
+                  input = makeInput(repeat);
+                });
+              else input = makeInput(repeat, numeric);
+            }
           },
           get value(): never {
             throw new Error("must never read code");
@@ -1414,7 +1562,16 @@ describe("passive 3-D Secure challenge handoff", () => {
         expect(
           await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
         ).toBe(false);
-        expect(writes).toHaveLength(numeric ? 1 : 2);
+        expect(writes).toHaveLength(numeric ? 1 : repeat ? 4 : 2);
+        if (numeric) {
+          expect(
+            await handle.submitChallengeCode("buyer-target", "001234"),
+          ).toBe(true);
+          expect(receipts).toEqual(["001234"]);
+        }
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(1);
       },
     );
 
@@ -1767,7 +1924,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       expect(commands).toHaveLength(1);
       expect(commands[0].sessionId).toBe("buyer-frame");
       expect(commands[0].params.executionContextId).toBe(91);
-      expect(commands[0].params.arguments).toEqual([
+      expect((commands[0].params.arguments as unknown[]).slice(0, 2)).toEqual([
         { value: code },
         { value: ACS },
       ]);
@@ -2255,6 +2412,231 @@ describe("passive 3-D Secure challenge handoff", () => {
         { type: "challenge", origin: ACS, pageId: "B-target" },
         { type: "challenge_ended", origin: MERCHANT, pageId: "B-target" },
       ]);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("late receipt cannot beat a delayed timeout callback", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    await post("start", `creq=${SENTINEL}`);
+    await waitFor(() => events.length === 1, "start delivery");
+    const clock = jest.spyOn(performance, "now").mockReturnValue(181);
+    try {
+      await post("late-end", `cres=${SENTINEL}`, MERCHANT);
+      await pause(20);
+      expect(events.some((event) => event.type === "challenge_ended")).toBe(
+        false,
+      );
+      jest.advanceTimersByTime(180);
+      await waitFor(() => events.length === 2, "original timeout");
+      expect(events[1].type).toBe("challenge_timeout");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test.each(["3ds2-server", "3ds2-acs", "3ds1"])(
+    "%s duplicate old response cannot close a newer challenge",
+    async (protocol) => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      const body = (end: boolean, id: string) => {
+        if (protocol === "3ds1")
+          return new URLSearchParams({
+            [end ? "PaRes" : "PaReq"]: SENTINEL,
+            MD: id,
+          }).toString();
+        const key =
+          protocol === "3ds2-server" ? "threeDSServerTransID" : "acsTransID";
+        return new URLSearchParams({
+          [end ? "cres" : "creq"]: Buffer.from(
+            JSON.stringify({ [key]: id }),
+          ).toString("base64url"),
+        }).toString();
+      };
+      await post("A-start", body(false, "PRIVATE_A_ID"));
+      await post("A-end", body(true, "PRIVATE_A_ID"), MERCHANT);
+      await post("B-start", body(false, "PRIVATE_B_ID"));
+      await waitFor(() => events.length === 3, "second challenge");
+      await post("A-duplicate", body(true, "PRIVATE_A_ID"), MERCHANT);
+      await pause(20);
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge_ended",
+        "challenge",
+      ]);
+      await post("B-end", body(true, "PRIVATE_B_ID"), MERCHANT);
+      await waitFor(() => events.length === 4, "matching response");
+      expect(events[3].type).toBe("challenge_ended");
+      expect(JSON.stringify([events, warn.mock.calls])).not.toMatch(
+        /PRIVATE_[AB]_ID/,
+      );
+    },
+  );
+
+  test.each(["server", "acs", "disjoint"])(
+    "3ds2 %s correlation conflict cannot end the challenge",
+    async (conflict) => {
+      jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+      const body = (end: boolean, payload: Record<string, string>) =>
+        new URLSearchParams({
+          [end ? "cres" : "creq"]: Buffer.from(
+            JSON.stringify(payload),
+          ).toString("base64url"),
+        }).toString();
+      const expected = {
+        threeDSServerTransID: "PRIVATE_SERVER_ID",
+        acsTransID: "PRIVATE_ACS_ID",
+      };
+      await post(
+        "start",
+        body(
+          false,
+          conflict === "disjoint"
+            ? { threeDSServerTransID: expected.threeDSServerTransID }
+            : expected,
+        ),
+      );
+      await waitFor(() => events.length === 1, "start delivery");
+      const response =
+        conflict === "disjoint"
+          ? { acsTransID: expected.acsTransID }
+          : {
+              ...expected,
+              [conflict === "server" ? "threeDSServerTransID" : "acsTransID"]:
+                "PRIVATE_CONFLICT_ID",
+            };
+      await post("conflicting-end", body(true, response), MERCHANT);
+      await pause(20);
+      expect(events.map((event) => event.type)).toEqual(["challenge"]);
+      await post("matching-end", body(true, expected), MERCHANT);
+      await waitFor(() => events.length === 2, "matching response");
+      expect(events[1].type).toBe("challenge_ended");
+      expect(JSON.stringify([events, warn.mock.calls])).not.toMatch(
+        /PRIVATE_(SERVER|ACS|CONFLICT)_ID/,
+      );
+    },
+  );
+
+  test.each(["start", "response"])(
+    "missing %s correlation retains opaque ACS fallback",
+    async (missing) => {
+      const encoded = Buffer.from(
+        JSON.stringify({ threeDSServerTransID: "PRIVATE_SERVER_ID" }),
+      ).toString("base64url");
+      await post(
+        "start",
+        new URLSearchParams({
+          creq: missing === "start" ? SENTINEL : encoded,
+        }).toString(),
+      );
+      await post(
+        "end",
+        new URLSearchParams({
+          cres: missing === "response" ? SENTINEL : encoded,
+        }).toString(),
+        MERCHANT,
+      );
+      await waitFor(() => events.length === 2, "opaque ACS completion");
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge_ended",
+      ]);
+      expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+        "PRIVATE_SERVER_ID",
+      );
+    },
+  );
+
+  test("a successful response after a failed end still completes the original challenge", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("failed-end");
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start delivery");
+      jest.advanceTimersByTime(50);
+      await post("failed-end", `cres=${SENTINEL}`, MERCHANT);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (command) => command.method === "Fetch.failRequest",
+          ),
+        "failed response fallback",
+      );
+      await pause(20);
+      jest.advanceTimersByTime(50);
+      await post("successful-end", `cres=${SENTINEL}`, MERCHANT);
+      await pause(20);
+      expect(events.map((event) => event.type)).toEqual([
+        "challenge",
+        "challenge_ended",
+      ]);
+      jest.advanceTimersByTime(180);
+      await pause(20);
+      expect(events).toHaveLength(2);
+    } finally {
+      held.acknowledge();
+    }
+  });
+
+  test("a failed timely response cannot let a late successful response beat timeout", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("failed-end");
+    let clock: jest.SpyInstance | undefined;
+    try {
+      await post("start", `creq=${SENTINEL}`);
+      await waitFor(() => events.length === 1, "start delivery");
+      jest.advanceTimersByTime(50);
+      await post("failed-end", `cres=${SENTINEL}`, MERCHANT);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (command) => command.method === "Fetch.failRequest",
+          ),
+        "failed response fallback",
+      );
+      await pause(20);
+      clock = jest.spyOn(performance, "now").mockReturnValue(181);
+      await post("late-successful-end", `cres=${SENTINEL}`, MERCHANT);
+      await pause(20);
+      expect(events.map((event) => event.type)).toEqual(["challenge"]);
+      jest.advanceTimersByTime(130);
+      await waitFor(() => events.length === 2, "original timeout");
+      expect(events[1].type).toBe("challenge_timeout");
+    } finally {
+      clock?.mockRestore();
+      held.acknowledge();
+    }
+  });
+
+  test("a continued second start survives an unconfirmed first start failure", async () => {
+    jest.useFakeTimers({ doNotFake: ["nextTick", "setImmediate"] });
+    const held = holdContinuation("failed-start");
+    try {
+      await post("failed-start", `creq=${SENTINEL}`);
+      jest.advanceTimersByTime(50);
+      await post("successful-start", `creq=${SENTINEL}`);
+      held.reject(new Error("continuation refused"));
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (command) => command.method === "Fetch.failRequest",
+          ),
+        "failed start fallback",
+      );
+      await pause(20);
+      expect(events.map((event) => event.type)).toEqual(["challenge"]);
+      jest.advanceTimersByTime(130);
+      await pause(20);
+      expect(events).toHaveLength(1);
+      jest.advanceTimersByTime(50);
+      await waitFor(
+        () => events.length === 2,
+        "second start original deadline",
+      );
+      expect(events[1].type).toBe("challenge_timeout");
     } finally {
       held.acknowledge();
     }
@@ -3104,11 +3486,10 @@ describe("passive 3-D Secure challenge handoff", () => {
       await post("end", `cres=${SENTINEL}`, MERCHANT + PATH);
       await post("next", `creq=${SENTINEL}`);
       held.reject(new Error("continuation refused"));
-      await waitFor(() => events.length >= 2, "delivery after failed start");
+      await waitFor(() => events.length >= 1, "delivery after failed start");
       jest.advanceTimersByTime(180);
-      await waitFor(() => events.length === 3, "newer challenge timeout");
+      await waitFor(() => events.length === 2, "newer challenge timeout");
       expect(events).toEqual([
-        { type: "challenge_ended", origin: MERCHANT },
         { type: "challenge", origin: ACS },
         { type: "challenge_timeout", origin: ACS },
       ]);
