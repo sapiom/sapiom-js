@@ -367,6 +367,9 @@ interface ChallengeObservation {
   origin: string;
   start: boolean;
   end: boolean;
+  correlation?: Partial<
+    Record<"threeDSServerTransID" | "acsTransID" | "MD", string>
+  >;
 }
 
 type ChallengeEvent = Extract<
@@ -393,13 +396,19 @@ interface PageChallenge {
         sessionId: string;
         contextId: number;
       };
-  verification?: { requests: Set<string>; generation: number };
+  verification?: {
+    requests: Set<string>;
+    generation: number;
+    triggered?: boolean;
+  };
   navigation?: { loading: boolean; scheduled: boolean; generation: number };
   poll?: ReturnType<typeof setTimeout>;
   world: string;
 }
 
 interface ChallengeRequest {
+  receivedAt: number;
+  deadline: number;
   networkId?: string;
   documentOrigin: string;
   kind: "request";
@@ -1618,6 +1627,20 @@ class PaymentInterceptor {
           inflightKey(interaction.sessionId, event.params.requestId),
         );
         verification.generation++;
+        if (
+          event.params.type === "Document" ||
+          (isRecord(event.params.request) &&
+            event.params.request.method === "POST" &&
+            ![
+              "Ping",
+              "Image",
+              "Media",
+              "Font",
+              "Stylesheet",
+              "Script",
+            ].includes(String(event.params.type)))
+        )
+          verification.triggered = true;
       }
     }
     const parsed = parsePaused(event.params);
@@ -1782,13 +1805,41 @@ class PaymentInterceptor {
         // URLSearchParams accepts JSON with ampersands, so exclude JSON first.
       }
     }
-    const names = new Set(
-      [...new URLSearchParams(body).keys()].map((name) => name.toLowerCase()),
+    const fields = new Map(
+      [...new URLSearchParams(body)].map(([name, value]) => [
+        name.toLowerCase(),
+        value,
+      ]),
     );
+    let correlation: ChallengeObservation["correlation"];
+    const encoded = fields.get("cres") ?? fields.get("creq");
+    if (encoded) {
+      try {
+        const payload: unknown = JSON.parse(
+          Buffer.from(encoded, "base64url").toString("utf8"),
+        );
+        if (isRecord(payload)) {
+          for (const key of ["threeDSServerTransID", "acsTransID"] as const) {
+            if (typeof payload[key] === "string" && payload[key]) {
+              correlation ??= {};
+              correlation[key] = payload[key];
+            }
+          }
+        }
+      } catch {
+        // Opaque ACS payloads retain tab-based lifecycle matching.
+      }
+    } else if (
+      (fields.has("pareq") || fields.has("pares")) &&
+      fields.get("md")
+    ) {
+      correlation = { MD: fields.get("md")! };
+    }
     return {
       origin: eventUrl(request.url, this.number),
-      start: CHALLENGE_FIELDS.some((fields) => names.has(fields.start)),
-      end: CHALLENGE_FIELDS.some((fields) => names.has(fields.end)),
+      start: CHALLENGE_FIELDS.some((names) => fields.has(names.start)),
+      end: CHALLENGE_FIELDS.some((names) => fields.has(names.end)),
+      correlation,
     };
   }
 
@@ -1807,8 +1858,13 @@ class PaymentInterceptor {
     }
     const page = topPageSession(this.sessions, sessionId);
     const pageId = page ? this.sessions.get(page)?.targetId : undefined;
+    const receivedAt = performance.now();
     const entry: ChallengeRequest = {
       kind: "request",
+      receivedAt,
+      deadline:
+        receivedAt +
+        (this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS),
       networkId: request.networkId,
       documentOrigin: eventUrl(request.url, this.number),
       owner: page ?? sessionId,
@@ -1858,7 +1914,17 @@ class PaymentInterceptor {
     if (this.challenges.stopped) return;
     for (const entry of this.challenges.log) {
       if (entry.applied) continue;
-      if (entry.kind === "request" && entry.observation === "pending") break;
+      if (entry.kind === "request") {
+        if (entry.observation === "pending") break;
+        const open = this.challenges.open.get(entry.owner);
+        if (
+          entry.observation?.start &&
+          !entry.observation.end &&
+          open?.state === "open" &&
+          (open.start.status === "pending" || open.start.status === "settling")
+        )
+          break;
+      }
       entry.applied = true;
       if (entry.kind === "rejection") {
         const { challenge, interaction } = entry;
@@ -1898,12 +1964,12 @@ class PaymentInterceptor {
           challenge.state !== "denied" &&
           entry.start.event
         ) {
+          if (this.challenges.open.get(challenge.owner) === challenge) {
+            this.challenges.open.delete(challenge.owner);
+          }
           if (challenge.state === "open") {
             challenge.state = "timed_out";
             clearTimeout(challenge.poll);
-            if (this.challenges.open.get(challenge.owner) === challenge) {
-              this.challenges.open.delete(challenge.owner);
-            }
           }
           entry.event = { ...entry.start.event, type: "challenge_timeout" };
         }
@@ -1911,13 +1977,29 @@ class PaymentInterceptor {
       }
       const observation = entry.observation;
       if (observation && observation !== "pending") {
-        const { origin, start, end } = observation;
+        const { origin, start, end, correlation } = observation;
         const open = this.challenges.open.get(entry.owner);
-        if (open) {
-          if (end) {
+        if (open && end) {
+          const startObservation = open.start.observation;
+          const expected =
+            startObservation && startObservation !== "pending"
+              ? startObservation.correlation
+              : undefined;
+          const shared =
+            expected && correlation
+              ? (
+                  Object.keys(expected) as (keyof NonNullable<
+                    typeof expected
+                  >)[]
+                ).filter((key) => correlation[key] !== undefined)
+              : undefined;
+          const matches =
+            !shared ||
+            (shared.length > 0 &&
+              shared.every((key) => expected![key] === correlation![key]));
+          if (matches && entry.receivedAt < open.start.deadline) {
             open.state = "ending";
             clearTimeout(open.poll);
-            this.challenges.open.delete(entry.owner);
             entry.challenge = open;
             entry.event = {
               type: "challenge_ended",
@@ -1926,7 +2008,12 @@ class PaymentInterceptor {
             };
             if (entry.status === "ready") this.completeChallenge(entry);
           }
-        } else if (start && !end && entry.status !== "dropped") {
+        } else if (
+          (!open || open.state === "ending") &&
+          start &&
+          !end &&
+          entry.status !== "dropped"
+        ) {
           // Mixed start/end forms while idle cannot establish a new challenge.
           entry.event = {
             type: "challenge",
@@ -1955,8 +2042,20 @@ class PaymentInterceptor {
 
   private completeChallenge(entry: ChallengeRequest): void {
     if (entry.event?.type !== "challenge_ended" || !entry.challenge) return;
-    entry.challenge.state = "ended";
-    this.clearChallengeTimer(entry.challenge.start);
+    const challenge = entry.challenge;
+    if (
+      challenge.state === "ended" ||
+      challenge.state === "timed_out" ||
+      challenge.state === "denied"
+    ) {
+      entry.event = undefined;
+      return;
+    }
+    challenge.state = "ended";
+    if (this.challenges.open.get(challenge.owner) === challenge) {
+      this.challenges.open.delete(challenge.owner);
+    }
+    this.clearChallengeTimer(challenge.start);
   }
 
   private beginChallengeSettlement(inflight: Inflight): void {
@@ -2038,6 +2137,12 @@ class PaymentInterceptor {
         };
         challenge.verification = undefined;
       }
+      if (
+        entry.kind === "request" &&
+        entry.event?.type === "challenge_ended" &&
+        entry.challenge?.start.status !== "ready"
+      )
+        continue;
       if (entry.event && status === "ready") {
         this.emit(entry.event);
         if (
@@ -2140,13 +2245,11 @@ class PaymentInterceptor {
           if (kind !== "app" && kind !== "code" && kind !== "waiting") continue;
           if (interaction.phase === "submitting") return;
           if (
-            (interaction.phase === "waiting" || kind === "app") &&
-            (challenge.navigation?.loading ||
-              challenge.navigation?.scheduled ||
-              navigationGeneration !==
-                (challenge.navigation?.generation ?? 0) ||
-              !!challenge.verification?.requests.size ||
-              networkGeneration !== (challenge.verification?.generation ?? 0))
+            challenge.navigation?.loading ||
+            challenge.navigation?.scheduled ||
+            navigationGeneration !== (challenge.navigation?.generation ?? 0) ||
+            !!challenge.verification?.requests.size ||
+            networkGeneration !== (challenge.verification?.generation ?? 0)
           )
             continue;
           if (
@@ -2235,9 +2338,16 @@ class PaymentInterceptor {
     );
     if (!challenge || !this.canResolveChallenge(challenge)) return false;
     const interaction = challenge.interaction;
-    if (interaction?.phase !== "code") return false;
+    if (
+      interaction?.phase !== "code" ||
+      challenge.navigation?.loading ||
+      challenge.navigation?.scheduled
+    )
+      return false;
     challenge.interaction = { ...interaction, phase: "submitting" };
     let invoked = false;
+    let stopCheckpoint: (() => void) | undefined;
+    const binding = `__sapiomChallengeEntryReady_${++this.challengeSequence}`;
     try {
       const pageOrigin = await readPageOrigin(
         this.connection,
@@ -2266,14 +2376,56 @@ class PaymentInterceptor {
         challenge.interaction = interaction;
         return false;
       }
+      if (challenge.navigation?.loading || challenge.navigation?.scheduled) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      await this.connection.send(
+        "Runtime.addBinding",
+        { name: binding, executionContextId: interaction.contextId },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (challenge.navigation?.loading || challenge.navigation?.scheduled) {
+        challenge.interaction = interaction;
+        return false;
+      }
       challenge.verification = { requests: new Set(), generation: 0 };
       const navigationGeneration = challenge.navigation?.generation ?? 0;
+      stopCheckpoint = this.connection.onEvent((event) => {
+        if (
+          event.method !== "Runtime.bindingCalled" ||
+          event.sessionId !== interaction.sessionId ||
+          event.params.executionContextId !== interaction.contextId ||
+          event.params.name !== binding
+        )
+          return;
+        const safe =
+          this.canResolveChallenge(challenge) &&
+          challenge.interaction?.phase === "submitting" &&
+          challenge.interaction.contextId === interaction.contextId &&
+          !challenge.verification?.triggered &&
+          !challenge.navigation?.loading &&
+          !challenge.navigation?.scheduled &&
+          navigationGeneration === (challenge.navigation?.generation ?? 0);
+        void this.connection
+          .send(
+            "Runtime.evaluate",
+            {
+              expression: `globalThis.__sapiomChallengeForm?.entryReady?.(${safe})`,
+              contextId: interaction.contextId,
+              returnByValue: true,
+            },
+            interaction.sessionId,
+          )
+          .catch(() => {});
+      });
       invoked = true;
-      let result = await this.connection.send(
+      const result = await this.connection.send(
         "Runtime.callFunctionOn",
         {
-          functionDeclaration: `function(code, origin) {
-          if (location.origin !== origin) return false;
+          functionDeclaration: `async function(code, origin, binding) {
+          if (location.origin !== origin || document.readyState !== "complete") return false;
           const form = globalThis.__sapiomChallengeForm;
           if (!form || !form.ready()) return false;
           let input = form.input;
@@ -2281,7 +2433,25 @@ class PaymentInterceptor {
           if (!canEnter(input)) return false;
           delete form.responseSince;
           let submitted = false;
+          let triggered = false;
           const onSubmit = () => { submitted = true; };
+          const checkpoint = async () => {
+            await Promise.resolve();
+            if (typeof requestAnimationFrame === "function") {
+              await new Promise(resolve => {
+                const timer = setTimeout(resolve, 50);
+                requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+              });
+            }
+            const safe = await new Promise(resolve => {
+              const timer = typeof setTimeout === "function" ? setTimeout(() => resolve(false), 1000) : undefined;
+              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe); };
+              globalThis[binding]("");
+            });
+            delete form.entryReady;
+            if (!safe || submitted) triggered = true;
+            return !triggered;
+          };
           const enter = (element) => {
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
             element.dispatchEvent(new Event("input", { bubbles: true }));
@@ -2289,16 +2459,29 @@ class PaymentInterceptor {
           };
           document.addEventListener?.("submit", onSubmit, true);
           try {
-          enter(input);
-          if (submitted || !form.ready()) return;
-          if (form.input !== input) {
-            input = form.input;
-            if (!canEnter(input)) return;
             enter(input);
-            if (submitted || !form.ready() || form.input !== input) return;
-          }
-          form.enteredInput = input;
-          return "entered";
+            if (!await checkpoint()) return;
+            if (!form.ready()) return false;
+            if (form.input !== input) {
+              input = form.input;
+              if (!canEnter(input)) return false;
+              enter(input);
+              if (!await checkpoint()) return;
+              if (!form.ready() || form.input !== input) return false;
+            }
+            if (form.submit.disabled || form.submit.matches?.(":disabled") ||
+                form.submit.isConnected === false || input.isConnected === false ||
+                ("form" in form.submit && form.submit.form !== input.form)) return false;
+            const submit = form.submit;
+            const valid = input.form.noValidate || submit.formNoValidate || input.form.checkValidity();
+            if (!await checkpoint()) return;
+            if (!valid) return false;
+            if (!form.ready() || form.input !== input || form.submit !== submit ||
+                submit.disabled || submit.matches?.(":disabled") ||
+                submit.isConnected === false || input.isConnected === false ||
+                ("form" in submit && submit.form !== input.form)) return false;
+            submit.click();
+            return true;
           } finally {
             document.removeEventListener?.("submit", onSubmit, true);
           }
@@ -2307,51 +2490,24 @@ class PaymentInterceptor {
           arguments: [
             { value: code },
             { value: challenge.start.documentOrigin },
+            { value: binding },
           ],
           returnByValue: true,
+          awaitPromise: true,
         },
         interaction.sessionId,
       );
       if (!this.canResolveChallenge(challenge)) return false;
-      if (
-        isRecord(result) &&
-        isRecord(result.result) &&
-        result.result.value === "entered"
-      ) {
-        if (
-          challenge.verification?.generation ||
-          navigationGeneration !== (challenge.navigation?.generation ?? 0)
-        ) {
-          result = undefined;
-        } else {
-          result = await this.connection.send(
-            "Runtime.callFunctionOn",
-            {
-              functionDeclaration: `function(origin) {
-          if (location.origin !== origin) return;
-          const form = globalThis.__sapiomChallengeForm;
-          if (!form || !form.ready() || form.input !== form.enteredInput) return;
-          const input = form.input;
-          if (form.submit.disabled || form.submit.matches?.(":disabled") ||
-              form.submit.isConnected === false || input.isConnected === false ||
-              ("form" in form.submit && form.submit.form !== input.form)) return;
-          if (!input.form.noValidate && !form.submit.formNoValidate && !input.form.checkValidity()) return;
-          form.submit.click();
-          return true;
-        }`,
-              executionContextId: interaction.contextId,
-              arguments: [{ value: challenge.start.documentOrigin }],
-              returnByValue: true,
-            },
-            interaction.sessionId,
-          );
-        }
-      }
-      if (!this.canResolveChallenge(challenge)) return false;
-      const value =
+      let value =
         isRecord(result) && isRecord(result.result)
           ? result.result.value
           : undefined;
+      if (
+        value === false &&
+        (challenge.verification?.triggered ||
+          navigationGeneration !== (challenge.navigation?.generation ?? 0))
+      )
+        value = undefined;
       challenge.interaction = {
         ...interaction,
         phase: value === false ? "code" : "waiting",
@@ -2365,6 +2521,11 @@ class PaymentInterceptor {
           : interaction;
       }
       return false;
+    } finally {
+      stopCheckpoint?.();
+      await this.connection
+        .send("Runtime.removeBinding", { name: binding }, interaction.sessionId)
+        .catch(() => {});
     }
   }
 

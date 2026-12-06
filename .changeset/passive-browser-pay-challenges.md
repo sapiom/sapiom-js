@@ -4,7 +4,7 @@
 
 Emit 3-D Secure lifecycle and typed user prompts. Let agents submit only caller-supplied checkout 3DS codes through `submitChallengeCode`, with one retry and terminal denial. App approval waits for the user; timeout or denial never retries Pay. Codes are excluded from events, logs and errors.
 
-Offer code prompts immediately when the ACS form appears. Wait for document completion and a two-second no-code settle window before asking for bank-app approval.
+Offer code prompts when the ACS form appears with no pending frame navigation. Wait for document completion and a two-second no-code settle window before asking for bank-app approval.
 
 Bind each code prompt to its document. Settle submitted responses for two seconds before retry or denial, including inline rejections. Submit reactive forms through their live controls and reserve attempts after a Verify click or uncertain CDP execution.
 
@@ -12,8 +12,10 @@ Recognize initially disabled Verify controls, exclude alternate submit actions, 
 
 Wait for ACS verification requests to finish before the two-second rejection window. Queue rejection behind received challenge responses, re-prompt replacement documents on the same attempt, and rewrite an entry-replaced input once before clicking. Pending navigation resets bank-app classification.
 
-Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, honor native validation opt-outs, and reserve every refusal after entry events, including native validation failures.
+Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, honor native validation opt-outs, and preserve proven refusals before any verification trigger, including native validation failures.
 
 Require an eligible Verify for rejection evidence. Exclude transparent controls and refuse incompatible numeric codes before entry.
 
-Skip Verify when entry already triggers submission, navigation or an ACS request. Preserve frame navigation state while the challenge request body is still being decoded.
+Run entry, deferred replacement settlement and Verify within one browser function. Skip Verify only when entry triggers submission, frame navigation or a qualifying POST/document request; telemetry does not suppress Verify. Preserve frame navigation state while the challenge request body is still being decoded.
+
+Use monotonic receipt deadlines and private protocol correlation for passive responses. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.
