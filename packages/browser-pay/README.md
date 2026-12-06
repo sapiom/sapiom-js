@@ -120,14 +120,15 @@ For existing bytes, pass `screenshot: { contentType: "image/png", data }` with
 `Uint8Array`, `Buffer`, or canonical base64 `data`. JPEG uses `"image/jpeg"`.
 `{ page }` captures the visible viewport as PNG. For a CDP connection, pass
 `{ page: connection, sessionId }` for the selected page session.
-Invalid reports and screenshots with unsupported type, signature mismatch or oversize
-throw `TypeError` before any HTTP request.
+Reports that fail the SDK's local checks, and screenshots with unsupported type,
+signature mismatch or oversize, throw `TypeError` before any HTTP request.
 Identical repeats return the first stored answer. Corrections require a human in the dashboard.
 Reports are not retried automatically. HTTP failures throw `RelayHttpError` with
 `status`, sanitized lowercase `code`, and `retryable` when the server supplies it.
 Screenshot failures include `invalid_screenshot` and `screenshot_storage_unavailable`.
 The latter is retryable and records nothing.
-After two hours without a report, the purchase reads outcome unknown.
+Two hours after the relay completed without a `placed` report, including after
+`not_placed`, the purchase reads outcome unknown.
 A late `placed` report changes it to paid.
 Never retry Place order on silence. Check the merchant's order history and stop for the human.
 The former `outcome` and `merchantOrderRef` names were unreleased and have no aliases.
