@@ -23,3 +23,7 @@ Use monotonic receipt deadlines for prompt and submission eligibility as well as
 Match complete decoded 3DS request values, including base64, before Verify.
 Recheck browser expiry before entry and click; settle rejection only after
 submission and ignore zero-area or collapsed challenge controls.
+
+Recheck live form validity after the final submission checkpoint, retaining the
+entered attempt if validity changes there. Use browser monotonic time for app
+and rejection settlement. Document promptless handoff and session restore cleanup.

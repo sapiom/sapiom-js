@@ -425,10 +425,12 @@ describe("passive 3-D Secure challenge handoff", () => {
       "%s waits for rendered ACS structure before its first prompt",
       async (scenario) => {
         let now = 0;
+        let wallNow = 0;
         let probes = 0;
         let inputs: unknown[] = [];
         const world = {
-          Date: { now: () => now },
+          Date: { now: () => wallNow },
+          performance: { now: () => now },
           location: { origin: ACS },
           document: {
             readyState: "interactive",
@@ -480,10 +482,12 @@ describe("passive 3-D Secure challenge handoff", () => {
         world.document.readyState = "complete";
         await probe();
         now = 6999;
+        wallNow = 1000000;
         await probe();
         expect(prompts()).toEqual([]);
         if (scenario === "delayed code") offerCode();
         else now = 7000;
+        wallNow = -1000000;
         await waitFor(() => prompts().length === 1, "settled first prompt");
         expect(prompts()).toEqual([
           {
@@ -512,6 +516,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       "%s uses settled response evidence, never input identity",
       async (scenario) => {
         let now = 0;
+        let wallNow = 0;
         let probes = 0;
         const button = {
           type: "submit",
@@ -526,7 +531,8 @@ describe("passive 3-D Secure challenge handoff", () => {
           },
         };
         const world = {
-          Date: { now: () => now },
+          Date: { now: () => wallNow },
+          performance: { now: () => now },
           location: { origin: ACS },
           document: {
             readyState: "complete",
@@ -565,6 +571,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           });
         }
         await probe();
+        wallNow = 1000000;
         now = scenario === "pending navigation" ? 9000 : 1999;
         await probe();
         expect(
@@ -582,6 +589,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
           return;
         }
+        wallNow = -1000000;
         now = 2000;
         await waitFor(
           () =>
@@ -615,6 +623,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "external verify",
       "disabled fieldset",
       "invalid form",
+      "late invalid",
+      "late invalid novalidate",
+      "late invalid formnovalidate",
       "novalidate",
       "formnovalidate",
       "number",
@@ -682,7 +693,7 @@ describe("passive 3-D Secure challenge handoff", () => {
       const verify = {
         type: "submit",
         textContent: "Verify",
-        formNoValidate: scenario === "formnovalidate",
+        formNoValidate: scenario.endsWith("formnovalidate"),
         disabled: false,
         getClientRects: () => [{ width: 100, height: 20 }],
         click: () => clicks.push("verify"),
@@ -701,7 +712,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       const listeners = new Map<string, () => void>();
       let duringValidity: (() => void) | undefined;
       const form = {
-        noValidate: scenario === "novalidate",
+        noValidate:
+          scenario.endsWith("novalidate") &&
+          !scenario.endsWith("formnovalidate"),
         get elements() {
           return [
             input,
@@ -721,6 +734,10 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
       const input = {
+        willValidate: true,
+        get validity() {
+          return { valid };
+        },
         type: scenario === "number" ? "number" : "text",
         form,
         disabled: false,
@@ -914,9 +931,14 @@ describe("passive 3-D Secure challenge handoff", () => {
       fetchedBody = scenario.startsWith("telemetry")
         ? "event=entry"
         : "code=" + caller;
+      let checkpoints = 0;
       const world = {
-        performance: { now: () => (expired ? Infinity : performance.now()) },
-        Date: { now: () => now },
+        requestAnimationFrame: (callback: () => void) => {
+          if (++checkpoints === 2 && scenario.startsWith("late invalid"))
+            valid = false;
+          setTimeout(callback, 0);
+        },
+        performance: { now: () => (expired ? Infinity : now) },
         location: { origin: ACS },
         HTMLInputElement: Input,
         Event: class {
@@ -989,6 +1011,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         scenario.startsWith("expired") ||
         ambiguous ||
         scenario === "invalid form" ||
+        scenario === "late invalid" ||
         scenario === "number" ||
         scenario.startsWith("auto-submit");
       expect(await handle.submitChallengeCode("buyer-target", caller)).toBe(
@@ -1012,6 +1035,27 @@ describe("passive 3-D Secure challenge handoff", () => {
             ? 1
             : 0,
       );
+      if (scenario === "late invalid") {
+        valid = true;
+        expect(
+          await handle.submitChallengeCode("buyer-target", "DUPLICATE"),
+        ).toBe(false);
+        expect(writes).toEqual([caller]);
+        await probe();
+        now = 2000;
+        await probe();
+        await waitFor(
+          () =>
+            events.filter((e) => e.type === "challenge_prompt").length === 2,
+          "late-invalid reserved attempt",
+        );
+        expect(
+          events
+            .filter((e) => e.type === "challenge_prompt")
+            .map((e) => e.attempt),
+        ).toEqual([1, 2]);
+        return;
+      }
       if (scenario.startsWith("auto-submit valid"))
         expect(submittedDuringEntry).toBe(true);
       expect(writes).toEqual(
@@ -1125,6 +1169,7 @@ describe("passive 3-D Secure challenge handoff", () => {
 
     function settledWorld(code = true) {
       let now = 0;
+      let wallNow = 0;
       let probes = 0;
       const button = {
         type: "submit",
@@ -1136,7 +1181,8 @@ describe("passive 3-D Secure challenge handoff", () => {
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
-        Date: { now: () => now },
+        performance: { now: () => now },
+        Date: { now: () => wallNow },
         location: { origin: ACS },
         document: {
           readyState: "complete",
@@ -1158,6 +1204,9 @@ describe("passive 3-D Secure challenge handoff", () => {
         input,
         button,
         world,
+        setWallNow: (value: number) => {
+          wallNow = value;
+        },
         setNow: (value: number) => {
           now = value;
         },
@@ -1168,6 +1217,34 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
       };
     }
+
+    test("round14 wall jumps cannot re-prompt or deny before monotonic quiet", async () => {
+      const clock = settledWorld();
+      await open();
+      for (const attempt of [1, 2]) {
+        expect(
+          await handle.submitChallengeCode("buyer-target", "CLOCK_CALLER"),
+        ).toBe(true);
+        await clock.probe();
+        clock.setWallNow(attempt * 1000000);
+        clock.setNow(attempt * 2000 - 1);
+        await clock.probe();
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toHaveLength(attempt);
+        expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
+        clock.setWallNow(-attempt * 1000000);
+        clock.setNow(attempt * 2000);
+        await clock.probe();
+        await waitFor(
+          () =>
+            attempt === 1
+              ? events.filter((e) => e.type === "challenge_prompt").length === 2
+              : events.some((e) => e.type === "challenge_denied"),
+          "monotonic rejection settlement",
+        );
+      }
+    });
 
     test.each([
       "zero input",
@@ -1704,7 +1781,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         form: { elements: [button], checkValidity: () => true },
       };
       const world = {
-        Date: { now: () => now },
+        performance: { now: () => now },
         location: { origin: ACS },
         document: {
           readyState: "complete",

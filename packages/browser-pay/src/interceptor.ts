@@ -2606,6 +2606,8 @@ class PaymentInterceptor {
                 submit.disabled || submit.matches?.(":disabled") ||
                 submit.isConnected === false || input.isConnected === false ||
                 ("form" in submit && submit.form !== input.form)) return false;
+            if (!input.form.noValidate && !submit.formNoValidate &&
+                Array.from(input.form.elements).some(control => control.willValidate && !control.validity.valid)) return;
             if (performance.now() >= deadline) return false;
             submit.click();
             return true;
@@ -2948,8 +2950,8 @@ function challengeFormScript(
     if (!document.body?.firstElementChild) return;
     const app = () => {
       if (document.readyState !== "complete" || ${navigationPending}) return;
-      state.noCodeSince ??= Date.now();
-      return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
+      state.noCodeSince ??= performance.now();
+      return performance.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
     const visible = (element) => {
       if (![...element.getClientRects()].some(rect => rect.width > 0 && rect.height > 0) || getComputedStyle(element).visibility !== "visible") return false;
@@ -2990,8 +2992,8 @@ function challengeFormScript(
       delete state.responseSince;
       return "waiting";
     }
-    state.responseSince ??= Date.now();
-    return Date.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
+    state.responseSince ??= performance.now();
+    return performance.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
   })()`;
 }
 
