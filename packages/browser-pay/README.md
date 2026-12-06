@@ -15,7 +15,7 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 ## Typing the card
 
-The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
+The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry. Read each field's value back after typing and retype it if it differs: Shopify's expiry mask can drop digits typed quickly, and a checkout with a bad expiry sends no card request, so Pay just hangs.
 
 ## Adyen secured fields
 
@@ -154,6 +154,26 @@ The injection is consumed. The paused request fails and the same body is not sen
 
 A redirect, a non-2xx HTTP status other than 502, 503, or 504, or an unreadable body fails the paused browser request. The payment relay returns HTTP 200 for every outcome, so a 401 or 500 is not read as `unknown` or `refused`. It is not fulfilled with the error JSON. A transport error, a per-attempt timeout, and a router HTTP 502, 503, or 504 are posted again with the same idempotency key. If fulfill fails, the paused request is failed and the agent event is `relayed_unfulfilled`.
 
+## The checkout browser
+
+Browser Pay never changes how the browser identifies itself, and neither should the agent. Run the checkout the way the buyer would:
+
+- Headed: `headless: false` for a Sapiom browser, no `--headless` for a local Chrome.
+- A persistent profile, so the merchant sees the same signed-in browser each time: a saved `profileId` from `browserAutomation.profiles` for a Sapiom browser, or a fixed `--user-data-dir` for a local Chrome.
+- The browser's own User-Agent. Do not pass `--user-agent` or override it over CDP. A merchant can serve a bot-check page to a browser whose User-Agent does not match its version.
+- When a merchant shows a captcha or a bot check, stop and hand the checkout to the buyer.
+- Do not use stealth plugins, a proxy, or a `captchaSolver` for the checkout browser.
+
+For a local Chrome, start it once with its own profile directory and a debugging port. Chrome opens the port only for a profile directory other than its default one:
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --user-data-dir="$HOME/.config/sapiom-checkout-chrome" \
+  --remote-debugging-port=9222
+```
+
+Then call `attachInterceptor("http://127.0.0.1:9222", …)` and connect the agent's driver to the same URL. Reuse the same `--user-data-dir` for every checkout, and quit Chrome normally (or send CDP `Browser.close`): killing the process can drop the profile's last writes.
+
 ## What an agent does
 
 ```typescript
@@ -203,4 +223,4 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check.
 
-`examples/attach.ts` is the agent-side script. It is not published.
+`examples/attach.ts` is the agent-side script. Set `CDP_URL` to attach to the Chrome you started above; without it the script opens a headed Sapiom managed browser. It is not published.
