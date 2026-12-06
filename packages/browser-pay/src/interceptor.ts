@@ -392,6 +392,8 @@ interface PageChallenge {
 }
 
 interface ChallengeRequest {
+  networkId?: string;
+  documentOrigin: string;
   kind: "request";
   owner: string;
   sessionId: string;
@@ -1570,6 +1572,28 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!parsed || !this.sessions.has(event.sessionId ?? "")) return;
     this.noteAdyenRequest(parsed.request);
+    if (
+      event.params.type !== "Document" ||
+      !isRecord(event.params.redirectResponse)
+    )
+      return;
+    const starts = new Set([
+      ...this.challenges.log.filter(
+        (entry): entry is ChallengeRequest => entry.kind === "request",
+      ),
+      ...[...this.challenges.open.values()].map((challenge) => challenge.start),
+    ]);
+    for (const start of starts) {
+      if (
+        start.networkId &&
+        start.networkId === event.params.requestId &&
+        start.sessionId === event.sessionId &&
+        start.frameId === event.params.frameId &&
+        (!start.challenge || start.challenge.interaction?.phase === "locating")
+      ) {
+        start.documentOrigin = eventUrl(parsed.request.url, this.number);
+      }
+    }
   }
 
   private onNetworkCompletion(event: CdpEvent): void {
@@ -1724,6 +1748,8 @@ class PaymentInterceptor {
     const pageId = page ? this.sessions.get(page)?.targetId : undefined;
     const entry: ChallengeRequest = {
       kind: "request",
+      networkId: request.networkId,
+      documentOrigin: eventUrl(request.url, this.number),
       owner: page ?? sessionId,
       sessionId,
       frameId: request.frameId,
@@ -1917,6 +1943,18 @@ class PaymentInterceptor {
     if (!this.canResolveChallenge(challenge) || !challenge.start.frameId)
       return;
     try {
+      const pageOrigin = await readPageOrigin(
+        this.connection,
+        this.sessions,
+        challenge.start.sessionId,
+        topPageSession(this.sessions, challenge.start.sessionId),
+      );
+      if (
+        !this.canResolveChallenge(challenge) ||
+        !pageOrigin ||
+        pageOrigin === challenge.start.documentOrigin
+      )
+        return;
       const candidates = [
         this.sessions.get(challenge.start.sessionId)!,
         ...[...this.sessions.values()].filter(
@@ -1947,7 +1985,7 @@ class PaymentInterceptor {
             "Runtime.evaluate",
             {
               expression: challengeFormScript(
-                challenge.start.event!.origin,
+                challenge.start.documentOrigin,
                 interaction.phase === "waiting" ||
                   interaction.phase === "submitting"
                   ? interaction.attempt
@@ -2004,6 +2042,7 @@ class PaymentInterceptor {
             };
             this.emit({
               ...challenge.start.event!,
+              origin: challenge.start.documentOrigin,
               type: "challenge_prompt",
               kind: "code",
               attempt,
@@ -2012,6 +2051,7 @@ class PaymentInterceptor {
             challenge.interaction = { phase: "app" };
             this.emit({
               ...challenge.start.event!,
+              origin: challenge.start.documentOrigin,
               type: "challenge_prompt",
               kind: "app",
               attempt: 1,
@@ -2050,6 +2090,17 @@ class PaymentInterceptor {
     if (interaction?.phase !== "code") return false;
     challenge.interaction = { ...interaction, phase: "submitting" };
     try {
+      const pageOrigin = await readPageOrigin(
+        this.connection,
+        this.sessions,
+        challenge.start.sessionId,
+        topPageSession(this.sessions, challenge.start.sessionId),
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (!pageOrigin || pageOrigin === challenge.start.documentOrigin) {
+        challenge.interaction = interaction;
+        return false;
+      }
       const result = await this.connection.send(
         "Runtime.callFunctionOn",
         {
@@ -2062,7 +2113,9 @@ class PaymentInterceptor {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, code);
           input.dispatchEvent(new Event("input", { bubbles: true }));
           input.dispatchEvent(new Event("change", { bubbles: true }));
-          if (form.inspect() !== "code") return false;
+          if (form.inspect() !== "code" || form.submit.disabled ||
+              form.submit.matches?.(":disabled") || form.submit.isConnected === false ||
+              ("form" in form.submit && form.submit.form !== form.input.form)) return false;
           const liveForm = form.input.form;
           let submitted = false;
           const onSubmit = (event) => { if (event.target === liveForm) submitted = true; };
@@ -2077,7 +2130,7 @@ class PaymentInterceptor {
           executionContextId: interaction.contextId,
           arguments: [
             { value: code },
-            { value: challenge.start.event!.origin },
+            { value: challenge.start.documentOrigin },
           ],
           returnByValue: true,
         },
@@ -2387,17 +2440,20 @@ function challengeFormScript(
       return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
     const visible = (element) => element.getClientRects().length > 0 &&
-      getComputedStyle(element).visibility !== "hidden" && !element.disabled;
+      getComputedStyle(element).visibility !== "hidden";
     state.inspect = () => {
       const inputs = [...document.querySelectorAll("input")].filter((input) =>
-        ["text", "password", "tel", "number"].includes(input.type) && visible(input));
+        ["text", "password", "tel", "number"].includes(input.type) && visible(input) && !input.disabled);
       if (inputs.length !== 1) return app();
       const input = inputs[0];
       const form = input.form;
       if (!form) return app();
-      const submit = [...form.querySelectorAll('button, input[type="submit"]')].find((button) =>
-        button.type === "submit" && visible(button));
-      if (!submit) return app();
+      const submits = [...form.querySelectorAll('button, input[type="submit"]')].filter((button) =>
+        button.type === "submit" && visible(button) &&
+        ![button.textContent, button.value, button.getAttribute?.("aria-label")].some((label) =>
+          /resend|send\\s+again|new\\s+code|cancel|back/i.test(label ?? "")));
+      if (submits.length !== 1) return app();
+      const submit = submits[0];
       delete state.noCodeSince;
       state.input = input;
       state.submit = submit;

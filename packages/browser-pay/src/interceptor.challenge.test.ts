@@ -211,6 +211,7 @@ describe("passive 3-D Secure challenge handoff", () => {
         sessionId: "buyer-frame",
         params: {
           requestId: "user-start",
+          networkId: "network-user-start",
           frameId: "acs-document",
           request: {
             url: ACS + PATH,
@@ -602,6 +603,229 @@ describe("passive 3-D Secure challenge handoff", () => {
         }
       },
     );
+
+    test.each([
+      ["disabled enables on entry", true, false, false, false, true],
+      ["disabled stays disabled", true, true, false, false, false],
+      ["resend before verify", false, false, "ReSeNd code", false, true],
+      ["send again before verify", false, false, "Send AGAIN", false, true],
+      ["new code before verify", false, false, "New Code", false, true],
+      ["cancel before verify", false, false, "Cancel", false, true],
+      ["back before verify", false, false, "BACK", false, true],
+      ["ambiguous controls", false, false, false, true, false],
+      ["synchronously replaced verify", false, false, false, false, true],
+    ] as const)(
+      "%s",
+      async (_, disabled, staysDisabled, resend, ambiguous, accepted) => {
+        const writes: string[] = [];
+        const clicks: string[] = [];
+        let listener: ((event: { target: unknown }) => void) | undefined;
+        const control = (label: string) => ({
+          type: "submit",
+          textContent: label,
+          disabled: false,
+          isConnected: true,
+          form: undefined as unknown,
+          getClientRects: () => [{}],
+          getAttribute: () => null,
+          click() {
+            clicks.push(label);
+            if (this.isConnected && !this.disabled)
+              listener?.({ target: form });
+          },
+        });
+        let verify = control("Verify");
+        verify.disabled = disabled;
+        const excluded = control(
+          typeof resend === "string" ? resend : "Resend",
+        );
+        let controlsAmbiguous = false;
+        const other = control("Continue");
+        const form = {
+          querySelectorAll: () => [
+            ...(resend ? [excluded] : []),
+            verify,
+            ...(controlsAmbiguous ? [other] : []),
+          ],
+        };
+        verify.form = excluded.form = other.form = form;
+        const input = {
+          type: "text",
+          form,
+          getClientRects: () => [{}],
+          dispatchEvent() {
+            verify.isConnected = false;
+            verify = control("Verify");
+            verify.form = form;
+            verify.disabled = staysDisabled;
+          },
+        };
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (value: string) => writes.push(value),
+          get: () => {
+            throw Error("no input reads");
+          },
+        });
+        const world = {
+          location: { origin: ACS },
+          HTMLInputElement: Input,
+          Event: class {},
+          getComputedStyle: () => ({ visibility: "visible" }),
+          document: {
+            readyState: "complete",
+            body: { firstElementChild: {} },
+            querySelectorAll: () => [input],
+            addEventListener: (_: string, fn: typeof listener) => {
+              listener = fn;
+            },
+            removeEventListener: () => {
+              listener = undefined;
+            },
+          },
+        };
+        evaluateReply = (command) =>
+          command.params.contextId === 91
+            ? {
+                result: {
+                  value: runInNewContext(
+                    command.params.expression as string,
+                    world,
+                  ),
+                },
+              }
+            : undefined;
+        formReply = (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method === "Runtime.callFunctionOn")
+            return {
+              result: {
+                value: runInNewContext(
+                  `(${command.params.functionDeclaration})(...args)`,
+                  {
+                    ...world,
+                    globalThis: world,
+                    args: (
+                      command.params.arguments as { value: unknown }[]
+                    ).map((a) => a.value),
+                  },
+                ),
+              },
+            };
+        };
+        await open("code", false);
+        if (ambiguous) {
+          await waitFor(
+            () => events.some((e) => e.type === "challenge_prompt"),
+            "initial code prompt",
+          );
+          controlsAmbiguous = true;
+          expect(
+            await handle.submitChallengeCode("buyer-target", "CALLER"),
+          ).toBe(false);
+          expect(writes).toEqual([]);
+        } else {
+          await waitFor(
+            () => events.some((e) => e.type === "challenge_prompt"),
+            "structural code prompt",
+          );
+          expect(
+            events.find((e) => e.type === "challenge_prompt"),
+          ).toMatchObject({ kind: "code", attempt: 1 });
+          expect(
+            await handle.submitChallengeCode("buyer-target", "CALLER"),
+          ).toBe(accepted);
+          expect(writes).toEqual(["CALLER"]);
+          expect(clicks).toEqual(accepted ? ["Verify"] : []);
+          if (!accepted) {
+            expect(
+              await handle.submitChallengeCode("buyer-target", "RETRY"),
+            ).toBe(false);
+            expect(
+              events.filter((e) => e.type === "challenge_prompt"),
+            ).toHaveLength(1);
+          }
+        }
+      },
+    );
+
+    test("same-origin ACS never prompts or accepts caller code", async () => {
+      evaluateReply = (command) => ({
+        result: { value: command.params.contextId === 91 ? "code" : ACS },
+      });
+      await open("code", false);
+      await pause(200);
+      expect(events.some((e) => e.type === "challenge_prompt")).toBe(false);
+      expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+        false,
+      );
+      expect(submitted).toEqual([]);
+    });
+
+    test("top page becoming ACS origin refuses an already offered code", async () => {
+      await open();
+      evaluateReply = (command) => ({
+        result: { value: command.params.contextId === 91 ? "code" : ACS },
+      });
+      expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+        false,
+      );
+      expect(submitted).toEqual([]);
+    });
+
+    test("original creq redirect prompts on final origin, unrelated chain does not", async () => {
+      const destination = "https://redirected-acs.example";
+      evaluateReply = (command) =>
+        command.params.contextId === 91
+          ? {
+              result: {
+                value: (command.params.expression as string).includes(
+                  JSON.stringify(destination),
+                )
+                  ? "code"
+                  : undefined,
+              },
+            }
+          : undefined;
+      await open("code", false);
+      for (const requestId of ["unrelated", "network-user-start"]) {
+        stub.emit({
+          method: "Network.requestWillBeSent",
+          sessionId: "buyer-frame",
+          params: {
+            requestId,
+            frameId: "acs-document",
+            type: "Document",
+            redirectResponse: { url: ACS + PATH, status: 302 },
+            request: {
+              url: destination + "/verify",
+              method: "GET",
+              headers: {},
+            },
+          },
+        });
+        if (requestId === "unrelated") {
+          await pause(150);
+          expect(events.some((e) => e.type === "challenge_prompt")).toBe(false);
+        }
+      }
+      await waitFor(
+        () => events.some((e) => e.type === "challenge_prompt"),
+        "redirect code prompt",
+      );
+      expect(events.find((e) => e.type === "challenge_prompt")).toMatchObject({
+        origin: destination,
+        kind: "code",
+      });
+      expect(await handle.submitChallengeCode("buyer-target", "CALLER")).toBe(
+        true,
+      );
+      const call = stub.commands.find(
+        (c) => c.method === "Runtime.callFunctionOn",
+      )!;
+      expect(call.params.arguments).toContainEqual({ value: destination });
+    });
 
     test("types only caller argument, never a DOM value or another source", async () => {
       const code = "CALLER_CODE_SENTINEL_741";
