@@ -57,6 +57,8 @@ export async function typedFrameUrl(
   session: { sessionId: string; url: string },
   contextId: number,
 ): Promise<string> {
+  // Read now: the target can navigate while the origin is being read.
+  const targetUrl = session.url;
   const evaluated = await connection
     .send(
       "Runtime.evaluate",
@@ -71,5 +73,5 @@ export async function typedFrameUrl(
       : undefined;
   return typeof origin === "string" && /^https?:\/\//.test(origin)
     ? origin
-    : session.url;
+    : targetUrl;
 }

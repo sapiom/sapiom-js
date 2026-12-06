@@ -162,7 +162,8 @@ export type InterceptorEvent =
    * Emitted by `detach()` when the placeholder number was typed into a field
    * and no request was held during the attach, as when a processor's script
    * encrypts the card in the page. `url` is the origin of the frame it was
-   * typed in; `reported` is false when the backend did not take the report.
+   * typed in; `reported` is true when the backend answered the report, also
+   * when it already had one for this placeholder.
    */
   | { type: "not_sent"; url: string; reported: boolean };
 

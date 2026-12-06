@@ -1,6 +1,12 @@
 import { createContext, runInContext } from "node:vm";
 
-import { TYPED_BINDING, TYPED_PAYLOAD, typedWatchScript } from "./typed-watch";
+import type { CdpConnection } from "./cdp";
+import {
+  TYPED_BINDING,
+  TYPED_PAYLOAD,
+  typedFrameUrl,
+  typedWatchScript,
+} from "./typed-watch";
 
 const NUMBER = "4242 4242 4242 4242";
 
@@ -130,5 +136,20 @@ describe("typed placeholder watch script", () => {
     expect(() => fire("input", typedInto(field))).not.toThrow();
     fire("input", typedInto({ value: NUMBER }));
     expect(payloads).toStrictEqual([TYPED_PAYLOAD]);
+  });
+});
+
+describe("typedFrameUrl", () => {
+  it("falls back to the target's URL as it was when the number was typed", async () => {
+    const session = { sessionId: "s", url: "https://shop.example/checkout" };
+    const connection = {
+      send: async () => {
+        session.url = "https://shop.example/order/failed";
+        throw new Error("context destroyed");
+      },
+    } as unknown as CdpConnection;
+    await expect(typedFrameUrl(connection, session, 1)).resolves.toBe(
+      "https://shop.example/checkout",
+    );
   });
 });

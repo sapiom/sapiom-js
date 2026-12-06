@@ -32,6 +32,15 @@ export function hostOf(url: string | undefined): string | undefined {
   }
 }
 
+function hasHttpHost(url: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(url);
+    return (protocol === "https:" || protocol === "http:") && hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
 function hostList(hosts: Iterable<string | undefined>, max: number): string[] {
   const out = new Set<string>();
   for (const value of hosts) {
@@ -125,16 +134,23 @@ export class HandoverEvidence {
     timeoutMs: number,
   ): Promise<{ type: "not_sent"; url: string; reported: boolean } | undefined> {
     if (this.held || !this.typed) return undefined;
+    const deadline = Date.now() + Math.min(timeoutMs, REPORT_TIMEOUT_MS);
     const url = await this.typed;
-    const report = assembleHandoverReport({
-      injectionRef,
-      typedFrameHost: hostOf(url),
-      frameHosts: [...this.typedFrames, ...frameUrls(frames)].map(hostOf),
-      scriptHosts: this.scriptHosts,
-    });
+    const typedFrameHost = hostOf(url);
+    // A typed frame whose host may not be reported must not be reported as
+    // the top page: only a frame with no http(s) host falls back to it.
+    const report =
+      typedFrameHost === undefined && hasHttpHost(url)
+        ? undefined
+        : assembleHandoverReport({
+            injectionRef,
+            typedFrameHost,
+            frameHosts: [...this.typedFrames, ...frameUrls(frames)].map(hostOf),
+            scriptHosts: this.scriptHosts,
+          });
     const reported =
       report !== undefined &&
-      (await send(relay, report, Math.min(timeoutMs, REPORT_TIMEOUT_MS)));
+      (await send(relay, report, Math.max(0, deadline - Date.now())));
     return { type: "not_sent", url, reported };
   }
 }

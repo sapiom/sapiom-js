@@ -283,6 +283,52 @@ describe("HandoverEvidence report", () => {
     expect(handoverReport).not.toHaveBeenCalled();
   });
 
+  it("does not name the top page for a typed frame whose own host may not be reported", async () => {
+    const evidence = typedIn("https://4242-4242.4242-4242.example", [
+      { type: "page", url: "https://shop.example/checkout" },
+    ]);
+    const handoverReport = jest.fn();
+    await expect(
+      evidence.report({ ...hanging, handoverReport }, "inj_report", [], 1_000),
+    ).resolves.toStrictEqual({
+      type: "not_sent",
+      url: "https://4242-4242.4242-4242.example",
+      reported: false,
+    });
+    expect(handoverReport).not.toHaveBeenCalled();
+  });
+
+  it("counts the wait for the typed frame's origin against the same deadline", async () => {
+    jest.useFakeTimers();
+    const evidence = new HandoverEvidence();
+    const connection = {
+      send: () =>
+        new Promise((resolve) => {
+          setTimeout(
+            () =>
+              resolve({
+                result: { type: "string", value: "https://shop.example" },
+              }),
+            2_000,
+          );
+        }),
+    } as unknown as CdpConnection;
+    evidence.noteTyped(
+      connection,
+      { sessionId: "s", type: "page", url: "about:blank" },
+      1,
+      [],
+    );
+    let settled: unknown;
+    void evidence.report(hanging, "inj_report", [], 25_000).then((event) => {
+      settled = event;
+    });
+    await jest.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBeUndefined();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(settled).toMatchObject({ type: "not_sent", reported: false });
+  });
+
   it("lists the frames attached when the number was typed, then those at detach, pages first", async () => {
     const evidence = typedIn("https://pay.psp.example", [
       { type: "iframe", url: "https://pay.psp.example/fields" },
