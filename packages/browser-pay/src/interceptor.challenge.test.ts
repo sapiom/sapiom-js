@@ -446,6 +446,9 @@ describe("passive 3-D Secure challenge handoff", () => {
       "novalidate",
       "formnovalidate",
       "number",
+      "auto-submit valid network",
+      "auto-submit valid submit",
+      "auto-submit valid navigation",
       "auto-submit invalid",
       "auto-submit clears required",
       "auto-submit disables",
@@ -482,6 +485,8 @@ describe("passive 3-D Secure challenge handoff", () => {
               : "Try another way",
         click: () => clicks.push("alternate"),
       };
+      let submittedDuringEntry = false;
+      const listeners = new Map<string, () => void>();
       const form = {
         noValidate: scenario === "novalidate",
         get elements() {
@@ -507,6 +512,30 @@ describe("passive 3-D Secure challenge handoff", () => {
         matches: () => fieldsetDisabled,
         dispatchEvent: (event: { type: string }) => {
           if (event.type !== "input") return;
+          if (scenario === "auto-submit valid submit") {
+            submittedDuringEntry = true;
+            listeners.get("submit")?.();
+          }
+          if (scenario === "auto-submit valid navigation") {
+            submittedDuringEntry = true;
+            stub.emit({
+              method: "Page.frameStartedLoading",
+              sessionId: "buyer-frame",
+              params: { frameId: "acs-document" },
+            });
+          }
+          if (scenario === "auto-submit valid network") {
+            submittedDuringEntry = true;
+            stub.emit({
+              method: "Network.requestWillBeSent",
+              sessionId: "buyer-frame",
+              params: {
+                requestId: "entry-auto",
+                frameId: "acs-document",
+                request: { url: ACS + "/verify", method: "POST" },
+              },
+            });
+          }
           if (scenario === "auto-submit disables") fieldsetDisabled = true;
           if (scenario === "auto-submit removes") available = false;
           if (
@@ -544,6 +573,9 @@ describe("passive 3-D Secure challenge handoff", () => {
         },
         getComputedStyle: () => ({ visibility: "visible" }),
         document: {
+          addEventListener: (type: string, listener: () => void) =>
+            listeners.set(type, listener),
+          removeEventListener: (type: string) => listeners.delete(type),
           readyState: "complete",
           body: { firstElementChild: {} },
           querySelectorAll: () => (available ? [input] : []),
@@ -609,6 +641,8 @@ describe("passive 3-D Secure challenge handoff", () => {
         !refused,
       );
       expect(clicks).toEqual(refused ? [] : ["verify"]);
+      if (scenario.startsWith("auto-submit valid"))
+        expect(submittedDuringEntry).toBe(true);
       expect(writes).toEqual(
         ambiguous || scenario === "number" ? [] : ["CALLER"],
       );
@@ -1118,6 +1152,63 @@ describe("passive 3-D Secure challenge handoff", () => {
       ).toBe(true);
       expect(events.some((e) => e.type === "challenge_denied")).toBe(false);
     });
+
+    test.each(["Page.frameStartedLoading", "Page.frameScheduledNavigation"])(
+      "%s before creq body resolves blocks stale app document",
+      async (method) => {
+        const clock = settledWorld(false);
+        await attachPage("buyer");
+        let release: ((value: unknown) => void) | undefined;
+        bodyReply = () =>
+          new Promise((resolve) => {
+            release = resolve;
+          });
+        stub.emit({
+          method: "Fetch.requestPaused",
+          sessionId: "buyer-frame",
+          params: {
+            requestId: "held-start",
+            networkId: "held-start-network",
+            frameId: "acs-document",
+            request: {
+              url: ACS + PATH,
+              method: "POST",
+              hasPostData: true,
+              headers: {},
+            },
+          },
+        });
+        await waitFor(() => release !== undefined, "pending creq body");
+        stub.emit({
+          method,
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await pause(15);
+        release!({ postData: `creq=${SENTINEL}` });
+        await waitFor(
+          () => events.some((e) => e.type === "challenge"),
+          "challenge start",
+        );
+        await clock.probe();
+        clock.setNow(5000);
+        await clock.probe();
+        expect(events.filter((e) => e.type === "challenge_prompt")).toEqual([]);
+        clock.world.document.querySelectorAll = () => [clock.input];
+        stub.emit({
+          method: "Page.frameStoppedLoading",
+          sessionId: "buyer-frame",
+          params: { frameId: "acs-document" },
+        });
+        await waitFor(
+          () => events.some((e) => e.type === "challenge_prompt"),
+          "new code document",
+        );
+        expect(
+          events.filter((e) => e.type === "challenge_prompt"),
+        ).toMatchObject([{ kind: "code", attempt: 1 }]);
+      },
+    );
 
     test.each(["Page.frameStartedLoading", "Page.frameScheduledNavigation"])(
       "%s blocks and resets initial app settlement",
