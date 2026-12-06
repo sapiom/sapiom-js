@@ -1,5 +1,12 @@
 # @sapiom/sandbox-preview
 
+## 0.1.36
+
+### Patch Changes
+
+- Updated dependencies [542e257]
+  - @sapiom/tools@0.50.0
+
 ## 0.1.35
 
 ### Patch Changes
