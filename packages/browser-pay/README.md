@@ -38,7 +38,7 @@ Each page has an independent challenge and deadline. Optional `pageId` is its to
 State and deadlines follow receipt order. Events wait for their request's successful continuation and earlier events.
 When both carry them, 3DS2 transaction IDs or 3DS1 `MD` must match, so a late response cannot close a newer challenge. Without IDs on either side, per-page matching applies.
 An open challenge ends even if start fields repeat. Mixed start/end forms while idle open nothing.
-On `challenge`, stop driving the page and hand the headed window to the buyer.
+On `challenge`, stop driving the page and hand the browser window to the buyer.
 For a managed session, hand over its live view. Never read or type the code.
 Wait for `challenge_ended`, then read the page's result. It does not confirm payment.
 `challenge_timeout` covers a missing response or failed response continuation. `challengeTimeoutMs` defaults to 600,000 ms.
