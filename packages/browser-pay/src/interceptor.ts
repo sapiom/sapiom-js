@@ -2203,8 +2203,7 @@ class PaymentInterceptor {
             {
               expression: challengeFormScript(
                 challenge.start.documentOrigin,
-                interaction.phase === "waiting" ||
-                  interaction.phase === "submitting"
+                interaction.phase === "waiting"
                   ? interaction.attempt
                   : undefined,
                 !!(
@@ -2336,14 +2335,71 @@ class PaymentInterceptor {
     let stopCheckpoint: (() => void) | undefined;
     const pendingBodies = new Set<Promise<unknown>>();
     let bodyReadFailed = false;
-    const containsCode = (value: unknown) =>
-      code.length > 0 &&
-      typeof value === "string" &&
-      [
+    const matchesValue = (value: unknown): boolean => {
+      if (!code || (typeof value !== "string" && typeof value !== "number"))
+        return false;
+      const text = String(value);
+      const encoded = Buffer.from(code).toString("base64");
+      const encodedUrl = Buffer.from(code).toString("base64url");
+      return [
         code,
-        encodeURIComponent(code),
-        new URLSearchParams([["", code]]).toString().slice(1),
-      ].some((text) => value.includes(text));
+        encoded,
+        encoded.replace(/=+$/, ""),
+        encodedUrl,
+        encodedUrl + "=".repeat((4 - (encodedUrl.length % 4)) % 4),
+      ].includes(text);
+    };
+    const containsCode = (
+      value: unknown,
+      url = false,
+      headers?: unknown,
+    ): boolean => {
+      if (typeof value !== "string") return false;
+      if (url) {
+        try {
+          return [...new URL(value).searchParams.values()].some(matchesValue);
+        } catch {
+          return false;
+        }
+      }
+      if (
+        headerValue(headers, "content-type")
+          .split(";")[0]
+          .trim()
+          .toLowerCase() === "application/x-www-form-urlencoded"
+      )
+        return [...new URLSearchParams(value).values()].some(matchesValue);
+      try {
+        const leafMatches = (leaf: unknown): boolean =>
+          matchesValue(leaf) ||
+          (typeof leaf === "object" &&
+            leaf !== null &&
+            Object.values(leaf).some(leafMatches));
+        return leafMatches(JSON.parse(value));
+      } catch {
+        if (value.startsWith("--") && value.includes("\r\n")) {
+          const boundary = value.slice(0, value.indexOf("\r\n"));
+          const delimiter = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return value
+            .split(
+              new RegExp(
+                "\\r\\n(?=" + delimiter + "(?:\\r\\n|--(?:\\r\\n|$)))",
+              ),
+            )
+            .some((part) => {
+              const split = part.indexOf("\r\n\r\n");
+              return (
+                split >= 0 &&
+                /content-disposition:\s*form-data;/i.test(
+                  part.slice(0, split),
+                ) &&
+                matchesValue(part.slice(split + 4))
+              );
+            });
+        }
+        return [...new URLSearchParams(value).values()].some(matchesValue);
+      }
+    };
     const binding = `__sapiomChallengeEntryReady_${++this.challengeSequence}`;
     try {
       encodeURIComponent(code);
@@ -2400,7 +2456,10 @@ class PaymentInterceptor {
           isRecord(event.params.request)
         ) {
           const request = event.params.request;
-          if (containsCode(request.url) || containsCode(request.postData))
+          if (
+            containsCode(request.url, true) ||
+            containsCode(request.postData, false, request.headers)
+          )
             verification.triggered = true;
           else if (
             request.postData === undefined &&
@@ -2413,7 +2472,10 @@ class PaymentInterceptor {
                 interaction.sessionId,
               )
               .then((result) => {
-                if (isRecord(result) && containsCode(result.postData))
+                if (
+                  isRecord(result) &&
+                  containsCode(result.postData, false, request.headers)
+                )
                   verification.triggered = true;
               })
               .catch(() => {
@@ -2456,11 +2518,36 @@ class PaymentInterceptor {
             .catch(() => {});
         })().catch(() => {});
       });
+      const browserClock = await this.connection.send(
+        "Runtime.evaluate",
+        {
+          expression: "performance.now()",
+          contextId: interaction.contextId,
+          returnByValue: true,
+        },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (
+        !isRecord(browserClock) ||
+        !isRecord(browserClock.result) ||
+        typeof browserClock.result.value !== "number" ||
+        !Number.isFinite(browserClock.result.value) ||
+        challenge.navigation?.loading ||
+        challenge.navigation?.scheduled
+      ) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      const browserDeadline =
+        browserClock.result.value +
+        challenge.start.deadline -
+        performance.now();
       invoked = true;
       const result = await this.connection.send(
         "Runtime.callFunctionOn",
         {
-          functionDeclaration: `async function(code, origin, binding) {
+          functionDeclaration: `async function(code, origin, binding, deadline) {
           if (location.origin !== origin || document.readyState !== "complete") return false;
           const form = globalThis.__sapiomChallengeForm;
           if (!form || !form.ready()) return false;
@@ -2489,20 +2576,22 @@ class PaymentInterceptor {
             return !triggered;
           };
           const enter = async (element) => {
+            if (performance.now() >= deadline) return false;
             Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
             element.dispatchEvent(new Event("input", { bubbles: true }));
             element.dispatchEvent(new Event("change", { bubbles: true }));
             await new Promise(resolve => setTimeout(resolve, ${CHALLENGE_ENTRY_DEBOUNCE_MS}));
+            return true;
           };
           document.addEventListener?.("submit", onSubmit, true);
           try {
-            await enter(input);
+            if (!await enter(input)) return false;
             if (!await checkpoint()) return;
             if (!form.ready()) return false;
             if (form.input !== input) {
               input = form.input;
               if (!canEnter(input)) return false;
-              await enter(input);
+              if (!await enter(input)) return false;
               if (!await checkpoint()) return;
               if (!form.ready() || form.input !== input) return false;
             }
@@ -2517,6 +2606,7 @@ class PaymentInterceptor {
                 submit.disabled || submit.matches?.(":disabled") ||
                 submit.isConnected === false || input.isConnected === false ||
                 ("form" in submit && submit.form !== input.form)) return false;
+            if (performance.now() >= deadline) return false;
             submit.click();
             return true;
           } finally {
@@ -2528,6 +2618,7 @@ class PaymentInterceptor {
             { value: code },
             { value: challenge.start.documentOrigin },
             { value: binding },
+            { value: browserDeadline },
           ],
           returnByValue: true,
           awaitPromise: true,
@@ -2861,7 +2952,7 @@ function challengeFormScript(
       return Date.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
     };
     const visible = (element) => {
-      if (!element.getClientRects().length || getComputedStyle(element).visibility === "hidden") return false;
+      if (![...element.getClientRects()].some(rect => rect.width > 0 && rect.height > 0) || getComputedStyle(element).visibility !== "visible") return false;
       for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
         if (getComputedStyle(ancestor).opacity === "0") return false;
       }
