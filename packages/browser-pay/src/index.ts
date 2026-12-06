@@ -27,3 +27,17 @@ export type {
 export type { HeldPlaceholder } from "./detect.js";
 
 export type { PayLogger } from "./logger.js";
+
+export { findInFrames, ElementNotFoundError } from "./frames.js";
+export type { FramedPage, FrameLike, LocatorLike } from "./frames.js";
+export {
+  checkBeforeSubmit,
+  assertBeforeSubmit,
+  SubmitMismatchError,
+} from "./before-submit.js";
+export type {
+  ApprovedCheckout,
+  SeenCheckout,
+  SubmitCheck,
+  SubmitMismatch,
+} from "./before-submit.js";
