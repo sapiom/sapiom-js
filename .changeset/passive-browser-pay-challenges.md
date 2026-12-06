@@ -28,3 +28,5 @@ submission and ignore zero-area or collapsed challenge controls.
 Recheck live form validity after the final submission checkpoint, retaining the
 entered attempt if validity changes there. Use browser monotonic time for app
 and rejection settlement. Document promptless handoff and session restore cleanup.
+
+Refuse browser entry when an authorization reply arrives more than 500 ms after its request.

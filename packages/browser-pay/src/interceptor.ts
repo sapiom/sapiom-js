@@ -2569,7 +2569,8 @@ class PaymentInterceptor {
             }
             const safe = await new Promise(resolve => {
               const timer = typeof setTimeout === "function" ? setTimeout(() => resolve(false), 1000) : undefined;
-              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe); };
+              const requestedAt = performance.now();
+              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe && performance.now() - requestedAt <= ${CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS}); };
               globalThis[binding]("");
             });
             delete form.entryReady;
@@ -2929,6 +2930,7 @@ class PaymentInterceptor {
 }
 
 const CHALLENGE_ENTRY_DEBOUNCE_MS = 800;
+const CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS = 500;
 const CHALLENGE_APP_SETTLE_MS = 2000;
 
 function challengeFormScript(

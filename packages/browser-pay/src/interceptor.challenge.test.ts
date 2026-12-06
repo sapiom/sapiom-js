@@ -39,6 +39,7 @@ describe("passive 3-D Secure challenge handoff", () => {
   let bodyReply: ((command: CdpCommand) => unknown) | undefined;
   let formReply: ((command: CdpCommand) => unknown) | undefined;
   let challengeWorld: Record<string, unknown> | undefined;
+  let entryReply: ((command: CdpCommand) => unknown) | undefined;
   let entryBindings = new Set<string>();
   function runInNewContext(source: string, world: Record<string, unknown>) {
     const target = (world.globalThis ?? world) as Record<string, unknown>;
@@ -67,6 +68,7 @@ describe("passive 3-D Secure challenge handoff", () => {
     evaluateReply = undefined;
     fetchedBody = undefined;
     challengeWorld = undefined;
+    entryReply = undefined;
     entryBindings = new Set();
     stub = await startCdpStub((command) => {
       if (
@@ -82,6 +84,7 @@ describe("passive 3-D Secure challenge handoff", () => {
           "globalThis.__sapiomChallengeForm?.entryReady",
         )
       ) {
+        if (entryReply) return entryReply(command);
         return {
           result: {
             value: runInVm(String(command.params.expression), {
@@ -2446,6 +2449,94 @@ describe("passive 3-D Secure challenge handoff", () => {
         expect(writes).toHaveLength(0);
         expect(clicks).toHaveLength(0);
         expect(events).toEqual(before);
+      },
+    );
+
+    test.each(["detach", "close", "live", "prompt"])(
+      "positive authorization reply after %s respects entry freshness",
+      async (scenario) => {
+        await open();
+        const writes: string[] = [];
+        const clicks: boolean[] = [];
+        let now = performance.now();
+        const input = {
+          type: "text",
+          dispatchEvent: () => {},
+          form: { checkValidity: () => true, elements: [] },
+        };
+        function Input() {}
+        Object.defineProperty(Input.prototype, "value", {
+          set: (value: string) => writes.push(value),
+        });
+        const world = {
+          performance: { now: () => now },
+          location: { origin: ACS },
+          document: { readyState: "complete" },
+          HTMLInputElement: Input,
+          Event: class {},
+          __sapiomChallengeForm: {
+            ready: () => true,
+            input,
+            submit: { click: () => clicks.push(true) },
+          },
+        };
+        let release: (() => void) | undefined;
+        let execution: Promise<unknown> | undefined;
+        entryReply = (command) => {
+          release = () => {
+            runInVm(String(command.params.expression), { globalThis: world });
+          };
+          return {};
+        };
+        formReply = (command) => {
+          if (command.method === "Page.createIsolatedWorld")
+            return { executionContextId: 91 };
+          if (command.method !== "Runtime.callFunctionOn") return;
+          execution = Promise.resolve(
+            runInNewContext(
+              `(${command.params.functionDeclaration})(...args)`,
+              {
+                ...world,
+                globalThis: world,
+                args: (command.params.arguments as { value: unknown }[]).map(
+                  (a) => a.value,
+                ),
+              },
+            ),
+          );
+          return { result: { value: execution } };
+        };
+        const pending = handle.submitChallengeCode("buyer-target", SENTINEL);
+        await waitFor(() => release !== undefined, "positive authorization");
+        expect(
+          stub.commands.some(
+            (c) =>
+              c.params.expression ===
+              "globalThis.__sapiomChallengeForm?.entryReady?.(true)",
+          ),
+        ).toBe(true);
+        if (scenario === "detach") await handle.detach();
+        if (scenario === "close") await stub.close();
+        if (scenario !== "prompt") now += 1400;
+        entryReply = undefined;
+        release!();
+        await execution;
+        expect(await pending).toBe(scenario === "prompt");
+        expect(writes.length).toBe(scenario === "prompt" ? 1 : 0);
+        expect(writes.every((value) => value === SENTINEL)).toBe(true);
+        expect(clicks).toEqual(scenario === "prompt" ? [true] : []);
+        if (scenario === "live") {
+          expect(
+            await handle.submitChallengeCode("buyer-target", SENTINEL),
+          ).toBe(true);
+          expect(writes.length).toBe(1);
+          expect(
+            events.filter((e) => e.type === "challenge_prompt"),
+          ).toHaveLength(1);
+        }
+        expect(JSON.stringify([events, warn.mock.calls])).not.toContain(
+          SENTINEL,
+        );
       },
     );
 
