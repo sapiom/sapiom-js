@@ -41,6 +41,15 @@ export class HttpResponseError extends Error {
   }
 }
 
+export class HttpBodyError extends TypeError {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export class HttpTimeoutError extends Error {
   constructor(
     timeout: number,
@@ -271,6 +280,9 @@ export class HttpClient {
       if (error.name === "AbortError") {
         throw new HttpTimeoutError(timeout, responseStatus);
       }
+      if (error?.name === "TypeError" && responseStatus !== undefined) {
+        throw new HttpBodyError(error.message, responseStatus);
+      }
       throw error;
     } finally {
       clearTimeout(timeoutId);
@@ -321,7 +333,8 @@ export class HttpClient {
       try {
         return await response.json();
       } catch (error: any) {
-        if (error?.name === "AbortError") throw error;
+        if (error?.name === "AbortError" || error?.name === "TypeError")
+          throw error;
         // Invalid JSON, return empty object
         return {};
       }

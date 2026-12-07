@@ -2,6 +2,7 @@ import { CredentialChannelError } from "@sapiom/analytics-core/credential";
 import {
   HttpClient,
   HttpResponseError,
+  HttpBodyError,
   HttpTimeoutError,
   type HttpRequestConfig,
 } from "./HttpClient.js";
@@ -34,13 +35,18 @@ function transient(error: unknown): boolean {
   if (error instanceof CredentialChannelError) return false;
   if (error instanceof HttpResponseError)
     return error.status >= 500 && error.status < 600;
-  if (error instanceof HttpTimeoutError)
+  if (error instanceof HttpTimeoutError || error instanceof HttpBodyError)
     return (
       error.status === undefined ||
       error.status >= 500 ||
       (error.status >= 200 && error.status < 300)
     );
-  return error instanceof TypeError;
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "TypeError"
+  );
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -72,10 +78,12 @@ export async function readVault<T>(
     return http.request<T>({ ...request, retry: false, signal });
   const deadline = performance.now() + retry.budgetMs;
   let attempt = 0;
+  let lastError: unknown;
   for (;;) {
     signal?.throwIfAborted();
     const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new Error("Vault read retry budget exhausted");
+    if (remaining <= 0)
+      throw lastError ?? new Error("Vault read retry budget exhausted");
     try {
       return await http.request<T>({
         ...request,
@@ -86,6 +94,7 @@ export async function readVault<T>(
     } catch (error) {
       signal?.throwIfAborted();
       if (!transient(error)) throw error;
+      lastError = error;
       const left = deadline - performance.now();
       if (left <= 0) throw error;
       const cap = Math.min(5_000, 200 * 2 ** Math.min(attempt++, 5));

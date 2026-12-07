@@ -52,6 +52,41 @@ describe("Vault retries over real HTTP sockets", () => {
     expect(calls).toBe(1);
   });
 
+  it.each([
+    [401, "text/plain"],
+    [401, "application/json"],
+    [403, "text/plain"],
+    [429, "application/json"],
+    [200, "text/plain"],
+    [200, "application/json"],
+    [503, "text/plain"],
+    [503, "application/json"],
+  ])(
+    "preserves HTTP %i when a %s body disconnects",
+    async (status, contentType) => {
+      server.on("request", (_req, res) => {
+        if (++calls === 1) {
+          res.writeHead(status as number, {
+            "content-type": contentType as string,
+          });
+          res.write('{"A":');
+          setTimeout(() => res.destroy(), 20);
+        } else {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end('{"A":"value"}');
+        }
+      });
+      const pending = vault.getAll("ref");
+      if ((status as number) >= 400 && (status as number) < 500) {
+        await expect(pending).rejects.toMatchObject({ status });
+        expect(calls).toBe(1);
+      } else {
+        await expect(pending).resolves.toEqual({ A: "value" });
+        expect(calls).toBe(2);
+      }
+    },
+  );
+
   it("cancels a native fetch body read and does not retry it", async () => {
     const controller = new AbortController();
     server.on("request", (_req, res) => {
