@@ -133,6 +133,14 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  */
 export type InterceptorEvent =
   | { type: "challenge"; origin: string; pageId?: string }
+  | {
+      type: "challenge_prompt";
+      kind: "app" | "code";
+      attempt: 1 | 2;
+      origin: string;
+      pageId?: string;
+    }
+  | { type: "challenge_denied"; origin: string; pageId?: string }
   | { type: "challenge_ended"; origin: string; pageId?: string }
   | { type: "challenge_timeout"; origin: string; pageId?: string }
   | { type: "paused"; url: string; method: string; targetType: string }
@@ -174,6 +182,8 @@ type PublicRefusal = Omit<
 
 export interface InterceptorHandle {
   detach(): Promise<void>;
+  /** Supply only a checkout 3DS code received from the user. False means refused. */
+  submitChallengeCode(pageId: string, code: string): Promise<boolean>;
   /** Subscribe to outcomes. Returns an unsubscribe function. */
   on(listener: (event: InterceptorEvent) => void): () => void;
 }
@@ -208,44 +218,6 @@ const RELAY_POLL_MAX_MS = 2_000;
 
 const TARGET_FILTER = [{ type: "page" }, { type: "iframe" }];
 const CHILD_FILTER = [{ type: "iframe" }];
-
-function challengeIdentity(
-  form: Map<string, string>,
-  v2Field: string,
-  v1Field: string,
-): Record<string, string> | undefined {
-  if (form.has(v2Field)) {
-    try {
-      const payload: unknown = JSON.parse(
-        Buffer.from(form.get(v2Field)!, "base64url").toString("utf8"),
-      );
-      if (!payload || typeof payload !== "object") return;
-      const identity: Record<string, string> = {};
-      for (const field of ["threeDSServerTransID", "acsTransID"]) {
-        const value = (payload as Record<string, unknown>)[field];
-        if (typeof value === "string" && value) identity[field] = value;
-      }
-      return Object.keys(identity).length ? identity : undefined;
-    } catch {
-      // Opaque or malformed protocol payloads provide no correlation identity.
-      return;
-    }
-  }
-  const md = form.get("md");
-  return form.has(v1Field) && md ? { MD: md } : undefined;
-}
-
-function matchesChallenge(
-  start: Record<string, string> | undefined,
-  end: Record<string, string> | undefined,
-): boolean {
-  // Opaque or ID-less payloads keep per-page matching, as some ACS pages send them.
-  if (!start || !end) return true;
-  const shared = Object.keys(start).filter((field) => field in end);
-  return (
-    shared.length > 0 && shared.every((field) => start[field] === end[field])
-  );
-}
 
 function eventUrl(value: string, number: string): string {
   let parsed: URL;
@@ -396,25 +368,54 @@ interface ChallengeObservation {
   origin: string;
   start: boolean;
   end: boolean;
-  startIdentity?: Record<string, string>;
-  endIdentity?: Record<string, string>;
+  correlation?: Partial<
+    Record<"threeDSServerTransID" | "acsTransID" | "MD", string>
+  >;
 }
 
 type ChallengeEvent = Extract<
   InterceptorEvent,
-  { type: "challenge" | "challenge_ended" | "challenge_timeout" }
+  {
+    type:
+      | "challenge"
+      | "challenge_ended"
+      | "challenge_timeout"
+      | "challenge_prompt"
+      | "challenge_denied";
+  }
 >;
 
 interface PageChallenge {
-  identity?: Record<string, string>;
   owner: string;
   start: ChallengeRequest;
-  state: "open" | "ending" | "ended" | "timed_out";
+  state: "open" | "ending" | "ended" | "timed_out" | "denied";
+  interaction?:
+    | { phase: "locating" | "app" }
+    | {
+        phase: "code" | "submitting" | "waiting";
+        attempt: 1 | 2;
+        sessionId: string;
+        contextId: number;
+      };
+  verification?: {
+    requests: Set<string>;
+    generation: number;
+    triggered?: boolean;
+  };
+  navigation?: { loading: boolean; scheduled: boolean; generation: number };
+  poll?: ReturnType<typeof setTimeout>;
+  world: string;
 }
 
 interface ChallengeRequest {
+  receivedAt: number;
+  deadline: number;
+  networkId?: string;
+  documentOrigin: string;
   kind: "request";
   owner: string;
+  sessionId: string;
+  frameId?: string;
   pageId?: string;
   challenge?: PageChallenge;
   observation: "pending" | ChallengeObservation | undefined;
@@ -425,6 +426,17 @@ interface ChallengeRequest {
 }
 
 type ChallengeEntry =
+  | {
+      kind: "rejection";
+      navigationGeneration: number;
+      networkGeneration: number;
+      sessionId: string;
+      contextId: number;
+      challenge: PageChallenge;
+      interaction: PageChallenge["interaction"];
+      applied: boolean;
+      event?: ChallengeEvent;
+    }
   | ChallengeRequest
   | {
       kind: "timeout";
@@ -449,6 +461,7 @@ interface PausedRequest {
   hasPostData?: boolean;
   postDataEntries?: { bytes?: string }[];
   networkId?: string;
+  frameId?: string;
 }
 
 interface Flight {
@@ -525,6 +538,10 @@ export async function attachInterceptor(
 class PaymentInterceptor {
   private readonly sessions = new Map<string, Session>();
   private readonly byTarget = new Map<string, Session>();
+  private readonly frameNavigation = new Map<
+    string,
+    { sessionId?: string; state: NonNullable<PageChallenge["navigation"]> }
+  >();
   private readonly enabledSessions = new Set<string>();
   private readonly listeners = new Set<Listener>();
   private readonly inflight = new Map<string, Inflight>();
@@ -566,6 +583,7 @@ class PaymentInterceptor {
   private backlog: InterceptorEvent[] | null = [];
   private buffering = true;
   private closed = false;
+  private challengeSequence = 0;
   private readonly challenges: {
     open: Map<string, PageChallenge>;
     timers: Set<ReturnType<typeof setTimeout>>;
@@ -606,6 +624,8 @@ class PaymentInterceptor {
     return {
       on: (listener) => this.subscribe(listener),
       detach: () => this.detach(),
+      submitChallengeCode: (pageId, code) =>
+        this.submitChallengeCode(pageId, code),
     };
   }
 
@@ -618,7 +638,50 @@ class PaymentInterceptor {
     if (event.method === "Target.attachedToTarget") this.onAttached(event);
     else if (event.method === "Target.detachedFromTarget")
       this.onDetached(event);
-    else if (event.method === "Target.targetInfoChanged") {
+    else if (
+      event.method === "Page.frameDetached" &&
+      event.params.reason !== "swap"
+    ) {
+      if (typeof event.params.frameId === "string")
+        this.frameNavigation.delete(event.params.frameId);
+      for (const challenge of this.challenges.open.values()) {
+        if (challenge.start.frameId === event.params.frameId) {
+          challenge.interaction = undefined;
+          clearTimeout(challenge.poll);
+        }
+      }
+    } else if (
+      [
+        "Page.frameStartedLoading",
+        "Page.frameStoppedLoading",
+        "Page.frameScheduledNavigation",
+        "Page.frameClearedScheduledNavigation",
+      ].includes(event.method)
+    ) {
+      const frameId = readStringField(event.params, "frameId");
+      if (!frameId) return;
+      const tracked = this.frameNavigation.get(frameId) ?? {
+        sessionId: event.sessionId,
+        state: { loading: false, scheduled: false, generation: 0 },
+      };
+      tracked.sessionId = event.sessionId;
+      this.frameNavigation.set(frameId, tracked);
+      const navigation = tracked.state;
+      if (event.method === "Page.frameStartedLoading") {
+        navigation.loading = true;
+        navigation.generation++;
+      } else if (event.method === "Page.frameStoppedLoading") {
+        navigation.loading = false;
+        navigation.scheduled = false;
+      } else if (event.method === "Page.frameScheduledNavigation") {
+        navigation.scheduled = true;
+        navigation.generation++;
+      } else navigation.scheduled = false;
+      for (const challenge of this.challenges.open.values()) {
+        if (challenge.start.frameId === frameId)
+          challenge.navigation = navigation;
+      }
+    } else if (event.method === "Target.targetInfoChanged") {
       this.onTargetInfoChanged(event);
     } else if (event.method === "Network.requestWillBeSent") {
       this.onRequestWillBeSent(event);
@@ -676,8 +739,24 @@ class PaymentInterceptor {
   private onDetached(event: CdpEvent): void {
     const sessionId = readStringField(event.params, "sessionId");
     if (!sessionId) return;
+    for (const [frameId, tracked] of this.frameNavigation) {
+      if (tracked.sessionId === sessionId) this.frameNavigation.delete(frameId);
+    }
     const session = this.sessions.get(sessionId);
     if (!session) return;
+    this.frameNavigation.delete(session.targetId);
+    for (const challenge of this.challenges.open.values()) {
+      if (
+        challenge.owner === sessionId ||
+        challenge.start.sessionId === sessionId ||
+        (challenge.interaction &&
+          "sessionId" in challenge.interaction &&
+          challenge.interaction.sessionId === sessionId)
+      ) {
+        challenge.interaction = undefined;
+        clearTimeout(challenge.poll);
+      }
+    }
     this.sessions.delete(sessionId);
     this.enabledSessions.delete(sessionId);
     this.watchedSessions.delete(sessionId);
@@ -1564,14 +1643,63 @@ class PaymentInterceptor {
 
   /** Another CDP client can fulfill a request before it pauses here; Network still sees it. */
   private onRequestWillBeSent(event: CdpEvent): void {
+    for (const challenge of this.challenges.open.values()) {
+      const interaction = challenge.interaction;
+      const verification = challenge.verification;
+      if (
+        verification &&
+        interaction &&
+        "sessionId" in interaction &&
+        interaction.sessionId === event.sessionId &&
+        challenge.start.frameId === event.params.frameId &&
+        typeof event.params.requestId === "string"
+      ) {
+        verification.requests.add(
+          inflightKey(interaction.sessionId, event.params.requestId),
+        );
+        verification.generation++;
+      }
+    }
     const parsed = parsePaused(event.params);
     if (!parsed || !this.sessions.has(event.sessionId ?? "")) return;
     this.noteAdyenRequest(parsed.request);
+    if (
+      event.params.type !== "Document" ||
+      !isRecord(event.params.redirectResponse)
+    )
+      return;
+    const starts = new Set([
+      ...this.challenges.log.filter(
+        (entry): entry is ChallengeRequest => entry.kind === "request",
+      ),
+      ...[...this.challenges.open.values()].map((challenge) => challenge.start),
+    ]);
+    for (const start of starts) {
+      if (
+        start.networkId &&
+        start.networkId === event.params.requestId &&
+        start.sessionId === event.sessionId &&
+        start.frameId === event.params.frameId &&
+        (!start.challenge || start.challenge.interaction?.phase === "locating")
+      ) {
+        start.documentOrigin = eventUrl(parsed.request.url, this.number);
+      }
+    }
   }
 
   private onNetworkCompletion(event: CdpEvent): void {
     const requestId = readStringField(event.params, "requestId");
     if (!requestId) return;
+    for (const challenge of this.challenges.open.values()) {
+      const verification = challenge.verification;
+      if (
+        verification?.requests.delete(
+          inflightKey(event.sessionId ?? "", requestId),
+        )
+      ) {
+        verification.generation++;
+      }
+    }
     for (const [key, watch] of this.adyenDetailsWatches) {
       if (
         watch.sessionId === event.sessionId &&
@@ -1694,18 +1822,41 @@ class PaymentInterceptor {
         // URLSearchParams accepts JSON with ampersands, so exclude JSON first.
       }
     }
-    const form = new Map(
+    const fields = new Map(
       [...new URLSearchParams(body)].map(([name, value]) => [
         name.toLowerCase(),
         value,
       ]),
     );
+    let correlation: ChallengeObservation["correlation"];
+    const encoded = fields.get("cres") ?? fields.get("creq");
+    if (encoded) {
+      try {
+        const payload: unknown = JSON.parse(
+          Buffer.from(encoded, "base64url").toString("utf8"),
+        );
+        if (isRecord(payload)) {
+          for (const key of ["threeDSServerTransID", "acsTransID"] as const) {
+            if (typeof payload[key] === "string" && payload[key]) {
+              correlation ??= {};
+              correlation[key] = payload[key];
+            }
+          }
+        }
+      } catch {
+        // Opaque ACS payloads retain tab-based lifecycle matching.
+      }
+    } else if (
+      (fields.has("pareq") || fields.has("pares")) &&
+      fields.get("md")
+    ) {
+      correlation = { MD: fields.get("md")! };
+    }
     return {
       origin: eventUrl(request.url, this.number),
-      start: CHALLENGE_FIELDS.some((fields) => form.has(fields.start)),
-      end: CHALLENGE_FIELDS.some((fields) => form.has(fields.end)),
-      startIdentity: challengeIdentity(form, "creq", "pareq"),
-      endIdentity: challengeIdentity(form, "cres", "pares"),
+      start: CHALLENGE_FIELDS.some((names) => fields.has(names.start)),
+      end: CHALLENGE_FIELDS.some((names) => fields.has(names.end)),
+      correlation,
     };
   }
 
@@ -1724,9 +1875,18 @@ class PaymentInterceptor {
     }
     const page = topPageSession(this.sessions, sessionId);
     const pageId = page ? this.sessions.get(page)?.targetId : undefined;
+    const receivedAt = performance.now();
     const entry: ChallengeRequest = {
       kind: "request",
+      receivedAt,
+      deadline:
+        receivedAt +
+        (this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS),
+      networkId: request.networkId,
+      documentOrigin: eventUrl(request.url, this.number),
       owner: page ?? sessionId,
+      sessionId,
+      frameId: request.frameId,
       ...(pageId ? { pageId } : {}),
       observation: "pending",
       status: "pending",
@@ -1771,20 +1931,62 @@ class PaymentInterceptor {
     if (this.challenges.stopped) return;
     for (const entry of this.challenges.log) {
       if (entry.applied) continue;
-      if (entry.kind === "request" && entry.observation === "pending") break;
+      if (entry.kind === "request") {
+        if (entry.observation === "pending") break;
+        const open = this.challenges.open.get(entry.owner);
+        if (
+          entry.observation?.start &&
+          !entry.observation.end &&
+          open?.state === "open" &&
+          (open.start.status === "pending" || open.start.status === "settling")
+        )
+          break;
+      }
       entry.applied = true;
+      if (entry.kind === "rejection") {
+        const { challenge, interaction } = entry;
+        if (
+          !this.canResolveChallenge(challenge) ||
+          challenge.interaction !== interaction ||
+          interaction?.phase !== "waiting" ||
+          challenge.navigation?.loading ||
+          challenge.navigation?.scheduled ||
+          entry.navigationGeneration !==
+            (challenge.navigation?.generation ?? 0) ||
+          challenge.verification?.requests.size ||
+          entry.networkGeneration !== (challenge.verification?.generation ?? 0)
+        )
+          continue;
+        if (interaction.attempt === 2) {
+          challenge.state = "denied";
+          this.challenges.open.delete(challenge.owner);
+          this.clearChallengeTimer(challenge.start);
+          entry.event = { ...challenge.start.event!, type: "challenge_denied" };
+        } else {
+          entry.event = {
+            ...challenge.start.event!,
+            origin: challenge.start.documentOrigin,
+            type: "challenge_prompt",
+            kind: "code",
+            attempt: 2,
+          };
+        }
+        continue;
+      }
       if (entry.kind === "timeout") {
         const challenge = entry.start.challenge;
         if (
           challenge?.start === entry.start &&
           challenge.state !== "ended" &&
+          challenge.state !== "denied" &&
           entry.start.event
         ) {
+          if (this.challenges.open.get(challenge.owner) === challenge) {
+            this.challenges.open.delete(challenge.owner);
+          }
           if (challenge.state === "open") {
             challenge.state = "timed_out";
-            if (this.challenges.open.get(challenge.owner) === challenge) {
-              this.challenges.open.delete(challenge.owner);
-            }
+            clearTimeout(challenge.poll);
           }
           entry.event = { ...entry.start.event, type: "challenge_timeout" };
         }
@@ -1792,12 +1994,29 @@ class PaymentInterceptor {
       }
       const observation = entry.observation;
       if (observation && observation !== "pending") {
-        const { origin, start, end } = observation;
+        const { origin, start, end, correlation } = observation;
         const open = this.challenges.open.get(entry.owner);
-        if (open) {
-          if (end && matchesChallenge(open.identity, observation.endIdentity)) {
+        if (open && end) {
+          const startObservation = open.start.observation;
+          const expected =
+            startObservation && startObservation !== "pending"
+              ? startObservation.correlation
+              : undefined;
+          const shared =
+            expected && correlation
+              ? (
+                  Object.keys(expected) as (keyof NonNullable<
+                    typeof expected
+                  >)[]
+                ).filter((key) => correlation[key] !== undefined)
+              : undefined;
+          const matches =
+            !shared ||
+            (shared.length > 0 &&
+              shared.every((key) => expected![key] === correlation![key]));
+          if (matches && entry.receivedAt < open.start.deadline) {
             open.state = "ending";
-            this.challenges.open.delete(entry.owner);
+            clearTimeout(open.poll);
             entry.challenge = open;
             entry.event = {
               type: "challenge_ended",
@@ -1806,7 +2025,12 @@ class PaymentInterceptor {
             };
             if (entry.status === "ready") this.completeChallenge(entry);
           }
-        } else if (start && !end && entry.status !== "dropped") {
+        } else if (
+          (!open || open.state === "ending") &&
+          start &&
+          !end &&
+          entry.status !== "dropped"
+        ) {
           // Mixed start/end forms while idle cannot establish a new challenge.
           entry.event = {
             type: "challenge",
@@ -1814,10 +2038,14 @@ class PaymentInterceptor {
             ...(entry.pageId ? { pageId: entry.pageId } : {}),
           };
           const challenge: PageChallenge = {
-            identity: observation.startIdentity,
             owner: entry.owner,
             start: entry,
             state: "open",
+            interaction: { phase: "locating" },
+            navigation: entry.frameId
+              ? this.frameNavigation.get(entry.frameId)?.state
+              : undefined,
+            world: `sapiom-3ds-${++this.challengeSequence}`,
           };
           entry.challenge = challenge;
           this.challenges.open.set(entry.owner, challenge);
@@ -1831,8 +2059,20 @@ class PaymentInterceptor {
 
   private completeChallenge(entry: ChallengeRequest): void {
     if (entry.event?.type !== "challenge_ended" || !entry.challenge) return;
-    entry.challenge.state = "ended";
-    this.clearChallengeTimer(entry.challenge.start);
+    const challenge = entry.challenge;
+    if (
+      challenge.state === "ended" ||
+      challenge.state === "timed_out" ||
+      challenge.state === "denied"
+    ) {
+      entry.event = undefined;
+      return;
+    }
+    challenge.state = "ended";
+    if (this.challenges.open.get(challenge.owner) === challenge) {
+      this.challenges.open.delete(challenge.owner);
+    }
+    this.clearChallengeTimer(challenge.start);
   }
 
   private beginChallengeSettlement(inflight: Inflight): void {
@@ -1869,16 +2109,589 @@ class PaymentInterceptor {
     while (!this.challenges.stopped && log.length > 0 && log[0].applied) {
       const entry = log[0];
       const status =
-        entry.kind === "request" ? entry.status : entry.start.status;
+        entry.kind === "request"
+          ? entry.status
+          : entry.kind === "timeout"
+            ? entry.start.status
+            : "ready";
       // A listener may detach, so even non-events wait for their decision's command.
       if (status === "pending" || (entry.event && status === "settling")) break;
       log.shift();
       if (entry.kind === "timeout") {
         const challenge = entry.start.challenge;
-        if (!entry.event || !challenge || challenge.state === "ended") continue;
+        if (
+          !entry.event ||
+          !challenge ||
+          challenge.state === "ended" ||
+          challenge.state === "denied"
+        )
+          continue;
         challenge.state = "timed_out";
       }
-      if (entry.event && status === "ready") this.emit(entry.event);
+      if (
+        entry.kind === "rejection" &&
+        entry.event?.type === "challenge_prompt"
+      ) {
+        const { challenge, interaction } = entry;
+        if (
+          !this.canResolveChallenge(challenge) ||
+          challenge.interaction !== interaction ||
+          interaction?.phase !== "waiting" ||
+          challenge.navigation?.loading ||
+          challenge.navigation?.scheduled ||
+          entry.navigationGeneration !==
+            (challenge.navigation?.generation ?? 0) ||
+          challenge.verification?.requests.size ||
+          entry.networkGeneration !== (challenge.verification?.generation ?? 0)
+        )
+          continue;
+        challenge.interaction = {
+          ...interaction,
+          sessionId: entry.sessionId,
+          contextId: entry.contextId,
+          phase: "code",
+          attempt: 2,
+        };
+        challenge.verification = undefined;
+      }
+      if (
+        entry.kind === "request" &&
+        entry.event?.type === "challenge_ended" &&
+        entry.challenge?.start.status !== "ready"
+      )
+        continue;
+      if (entry.event && status === "ready") {
+        this.emit(entry.event);
+        if (
+          entry.kind === "request" &&
+          entry.event.type === "challenge" &&
+          entry.challenge
+        ) {
+          void this.pollChallenge(entry.challenge);
+        }
+      }
+    }
+  }
+
+  private canResolveChallenge(challenge: PageChallenge): boolean {
+    return (
+      !this.closed &&
+      !this.challenges.stopped &&
+      challenge.state === "open" &&
+      performance.now() < challenge.start.deadline &&
+      this.challenges.open.get(challenge.owner) === challenge &&
+      challenge.interaction !== undefined &&
+      this.sessions.has(challenge.owner) &&
+      this.sessions.has(challenge.start.sessionId)
+    );
+  }
+
+  private async pollChallenge(challenge: PageChallenge): Promise<void> {
+    if (!this.canResolveChallenge(challenge) || !challenge.start.frameId)
+      return;
+    try {
+      const pageOrigin = await readPageOrigin(
+        this.connection,
+        this.sessions,
+        challenge.start.sessionId,
+        topPageSession(this.sessions, challenge.start.sessionId),
+      );
+      if (
+        !this.canResolveChallenge(challenge) ||
+        !pageOrigin ||
+        pageOrigin === challenge.start.documentOrigin
+      )
+        return;
+      const candidates = [
+        this.sessions.get(challenge.start.sessionId)!,
+        ...[...this.sessions.values()].filter(
+          (session) =>
+            session.sessionId !== challenge.start.sessionId &&
+            topPageSession(this.sessions, session.sessionId) ===
+              challenge.owner,
+        ),
+      ];
+      for (const session of candidates) {
+        if (!this.canResolveChallenge(challenge)) return;
+        try {
+          const world = await this.connection.send(
+            "Page.createIsolatedWorld",
+            {
+              frameId: challenge.start.frameId,
+              worldName: challenge.world,
+            },
+            session.sessionId,
+          );
+          if (!this.canResolveChallenge(challenge)) return;
+          if (!isRecord(world) || typeof world.executionContextId !== "number")
+            continue;
+          const contextId = world.executionContextId;
+          const interaction = challenge.interaction!;
+          const navigationGeneration = challenge.navigation?.generation ?? 0;
+          const networkGeneration = challenge.verification?.generation ?? 0;
+          const result = await this.connection.send(
+            "Runtime.evaluate",
+            {
+              expression: challengeFormScript(
+                challenge.start.documentOrigin,
+                interaction.phase === "waiting"
+                  ? interaction.attempt
+                  : undefined,
+                !!(
+                  challenge.navigation?.loading ||
+                  challenge.navigation?.scheduled
+                ),
+                navigationGeneration,
+                !!challenge.verification?.requests.size,
+                networkGeneration,
+              ),
+              contextId,
+              returnByValue: true,
+            },
+            session.sessionId,
+          );
+          if (
+            !this.canResolveChallenge(challenge) ||
+            challenge.interaction !== interaction
+          )
+            return;
+          const kind =
+            isRecord(result) && isRecord(result.result)
+              ? result.result.value
+              : undefined;
+          if (kind !== "app" && kind !== "code" && kind !== "waiting") continue;
+          if (interaction.phase === "submitting") return;
+          if (
+            challenge.navigation?.loading ||
+            challenge.navigation?.scheduled ||
+            navigationGeneration !== (challenge.navigation?.generation ?? 0) ||
+            !!challenge.verification?.requests.size ||
+            networkGeneration !== (challenge.verification?.generation ?? 0)
+          )
+            continue;
+          if (
+            kind === "code" &&
+            interaction.phase === "code" &&
+            interaction.contextId === contextId &&
+            interaction.sessionId === session.sessionId
+          ) {
+            break;
+          } else if (kind === "code") {
+            if (interaction.phase === "waiting") {
+              if (
+                !this.challenges.log.some(
+                  (entry) =>
+                    entry.kind === "rejection" &&
+                    entry.challenge === challenge &&
+                    entry.interaction === interaction,
+                )
+              ) {
+                this.challenges.log.push({
+                  kind: "rejection",
+                  navigationGeneration,
+                  networkGeneration,
+                  sessionId: session.sessionId,
+                  contextId,
+                  challenge,
+                  interaction,
+                  applied: false,
+                });
+                this.advanceChallenges();
+              }
+              return;
+            }
+            const attempt =
+              interaction.phase === "code" ? interaction.attempt : 1;
+            challenge.interaction = {
+              phase: "code",
+              attempt,
+              sessionId: session.sessionId,
+              contextId,
+            };
+            this.emit({
+              ...challenge.start.event!,
+              origin: challenge.start.documentOrigin,
+              type: "challenge_prompt",
+              kind: "code",
+              attempt,
+            });
+          } else if (kind === "app" && interaction.phase === "locating") {
+            challenge.interaction = { phase: "app" };
+            this.emit({
+              ...challenge.start.event!,
+              origin: challenge.start.documentOrigin,
+              type: "challenge_prompt",
+              kind: "app",
+              attempt: 1,
+            });
+          }
+          break;
+        } catch {
+          // Frame navigation invalidates execution contexts; retry until the existing deadline.
+        }
+      }
+    } finally {
+      if (this.canResolveChallenge(challenge)) {
+        challenge.poll = setTimeout(() => {
+          void this.pollChallenge(challenge);
+        }, 100);
+        challenge.poll.unref();
+      }
+    }
+  }
+
+  private async submitChallengeCode(
+    pageId: string,
+    code: string,
+  ): Promise<boolean> {
+    if (
+      typeof code !== "string" ||
+      code.trim().length === 0 ||
+      typeof pageId !== "string"
+    )
+      return false;
+    const challenge = [...this.challenges.open.values()].find(
+      (open) => open.start.pageId === pageId,
+    );
+    if (!challenge || !this.canResolveChallenge(challenge)) return false;
+    const interaction = challenge.interaction;
+    if (
+      interaction?.phase !== "code" ||
+      challenge.navigation?.loading ||
+      challenge.navigation?.scheduled
+    )
+      return false;
+    challenge.interaction = { ...interaction, phase: "submitting" };
+    let invoked = false;
+    let stopCheckpoint: (() => void) | undefined;
+    const pendingBodies = new Set<Promise<unknown>>();
+    let bodyReadFailed = false;
+    const matchesValue = (value: unknown): boolean => {
+      if (!code || (typeof value !== "string" && typeof value !== "number"))
+        return false;
+      const text = String(value);
+      const encoded = Buffer.from(code).toString("base64");
+      const encodedUrl = Buffer.from(code).toString("base64url");
+      return [
+        code,
+        encoded,
+        encoded.replace(/=+$/, ""),
+        encodedUrl,
+        encodedUrl + "=".repeat((4 - (encodedUrl.length % 4)) % 4),
+      ].includes(text);
+    };
+    const containsCode = (
+      value: unknown,
+      url = false,
+      headers?: unknown,
+    ): boolean => {
+      if (typeof value !== "string") return false;
+      if (url) {
+        try {
+          return [...new URL(value).searchParams.values()].some(matchesValue);
+        } catch {
+          return false;
+        }
+      }
+      if (
+        headerValue(headers, "content-type")
+          .split(";")[0]
+          .trim()
+          .toLowerCase() === "application/x-www-form-urlencoded"
+      )
+        return [...new URLSearchParams(value).values()].some(matchesValue);
+      if (value === code) return true;
+      try {
+        const leafMatches = (leaf: unknown): boolean =>
+          matchesValue(leaf) ||
+          (typeof leaf === "object" &&
+            leaf !== null &&
+            Object.values(leaf).some(leafMatches));
+        return leafMatches(JSON.parse(value));
+      } catch {
+        if (value.startsWith("--") && value.includes("\r\n")) {
+          const boundary = value.slice(0, value.indexOf("\r\n"));
+          const delimiter = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return value
+            .split(
+              new RegExp(
+                "\\r\\n(?=" + delimiter + "(?:\\r\\n|--(?:\\r\\n|$)))",
+              ),
+            )
+            .some((part) => {
+              const split = part.indexOf("\r\n\r\n");
+              return (
+                split >= 0 &&
+                /content-disposition:\s*form-data;/i.test(
+                  part.slice(0, split),
+                ) &&
+                matchesValue(part.slice(split + 4))
+              );
+            });
+        }
+        return [...new URLSearchParams(value).values()].some(matchesValue);
+      }
+    };
+    const binding = `__sapiomChallengeEntryReady_${++this.challengeSequence}`;
+    try {
+      encodeURIComponent(code);
+      const pageOrigin = await readPageOrigin(
+        this.connection,
+        this.sessions,
+        challenge.start.sessionId,
+        topPageSession(this.sessions, challenge.start.sessionId),
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (!pageOrigin || pageOrigin === challenge.start.documentOrigin) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      const world = await this.connection.send(
+        "Page.createIsolatedWorld",
+        {
+          frameId: challenge.start.frameId,
+          worldName: challenge.world,
+        },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (
+        !isRecord(world) ||
+        world.executionContextId !== interaction.contextId
+      ) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      if (challenge.navigation?.loading || challenge.navigation?.scheduled) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      await this.connection.send(
+        "Runtime.addBinding",
+        { name: binding, executionContextId: interaction.contextId },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (challenge.navigation?.loading || challenge.navigation?.scheduled) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      challenge.verification = { requests: new Set(), generation: 0 };
+      const navigationGeneration = challenge.navigation?.generation ?? 0;
+      const verification = challenge.verification;
+      stopCheckpoint = this.connection.onEvent((event) => {
+        if (
+          event.method === "Network.requestWillBeSent" &&
+          event.sessionId === interaction.sessionId &&
+          event.params.frameId === challenge.start.frameId &&
+          typeof event.params.requestId === "string" &&
+          isRecord(event.params.request)
+        ) {
+          const request = event.params.request;
+          if (
+            containsCode(request.url, true) ||
+            containsCode(request.postData, false, request.headers)
+          )
+            verification.triggered = true;
+          else if (
+            request.postData === undefined &&
+            request.hasPostData === true
+          ) {
+            const body = this.connection
+              .send(
+                "Network.getRequestPostData",
+                { requestId: event.params.requestId },
+                interaction.sessionId,
+              )
+              .then((result) => {
+                if (
+                  isRecord(result) &&
+                  containsCode(result.postData, false, request.headers)
+                )
+                  verification.triggered = true;
+              })
+              .catch(() => {
+                bodyReadFailed = true;
+              });
+            pendingBodies.add(body);
+            void body.finally(() => pendingBodies.delete(body));
+          }
+          return;
+        }
+        if (
+          event.method !== "Runtime.bindingCalled" ||
+          event.sessionId !== interaction.sessionId ||
+          event.params.executionContextId !== interaction.contextId ||
+          event.params.name !== binding
+        )
+          return;
+        void (async () => {
+          while (pendingBodies.size) await Promise.all([...pendingBodies]);
+          if (!code) return;
+          const safe =
+            !bodyReadFailed &&
+            this.canResolveChallenge(challenge) &&
+            challenge.interaction?.phase === "submitting" &&
+            challenge.interaction.contextId === interaction.contextId &&
+            !challenge.verification?.triggered &&
+            !challenge.navigation?.loading &&
+            !challenge.navigation?.scheduled &&
+            navigationGeneration === (challenge.navigation?.generation ?? 0);
+          await this.connection
+            .send(
+              "Runtime.evaluate",
+              {
+                expression: `globalThis.__sapiomChallengeForm?.entryReady?.(${safe})`,
+                contextId: interaction.contextId,
+                returnByValue: true,
+              },
+              interaction.sessionId,
+            )
+            .catch(() => {});
+        })().catch(() => {});
+      });
+      const browserClock = await this.connection.send(
+        "Runtime.evaluate",
+        {
+          expression: "performance.now()",
+          contextId: interaction.contextId,
+          returnByValue: true,
+        },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      if (
+        !isRecord(browserClock) ||
+        !isRecord(browserClock.result) ||
+        typeof browserClock.result.value !== "number" ||
+        !Number.isFinite(browserClock.result.value) ||
+        challenge.navigation?.loading ||
+        challenge.navigation?.scheduled
+      ) {
+        challenge.interaction = interaction;
+        return false;
+      }
+      const browserDeadline =
+        browserClock.result.value +
+        challenge.start.deadline -
+        performance.now();
+      invoked = true;
+      const result = await this.connection.send(
+        "Runtime.callFunctionOn",
+        {
+          functionDeclaration: `async function(code, origin, binding, deadline) {
+          if (location.origin !== origin || document.readyState !== "complete") return false;
+          const form = globalThis.__sapiomChallengeForm;
+          if (!form || !form.ready()) return false;
+          let input = form.input;
+          const canEnter = (element) => element.type !== "number" || !/[^0-9]/.test(code);
+          if (!canEnter(input)) return false;
+          delete form.responseSince;
+          let submitted = false;
+          let triggered = false;
+          const onSubmit = () => { submitted = true; };
+          const checkpoint = async () => {
+            await Promise.resolve();
+            if (typeof requestAnimationFrame === "function") {
+              await new Promise(resolve => {
+                const timer = setTimeout(resolve, 50);
+                requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+              });
+            }
+            const safe = await new Promise(resolve => {
+              const timer = typeof setTimeout === "function" ? setTimeout(() => resolve(false), 1000) : undefined;
+              const requestedAt = performance.now();
+              form.entryReady = (safe) => { if (timer !== undefined) clearTimeout(timer); resolve(safe && performance.now() - requestedAt <= ${CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS}); };
+              globalThis[binding]("");
+            });
+            delete form.entryReady;
+            if (!safe || submitted) triggered = true;
+            return !triggered;
+          };
+          const enter = async (element) => {
+            if (performance.now() >= deadline) return false;
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, code);
+            element.dispatchEvent(new Event("input", { bubbles: true }));
+            element.dispatchEvent(new Event("change", { bubbles: true }));
+            await new Promise(resolve => setTimeout(resolve, ${CHALLENGE_ENTRY_DEBOUNCE_MS}));
+            return true;
+          };
+          document.addEventListener?.("submit", onSubmit, true);
+          try {
+            if (!await checkpoint()) return false;
+            if (!form.ready() || form.input !== input) return false;
+            if (!await enter(input)) return false;
+            if (!await checkpoint()) return;
+            if (!form.ready()) return false;
+            if (form.input !== input) {
+              input = form.input;
+              if (!canEnter(input)) return false;
+              if (!await enter(input)) return false;
+              if (!await checkpoint()) return;
+              if (!form.ready() || form.input !== input) return false;
+            }
+            if (form.submit.disabled || form.submit.matches?.(":disabled") ||
+                form.submit.isConnected === false || input.isConnected === false ||
+                ("form" in form.submit && form.submit.form !== input.form)) return false;
+            const submit = form.submit;
+            const valid = input.form.noValidate || submit.formNoValidate || input.form.checkValidity();
+            if (!await checkpoint()) return;
+            if (!valid) return false;
+            if (!form.ready() || form.input !== input || form.submit !== submit ||
+                submit.disabled || submit.matches?.(":disabled") ||
+                submit.isConnected === false || input.isConnected === false ||
+                ("form" in submit && submit.form !== input.form)) return false;
+            if (!input.form.noValidate && !submit.formNoValidate &&
+                Array.from(input.form.elements).some(control => control.willValidate && !control.validity.valid)) return;
+            if (performance.now() >= deadline) return false;
+            submit.click();
+            return true;
+          } finally {
+            document.removeEventListener?.("submit", onSubmit, true);
+          }
+        }`,
+          executionContextId: interaction.contextId,
+          arguments: [
+            { value: code },
+            { value: challenge.start.documentOrigin },
+            { value: binding },
+            { value: browserDeadline },
+          ],
+          returnByValue: true,
+          awaitPromise: true,
+        },
+        interaction.sessionId,
+      );
+      if (!this.canResolveChallenge(challenge)) return false;
+      let value =
+        isRecord(result) && isRecord(result.result)
+          ? result.result.value
+          : undefined;
+      if (
+        value === false &&
+        (challenge.verification?.triggered ||
+          navigationGeneration !== (challenge.navigation?.generation ?? 0))
+      )
+        value = undefined;
+      challenge.interaction = {
+        ...interaction,
+        phase: value === false ? "code" : "waiting",
+      };
+      if (value === false) challenge.verification = undefined;
+      return value === true;
+    } catch {
+      if (this.canResolveChallenge(challenge)) {
+        challenge.interaction = invoked
+          ? { ...interaction, phase: "waiting" }
+          : interaction;
+      }
+      return false;
+    } finally {
+      stopCheckpoint?.();
+      code = "";
+      await this.connection
+        .send("Runtime.removeBinding", { name: binding }, interaction.sessionId)
+        .catch(() => {});
     }
   }
 
@@ -2075,7 +2888,10 @@ class PaymentInterceptor {
     this.challenges.stopped = true;
     for (const timer of this.challenges.timers) clearTimeout(timer);
     this.challenges.timers.clear();
+    for (const challenge of this.challenges.open.values())
+      clearTimeout(challenge.poll);
     this.challenges.open.clear();
+    this.frameNavigation.clear();
     this.challenges.log.length = 0;
     if (this.backlog)
       this.backlog = this.backlog.filter((event) => !("origin" in event));
@@ -2143,6 +2959,79 @@ class PaymentInterceptor {
       // A listener must not break interception.
     }
   }
+}
+
+const CHALLENGE_ENTRY_DEBOUNCE_MS = 800;
+const CHALLENGE_ENTRY_AUTHORIZATION_MAX_AGE_MS = 500;
+const CHALLENGE_APP_SETTLE_MS = 2000;
+
+function challengeFormScript(
+  origin: string,
+  waitingAttempt: 1 | 2 | undefined,
+  navigationPending: boolean,
+  navigationGeneration: number,
+  networkPending: boolean,
+  networkGeneration: number,
+): string {
+  return `(() => {
+    if (location.origin !== ${JSON.stringify(origin)}) return;
+    const state = globalThis.__sapiomChallengeForm ??= {};
+    if (state.navigationGeneration !== ${navigationGeneration}) {
+      state.navigationGeneration = ${navigationGeneration};
+      delete state.noCodeSince;
+    }
+    if (document.readyState !== "complete" || !document.body?.firstElementChild || ${navigationPending}) {
+      delete state.noCodeSince;
+      delete state.responseSince;
+    }
+    if (!document.body?.firstElementChild) return;
+    const app = () => {
+      if (document.readyState !== "complete" || ${navigationPending}) return;
+      state.noCodeSince ??= performance.now();
+      return performance.now() - state.noCodeSince >= ${CHALLENGE_APP_SETTLE_MS} ? "app" : undefined;
+    };
+    const visible = (element) => {
+      if (![...element.getClientRects()].some(rect => rect.width > 0 && rect.height > 0) || getComputedStyle(element).visibility !== "visible") return false;
+      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement) {
+        if (getComputedStyle(ancestor).opacity === "0") return false;
+      }
+      return true;
+    };
+    state.inspect = () => {
+      const inputs = [...document.querySelectorAll("input")].filter((input) =>
+        ["text", "password", "tel", "number"].includes(input.type) && visible(input) && !input.disabled && !input.matches?.(":disabled"));
+      if (inputs.length !== 1) return app();
+      const input = inputs[0];
+      const form = input.form;
+      if (!form) return app();
+      delete state.noCodeSince;
+      state.input = input;
+      return "code";
+    };
+    state.ready = () => {
+      if (state.inspect() !== "code") return false;
+      const submits = [...state.input.form.elements].filter((button) =>
+        button.type === "submit" && visible(button) &&
+        ![button.textContent, button.value, button.getAttribute?.("aria-label")].some((label) =>
+          /resend|send\\s+again|new\\s+code|cancel|back|another\\s+method|other\\s+method|try\\s+another\\s+way/i.test(label ?? "")));
+      if (submits.length !== 1) return false;
+      state.submit = submits[0];
+      return true;
+    };
+    const kind = state.inspect();
+    if (!${waitingAttempt ?? 0}) return kind;
+    const responseKey = "${waitingAttempt}:${navigationGeneration}:${networkGeneration}";
+    if (state.responseKey !== responseKey) {
+      state.responseKey = responseKey;
+      delete state.responseSince;
+    }
+    if (kind !== "code" || !state.ready() || state.submit.disabled || state.submit.matches?.(":disabled") || document.readyState !== "complete" || ${navigationPending} || ${networkPending}) {
+      delete state.responseSince;
+      return "waiting";
+    }
+    state.responseSince ??= performance.now();
+    return performance.now() - state.responseSince >= ${CHALLENGE_APP_SETTLE_MS} ? "code" : "waiting";
+  })()`;
 }
 
 /**
@@ -2610,6 +3499,7 @@ function parsePaused(
       url: typeof request.url === "string" ? request.url : "",
       method: typeof request.method === "string" ? request.method : "GET",
       headers: request.headers,
+      ...(typeof value.frameId === "string" ? { frameId: value.frameId } : {}),
       postData:
         typeof request.postData === "string" ? request.postData : undefined,
       hasPostData: request.hasPostData === true,
