@@ -9,7 +9,7 @@ const mockFetch = jest.fn();
 global.fetch = mockFetch as any;
 
 const json = (status = 200, headers: Record<string, string> = {}) =>
-  new Response(status === 200 ? '{"ok":true}' : null, {
+  new Response(status === 200 ? '{}' : null, {
     status,
     headers: { "content-type": "application/json", ...headers },
   });

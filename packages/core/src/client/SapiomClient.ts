@@ -125,8 +125,10 @@ export class SapiomClient {
     });
 
     this.vaultHttpClient = new HttpClient({
-      baseURL:
-        config.vaultBaseURL ?? this.resolveVaultBaseURL(config.servicesDomain),
+      baseURL: this.resolveVaultBaseURL(
+        config.servicesDomain,
+        config.vaultBaseURL,
+      ),
       timeout: config.timeout || 30000,
       headers: {
         "Content-Type": "application/json",
@@ -184,7 +186,20 @@ export class SapiomClient {
     return this.httpClient.request<T>(config);
   }
 
-  private resolveVaultBaseURL(servicesDomain?: string): string {
+  private resolveVaultBaseURL(
+    servicesDomain?: string,
+    vaultBaseURL?: string,
+  ): string {
+    if (vaultBaseURL !== undefined) {
+      try {
+        const url = new URL(vaultBaseURL);
+        if (url.protocol === "http:" || url.protocol === "https:")
+          return url.toString();
+      } catch {
+        /* Report configuration errors without echoing potential credentials. */
+      }
+      throw new Error("vaultBaseURL must be an absolute http(s) URL");
+    }
     const domain = servicesDomain || DEFAULT_SERVICES_DOMAIN;
 
     if (domain.includes("://")) {
