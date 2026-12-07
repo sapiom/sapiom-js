@@ -1,3 +1,9 @@
+import { isRecord } from "./guards.js";
+import {
+  prepareOrderScreenshot,
+  MAX_SCREENSHOT_BYTES,
+  type OrderScreenshot,
+} from "./order-screenshot.js";
 import {
   assertCredentialMayTravel,
   credentialFetch,
@@ -57,10 +63,14 @@ const ROUTER_STATUS = new Set([502, 503, 504]);
 
 export class RelayHttpError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly code?: string;
+  readonly retryable?: boolean;
+  constructor(status: number, code?: string, retryable?: boolean) {
     super(`Payment relay failed (HTTP ${status})`);
     this.name = "RelayHttpError";
     this.status = status;
+    if (code !== undefined) this.code = code;
+    if (retryable !== undefined) this.retryable = retryable;
   }
 }
 
@@ -152,17 +162,18 @@ async function discardBody(response: Response): Promise<void> {
 type HttpConfig = ReturnType<typeof requireHttpOptions>;
 
 /**
- * POSTs JSON under the transaction's payment path and returns the 2xx body
+ * POSTs JSON under the transaction path and returns the 2xx body
  * text. With `readErrorBody`, a non-2xx, non-redirect body is returned too.
  */
-async function postPayment(
+async function postTransaction(
   config: HttpConfig,
   path: string,
   payload: unknown,
   signal: AbortSignal | undefined,
   readErrorBody = false,
+  redirectError?: (status: number) => Error,
 ): Promise<{ status: number; text: string }> {
-  const url = `${config.baseUrl}/v1/transactions/${encodeURIComponent(config.transactionId)}/payment/${path}`;
+  const url = `${config.baseUrl}/v1/transactions/${encodeURIComponent(config.transactionId)}/${path}`;
   let response: Response;
   try {
     response = await credentialFetch(
@@ -188,7 +199,12 @@ async function postPayment(
   const ok = response.status >= 200 && response.status < 300;
   if (redirect || (!ok && !readErrorBody)) {
     await discardBody(response);
-    if (redirect) throw new Error("Payment relay refused a redirect");
+    if (redirect) {
+      throw (
+        redirectError?.(response.status) ??
+        new Error("Payment relay refused a redirect")
+      );
+    }
     throw new RelayHttpError(response.status);
   }
   try {
@@ -202,9 +218,9 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
   const config = requireHttpOptions(options);
   return {
     async relay(request, call) {
-      const { status, text } = await postPayment(
+      const { status, text } = await postTransaction(
         config,
-        "relay",
+        "payment/relay",
         request,
         call?.signal,
       );
@@ -224,9 +240,9 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
       throw new Error(`Payment relay failed (HTTP ${status})`);
     },
     async adyenResult(request, call) {
-      const { status, text } = await postPayment(
+      const { status, text } = await postTransaction(
         config,
-        "adyen/result",
+        "payment/adyen/result",
         {
           injectionRef: request.injectionRef,
           resultCode: request.resultCode,
@@ -251,4 +267,207 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
       return parseAdyenResultResponse(parsed);
     },
   };
+}
+
+export interface OrderCharged {
+  amount: string;
+  currency: string;
+}
+
+export interface ReportOrderResult {
+  status: "placed" | "not_placed";
+  orderNumber: string | null;
+  charged:
+    | (OrderCharged & {
+        matchesPaymentCurrency: boolean;
+        exceedsAuthorized: boolean | null;
+      })
+    | null;
+  screenshot: {
+    contentType: "image/png" | "image/jpeg";
+    bytes: number;
+    sha256: string;
+  } | null;
+  reportedAt: string;
+}
+
+export type ReportOrderOptions = HttpRelayOptions &
+  RelayCallOptions & {
+    screenshot?: OrderScreenshot;
+  } & (
+    | { status: "placed"; orderNumber: string; charged?: OrderCharged }
+    | { status: "not_placed"; orderNumber?: string; charged?: never }
+  );
+
+function validOrderNumber(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.trim().length <= 128 &&
+    !/\0|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(
+      value,
+    )
+  );
+}
+
+function validCharged(value: unknown): value is OrderCharged {
+  return (
+    isRecord(value) &&
+    typeof value.amount === "string" &&
+    /^\d{1,12}(\.\d{1,4})?$/.test(value.amount) &&
+    Number(value.amount) > 0 &&
+    typeof value.currency === "string" &&
+    /^[A-Z]{3}$/.test(value.currency)
+  );
+}
+
+function parseOrderResult(value: unknown): ReportOrderResult {
+  const invalid = () =>
+    new TypeError("Order report returned an invalid response");
+  if (!isRecord(value) || !isRecord(value.order)) throw invalid();
+  const { status, orderNumber, charged, screenshot, reportedAt } = value.order;
+  if (
+    (status !== "placed" && status !== "not_placed") ||
+    !(orderNumber === null || validOrderNumber(orderNumber)) ||
+    (status === "placed" &&
+      (orderNumber === null || orderNumber.trim() === "")) ||
+    typeof reportedAt !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      reportedAt,
+    ) ||
+    !Number.isFinite(Date.parse(reportedAt))
+  )
+    throw invalid();
+  let parsedCharged: ReportOrderResult["charged"] = null;
+  if (charged !== null) {
+    if (
+      !validCharged(charged) ||
+      !isRecord(charged) ||
+      status !== "placed" ||
+      typeof charged.matchesPaymentCurrency !== "boolean" ||
+      (charged.matchesPaymentCurrency
+        ? typeof charged.exceedsAuthorized !== "boolean"
+        : charged.exceedsAuthorized !== null)
+    )
+      throw invalid();
+    parsedCharged = {
+      amount: charged.amount,
+      currency: charged.currency,
+      matchesPaymentCurrency: charged.matchesPaymentCurrency,
+      exceedsAuthorized: charged.exceedsAuthorized as boolean | null,
+    };
+  }
+  let parsedScreenshot: ReportOrderResult["screenshot"] = null;
+  if (screenshot !== null) {
+    if (
+      !isRecord(screenshot) ||
+      (screenshot.contentType !== "image/png" &&
+        screenshot.contentType !== "image/jpeg") ||
+      typeof screenshot.bytes !== "number" ||
+      !Number.isInteger(screenshot.bytes) ||
+      screenshot.bytes <= 0 ||
+      screenshot.bytes > MAX_SCREENSHOT_BYTES ||
+      typeof screenshot.sha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(screenshot.sha256)
+    )
+      throw invalid();
+    parsedScreenshot = {
+      contentType: screenshot.contentType,
+      bytes: screenshot.bytes,
+      sha256: screenshot.sha256,
+    };
+  }
+  return {
+    status,
+    orderNumber,
+    charged: parsedCharged,
+    screenshot: parsedScreenshot,
+    reportedAt,
+  };
+}
+
+/** Reports a known merchant order status. Pass a signal to bound the HTTP call. */
+export async function reportOrder(
+  options: ReportOrderOptions,
+): Promise<ReportOrderResult> {
+  if (!isRecord(options)) throw new TypeError("Invalid order report");
+  const {
+    status: orderStatus,
+    orderNumber,
+    charged: chargedInput,
+    screenshot: screenshotInput,
+    transactionId,
+    baseUrl,
+    apiKey,
+    fetchImpl,
+    signal,
+  } = options;
+  const charged = chargedInput && {
+    amount: chargedInput.amount,
+    currency: chargedInput.currency,
+  };
+  const screenshotOptions = isRecord(screenshotInput)
+    ? "page" in screenshotInput
+      ? { page: screenshotInput.page, sessionId: screenshotInput.sessionId }
+      : { contentType: screenshotInput.contentType, data: screenshotInput.data }
+    : screenshotInput;
+  if (
+    (orderStatus !== "placed" && orderStatus !== "not_placed") ||
+    (orderNumber !== undefined && !validOrderNumber(orderNumber)) ||
+    (orderStatus === "placed" &&
+      (!validOrderNumber(orderNumber) || !orderNumber.trim())) ||
+    (charged !== undefined &&
+      (orderStatus !== "placed" || !validCharged(charged)))
+  )
+    throw new TypeError("Invalid order report");
+  const config = requireHttpOptions({
+    baseUrl,
+    apiKey,
+    transactionId,
+    fetchImpl,
+  });
+  const screenshot =
+    screenshotOptions === undefined
+      ? undefined
+      : await prepareOrderScreenshot(screenshotOptions);
+  const { status, text } = await postTransaction(
+    config,
+    "order",
+    {
+      status: orderStatus,
+      ...(orderNumber !== undefined ? { orderNumber: orderNumber.trim() } : {}),
+      ...(charged !== undefined
+        ? {
+            charged: {
+              amount: charged.amount,
+              currency: charged.currency,
+            },
+          }
+        : {}),
+      ...(screenshot !== undefined ? { screenshot } : {}),
+    },
+    signal,
+    true,
+    (status) => new RelayHttpError(status, "unrecognized"),
+  );
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Response text can contain credentials and must not reach errors.
+  }
+  if (status !== 200) {
+    const code = isRecord(parsed) ? parsed.code : undefined;
+    throw new RelayHttpError(
+      status,
+      typeof code === "string" &&
+        code.length <= 48 &&
+        (/^[a-z]+(_[a-z]+)*$/.test(code) || /^[A-Z]+(_[A-Z]+)*$/.test(code))
+        ? code.toLowerCase()
+        : "unrecognized",
+      isRecord(parsed) && typeof parsed.retryable === "boolean"
+        ? parsed.retryable
+        : undefined,
+    );
+  }
+  return parseOrderResult(parsed);
 }
