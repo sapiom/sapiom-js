@@ -23,6 +23,7 @@ export type {
   AdyenResultCode,
   AdyenResultRequest,
   AdyenResultResponse,
+  HandoverReport,
   RelayRequest,
   RelayResponse,
 } from "./contract.js";

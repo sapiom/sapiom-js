@@ -30,6 +30,7 @@ import {
   type HeldPlaceholder,
 } from "./detect.js";
 import { isRecord } from "./guards.js";
+import { HandoverEvidence } from "./handover-report.js";
 import { silentLogger, type PayLogger } from "./logger.js";
 import {
   isRelayTimeout,
@@ -38,6 +39,7 @@ import {
   RelayTimeoutError,
   type PaymentRelay,
 } from "./relay.js";
+import { TYPED_BINDING, typedWatchScript } from "./typed-watch.js";
 
 export interface AttachOptions {
   relay: PaymentRelay;
@@ -173,7 +175,15 @@ export type InterceptorEvent =
        */
       message?: string;
     }
-  | { type: "failed"; url: string; reason: FailureReason };
+  | { type: "failed"; url: string; reason: FailureReason }
+  /**
+   * Emitted by `detach()` when the placeholder number was typed into a field
+   * and no request was held during the attach, as when a processor's script
+   * encrypts the card in the page. `url` is the origin of the frame it was
+   * typed in; `reported` is true when the backend answered the report, also
+   * when it already had one for this placeholder.
+   */
+  | { type: "not_sent"; url: string; reported: boolean };
 
 type PublicRefusal = Omit<
   Extract<InterceptorEvent, { type: "refused" }>,
@@ -577,6 +587,7 @@ class PaymentInterceptor {
   private readonly watchedSessions = new Map<string, Promise<void>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
+  private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
   private readonly logger: PayLogger;
@@ -850,7 +861,7 @@ class PaymentInterceptor {
     waitingForDebugger: boolean,
   ): Promise<void> {
     const { sessionId } = session;
-    const script = adyenBlobWatchScript();
+    const script = adyenBlobWatchScript() + typedWatchScript(this.number);
     // Runtime.enable reports existing documents' main-world contexts,
     // including same-target frames that Page's new-document hook cannot reach
     // retroactively. Each gives the frame to open a watch world in.
@@ -891,6 +902,15 @@ class PaymentInterceptor {
         this.connection.send(
           "Runtime.addBinding",
           { name: ADYEN_BLOB_BINDING, executionContextName: ADYEN_WATCH_WORLD },
+          sessionId,
+        ),
+        "Runtime.addBinding",
+        session,
+      );
+      await this.swallowStep(
+        this.connection.send(
+          "Runtime.addBinding",
+          { name: TYPED_BINDING, executionContextName: ADYEN_WATCH_WORLD },
           sessionId,
         ),
         "Runtime.addBinding",
@@ -966,10 +986,23 @@ class PaymentInterceptor {
 
   private onBindingCalled(event: CdpEvent): void {
     if (!isRecord(event.params)) return;
-    if (event.params.name !== ADYEN_BLOB_BINDING) return;
+    const typed = event.params.name === TYPED_BINDING;
+    if (!typed && event.params.name !== ADYEN_BLOB_BINDING) return;
     const contextId = event.params.executionContextId;
     if (typeof contextId !== "number") return;
     if (!this.watchContexts.get(event.sessionId ?? "")?.has(contextId)) return;
+    if (typed) {
+      const session = this.sessions.get(event.sessionId ?? "");
+      if (session) {
+        this.handover.noteTyped(
+          this.connection,
+          session,
+          contextId,
+          this.sessions.values(),
+        );
+      }
+      return;
+    }
     const observed = hashObservedBlob(event.params.payload);
     if (!observed) return;
     const page = this.pageOf(event.sessionId ?? "");
@@ -1147,6 +1180,7 @@ class PaymentInterceptor {
   }
 
   private onPaused(event: CdpEvent): void {
+    this.handover.noteRequest(event.params);
     const sessionId = event.sessionId;
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
@@ -1277,6 +1311,7 @@ class PaymentInterceptor {
     }
     if (this.closed) return { action: "fail", reason: "detached" };
     const targetType = this.sessions.get(entry.sessionId)?.type ?? "";
+    this.handover.held = true;
     this.emit({
       type: "paused",
       url: request.url,
@@ -2923,6 +2958,13 @@ class PaymentInterceptor {
         flatten: true,
       })
       .catch(() => {});
+    const notSent = await this.handover.report(
+      this.options.relay,
+      this.options.placeholder.injectionRef,
+      this.sessions.values(),
+      this.attemptTimeoutMs,
+    );
+    if (notSent) this.emit(notSent);
     this.connection.close();
   }
 

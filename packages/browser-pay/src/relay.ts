@@ -14,9 +14,11 @@ import {
 import {
   adyenResultRefusal,
   parseAdyenResultResponse,
+  parseHandoverReportResponse,
   parseRelayResponse,
   type AdyenResultRequest,
   type AdyenResultResponse,
+  type HandoverReport,
   type RelayRequest,
   type RelayResponse,
 } from "./contract.js";
@@ -39,6 +41,15 @@ export interface PaymentRelay {
     request: AdyenResultRequest,
     options?: RelayCallOptions,
   ): Promise<AdyenResultResponse>;
+  /**
+   * Tells the backend the placeholder number was typed and no request carried
+   * it, with the hosts that identify the checkout's processor. A relay
+   * without this method reports nothing.
+   */
+  handoverReport?(
+    report: HandoverReport,
+    options?: RelayCallOptions,
+  ): Promise<{ recorded: boolean }>;
 }
 
 export interface HttpRelayOptions {
@@ -265,6 +276,28 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
         throw new RelayHttpError(status);
       }
       return parseAdyenResultResponse(parsed);
+    },
+    async handoverReport(report, call) {
+      const { text } = await postPayment(
+        config,
+        "handover-report",
+        {
+          injectionRef: report.injectionRef,
+          reason: report.reason,
+          typedFrameHost: report.typedFrameHost,
+          frameHosts: report.frameHosts,
+          scriptHosts: report.scriptHosts,
+          sdkVersion: report.sdkVersion,
+        },
+        call?.signal,
+      );
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        // The thrown error must not include the response text.
+      }
+      return parseHandoverReportResponse(parsed);
     },
   };
 }

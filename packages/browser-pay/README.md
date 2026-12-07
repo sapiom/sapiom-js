@@ -133,6 +133,29 @@ A late `placed` report changes it to paid.
 Never retry Place order on silence. Check the merchant's order history and stop for the human.
 The former `outcome` and `merchantOrderRef` names were unreleased and have no aliases.
 
+## A typed placeholder that no request carried
+
+Some processors' scripts encrypt the card in the page, so no request holds the placeholder and nothing is relayed. The SDK cannot pay at such a checkout. It reports the outcome. In the isolated world `sapiom-adyen-watch`, a second script listens for `input` and `change` events and compares each field's digits with the placeholder number's. The comparison runs in the page: on the first match the script calls its binding with a fixed string, and a field's value never crosses CDP. A field in a closed shadow root or drawn on a canvas is not seen.
+
+When the number was typed and no request was held during the attach (no `paused` event), `detach()` calls the optional `PaymentRelay.handoverReport` before it closes the connection, waits at most 5 seconds (`attemptTimeoutMs` when that is shorter), and emits `{ type: "not_sent", url, reported }`. `url` is the origin of the frame the number was typed in. `reported` is `true` when the call resolved, also when the backend already had a report for the placeholder. It is `false` when the call failed or timed out, when the relay has no `handoverReport`, when no host could be named, and when the typed frame's own host is one the report leaves out. Nothing else about `detach()` changes, and one attach reports at most once. A process that exits without calling `detach()` reports nothing.
+
+`httpPaymentRelay` sends the report as `POST /v1/transactions/{transactionId}/payment/handover-report` with `x-api-key`. A backend without the endpoint answers 404, which gives `reported: false`.
+
+```json
+{
+  "injectionRef": "550e8400-e29b-41d4-a716-446655440000",
+  "reason": "placeholder_not_sent",
+  "typedFrameHost": "pay.processor.example",
+  "frameHosts": ["shop.example", "pay.processor.example"],
+  "scriptHosts": ["js.processor.example", "cdn.shop.example"],
+  "sdkVersion": "0.10.0"
+}
+```
+
+Every host is a lowercase hostname, with no scheme, port, path or query. `typedFrameHost` is the frame the number was first typed in, read from that frame, or from its target's URL when the frame has no http(s) origin, or the first of `frameHosts` when neither names a host. `frameHosts` holds at most 16 hosts: the pages and iframes attached when the number was typed, then those attached at `detach()`, pages first. An iframe that shares its page's CDP target is not listed. `scriptHosts` holds at most 48: the hosts of script requests paused since attach. A host is left out when it is longer than 128 characters, has a character outside `a-z`, `0-9`, `.` and `-`, or holds 13 or more digits in a row once `.` and `-` are removed. The answer is `{ "recorded": true }`, or `{ "recorded": false }` when the placeholder already had a report.
+
+The report says the number was typed and no request was held. A checkout abandoned after typing, and a card sent over a WebSocket or from a worker, report the same as a card encrypted in the page.
+
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:
@@ -259,7 +282,7 @@ const handle = await attachInterceptor(cdpUrl, {
 
 On `checkout_mismatch` the card was paid from a checkout page other than the purchase's, and nothing was sent. Do not retry the payment on that page. Cancel the purchase, and create a new one under a new idempotency key only if the cancel result's `nextAction` says to. If the cancel times out, reports `change_unconfirmed`, leaves the checkout open or its `nextAction` is for a person (`actor: human`), stop: do not repeat the cancel, create another purchase or pay, and tell the user the outcome is unconfirmed. A person resolves it with the merchant, keeping the cancel request and its idempotency key. At a password-protected store, Shopify sends a browser without the store's password cookie to `/password`, and reopening `continueUrl` then opens a new, empty checkout. Enter the store password before opening the new purchase's `continueUrl`.
 
-The relay records every request it is asked to send (host, path, header names, the body's shape and where the card fields were, never a value). It refuses `destination_not_allowed` for a URL that isn't https to a public host or a method other than POST, and `card_fields_invalid` when the placeholder's number isn't in the body exactly once, a card field can't be told apart from another holding the same value, or a card number shows up in the URL or headers. A form that encrypts card fields in the page never shows the placeholder, so it can't be relayed this way; Adyen secured fields use the `adyen-checkout` profile instead (see above). A provider may decline a card sent from the card vault's servers rather than the user's browser.
+The relay records every request it is asked to send (host, path, header names, the body's shape and where the card fields were, never a value). It refuses `destination_not_allowed` for a URL that isn't https to a public host or a method other than POST, and `card_fields_invalid` when the placeholder's number isn't in the body exactly once, a card field can't be told apart from another holding the same value, or a card number shows up in the URL or headers. A form that encrypts card fields in the page never shows the placeholder, so it can't be relayed this way; Adyen secured fields use the `adyen-checkout` profile instead (see above), and any other is reported at `detach()` as `not_sent`. A provider may decline a card sent from the card vault's servers rather than the user's browser.
 
 `baseUrl` must be https, or plain http to a loopback host (`localhost`, `*.localhost`, `127.0.0.1`, `[::1]`). Any other `http://` URL makes `httpPaymentRelay` throw a `CredentialChannelError` before a request is sent. On a trusted private network, set `SAPIOM_ALLOW_INSECURE_HTTP=1`. Redirects from the relay are always refused.
 
@@ -277,6 +300,6 @@ Captcha widgets, extension pages, and workers are not paused. A blank iframe, in
 
 Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` runs on each child session before it is resumed. An iframe that already exists is attached before `attachInterceptor` resolves. A paused request whose CDP session was never attached is failed.
 
-`detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check.
+`detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check, and the SDK cannot pay through them. When the placeholder number was typed and no request was held, `detach()` reports that outcome and emits `not_sent` (see [A typed placeholder that no request carried](#a-typed-placeholder-that-no-request-carried)).
 
 `examples/attach.ts` is the agent-side script. It is not published.
