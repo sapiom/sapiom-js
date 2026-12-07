@@ -206,6 +206,10 @@ Refusal, nothing forwarded. `retryable`, `requestId` and `message` are optional.
 - `stale_generation`
 - `checkout_mismatch`
 
+### Checkouts that send the card more than once
+
+Some checkouts send the card to their processor in more than one request, for example one when the buyer continues past the card form and another when the buyer places the order. The interceptor keeps no count of sends: every held request is posted to the relay under its own idempotency key, and the relay alone decides whether a later one is sent. One it does not send is refused with `already_relayed`, and only that request fails; an earlier request the relay answered stays fulfilled.
+
 ### Refusal event
 
 On the `refused` event, a reason passes through when it matches `/^[a-z]+(_[a-z]+)*$/` and is at most 48 characters. The SDK replaces every other reason with `unrecognized`. `httpPaymentRelay().relay()` still returns the reason, `requestId` and `message` the relay sent, after it drops a non-boolean `retryable`, a `requestId` or `message` that is empty or not a string, and any other key.
