@@ -87,6 +87,30 @@ describe("Vault retries over real HTTP sockets", () => {
     },
   );
 
+  it("does not replay a write after an interrupted JSON 429", async () => {
+    server.on("request", (_req, res) => {
+      calls++;
+      res.writeHead(429, { "content-type": "application/json" });
+      res.write('{"message":');
+      setTimeout(() => res.destroy(), 20);
+    });
+    await expect(
+      vault.set("ref", "key", { value: "value" }),
+    ).rejects.toMatchObject({ status: 429 });
+    expect(calls).toBe(1);
+  });
+
+  it("returns null for a missing secret with an interrupted JSON 404", async () => {
+    server.on("request", (_req, res) => {
+      calls++;
+      res.writeHead(404, { "content-type": "application/json" });
+      res.write('{"message":');
+      setTimeout(() => res.destroy(), 20);
+    });
+    await expect(vault.get("ref", "key")).resolves.toBeNull();
+    expect(calls).toBe(1);
+  });
+
   it("cancels a native fetch body read and does not retry it", async () => {
     const controller = new AbortController();
     server.on("request", (_req, res) => {

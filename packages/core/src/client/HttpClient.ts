@@ -281,6 +281,9 @@ export class HttpClient {
         throw new HttpTimeoutError(timeout, responseStatus);
       }
       if (error?.name === "TypeError" && responseStatus !== undefined) {
+        if (responseStatus >= 400 && responseStatus < 500) {
+          throw new HttpResponseError(responseStatus, {});
+        }
         throw new HttpBodyError(error.message, responseStatus);
       }
       throw error;
