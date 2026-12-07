@@ -362,7 +362,9 @@ Vault reads (`get`, `getAll`, and `getMany`) retry transient server errors,
 network failures, and read timeouts for up to **120 seconds total** by default.
 The budget includes response-body reads and exponential backoff with jitter,
 capped at five seconds between attempts. Authentication and other 4xx responses
-are not retried. Writes and non-Vault requests retain their existing retry policy.
+are not retried. Writes and non-Vault requests retain their existing retry policy. A cut-off
+successful response body now throws instead of resolving an empty object;
+the generic policy does not replay that response.
 
 ```typescript
 const client = new SapiomClient({

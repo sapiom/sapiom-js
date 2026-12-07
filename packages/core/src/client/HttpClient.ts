@@ -183,7 +183,7 @@ export class HttpClient {
         if (attempt < maxAttempts - 1) {
           const base = this.retry.baseDelayMs * Math.pow(2, attempt);
           const delay = Math.random() * base; // full jitter: spreads retries across [0, base]
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          await waitForRetry(delay, config.signal);
         }
       }
     }
@@ -201,6 +201,14 @@ export class HttpClient {
 
     // Timeouts are NOT safe to retry (server may have processed)
     if (error.message.includes("Request timeout")) return false;
+
+    // A 2xx response may already have committed a write. Do not replay it.
+    if (
+      error instanceof HttpBodyError &&
+      error.status >= 200 &&
+      error.status < 300
+    )
+      return false;
 
     // Check HTTP status from error message
     const statusMatch = error.message.match(/Request failed with status (\d+)/);
@@ -429,4 +437,21 @@ export class HttpClient {
 
     return `${this.versionPrefix}${pathname}`;
   }
+}
+
+export function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const finish = () => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }

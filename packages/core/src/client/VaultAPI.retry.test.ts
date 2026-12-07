@@ -1,4 +1,6 @@
 import { CredentialChannelError } from "@sapiom/analytics-core/credential";
+import { readVault } from "./vault-read-retry";
+import { HttpClient, HttpResponseError, HttpTimeoutError } from "./HttpClient";
 import { SapiomClient } from "./SapiomClient";
 import { initializeSapiomClient } from "../types/config";
 
@@ -59,6 +61,34 @@ describe("Vault read retry budget", () => {
       await jest.advanceTimersByTimeAsync(10_000);
       expect(fetchMock).toHaveBeenCalledTimes(count);
       expect(jest.getTimerCount()).toBe(0);
+    },
+  );
+
+  it.each([new HttpResponseError(503, {}), new TypeError("fetch failed")])(
+    "preserves the last error when a backoff wakes 1ms before the deadline: %p",
+    async (lastError) => {
+      const now = jest.spyOn(performance, "now");
+      now
+        .mockReturnValueOnce(0)
+        .mockReturnValueOnce(0)
+        .mockReturnValueOnce(1999)
+        .mockReturnValueOnce(1999)
+        .mockReturnValue(2000);
+      const request = jest
+        .fn()
+        .mockRejectedValueOnce(lastError)
+        .mockRejectedValue(new HttpTimeoutError(1));
+      const http = {
+        request,
+        getDefaults: () => ({ timeout: 30_000 }),
+      } as unknown as HttpClient;
+      const pending = readVault(http, { budgetMs: 2000 }, undefined, {
+        method: "GET",
+        url: "/ref",
+      }).catch((e) => e);
+      await jest.advanceTimersByTimeAsync(10);
+      expect(await pending).toBe(lastError);
+      expect(request).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -149,6 +179,30 @@ describe("Vault read retry budget", () => {
     await jest.advanceTimersByTimeAsync(1);
     controller.abort(new Error("stop"));
     expect(await pending).toMatchObject({ message: "stop" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it("preserves a cancellation reason that resembles a 404", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Request failed with status 404: caller canceled");
+    controller.abort(reason);
+    await expect(
+      client().vault.get("ref", "key", { signal: controller.signal }),
+    ).rejects.toBe(reason);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("cancels a generic HTTP retry delay and clears the timer", async () => {
+    fetchMock.mockResolvedValue(failure());
+    const controller = new AbortController();
+    const reason = new Error("stop waiting");
+    const pending = client()
+      .request({ url: "/test", signal: controller.signal })
+      .catch((e) => e);
+    await jest.advanceTimersByTimeAsync(10);
+    controller.abort(reason);
+    expect(await pending).toBe(reason);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
   });

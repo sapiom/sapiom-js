@@ -1,6 +1,7 @@
 import { CredentialChannelError } from "@sapiom/analytics-core/credential";
 import {
   HttpClient,
+  waitForRetry,
   HttpResponseError,
   HttpBodyError,
   HttpTimeoutError,
@@ -49,23 +50,6 @@ function transient(error: unknown): boolean {
   );
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const finish = () => {
-      signal?.removeEventListener("abort", abort);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    const abort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      reject(signal?.reason);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-  });
-}
-
 export async function readVault<T>(
   http: HttpClient,
   retry: VaultReadRetryConfig | false,
@@ -82,6 +66,8 @@ export async function readVault<T>(
   for (;;) {
     signal?.throwIfAborted();
     const remaining = deadline - performance.now();
+    // Avoid replacing a useful failure with a near-zero attempt timeout.
+    if (lastError !== undefined && remaining < 50) throw lastError;
     if (remaining <= 0)
       throw lastError ?? new Error("Vault read retry budget exhausted");
     try {
@@ -98,7 +84,10 @@ export async function readVault<T>(
       const left = deadline - performance.now();
       if (left <= 0) throw error;
       const cap = Math.min(5_000, 200 * 2 ** Math.min(attempt++, 5));
-      await sleep(Math.min(left, Math.max(1, Math.random() * cap)), signal);
+      await waitForRetry(
+        Math.min(left, Math.max(1, Math.random() * cap)),
+        signal,
+      );
     }
   }
 }

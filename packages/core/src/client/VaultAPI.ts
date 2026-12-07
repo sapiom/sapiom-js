@@ -92,6 +92,7 @@ export class VaultAPI {
       );
       return response.value;
     } catch (error) {
+      options?.signal?.throwIfAborted();
       if (this.isNotFoundError(error)) {
         return null;
       }

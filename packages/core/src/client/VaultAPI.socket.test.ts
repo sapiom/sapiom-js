@@ -111,6 +111,34 @@ describe("Vault retries over real HTTP sockets", () => {
     expect(calls).toBe(1);
   });
 
+  it.each(["vault", "non-vault"])(
+    "does not replay a %s write after a cut-off successful JSON body",
+    async (kind) => {
+      server.on("request", (_req, res) => {
+        calls++;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write('{"result":');
+        setTimeout(() => res.destroy(), 20);
+      });
+      const http = new HttpClient({
+        baseURL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        timeout: 100,
+        headers: {},
+        versionPrefix: null,
+      });
+      const pending =
+        kind === "vault"
+          ? vault.set("ref", "key", { value: "value" })
+          : http.request({
+              method: "POST",
+              url: "/transactions/id/costs",
+              body: { amount: 1 },
+            });
+      await expect(pending).rejects.toMatchObject({ status: 200 });
+      expect(calls).toBe(1);
+    },
+  );
+
   it("cancels a native fetch body read and does not retry it", async () => {
     const controller = new AbortController();
     server.on("request", (_req, res) => {
