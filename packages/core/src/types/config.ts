@@ -104,6 +104,8 @@ export interface BaseSapiomIntegrationConfig {
    */
   retry?: RetryConfig;
 
+  vaultReadRetry?: SapiomClientConfig["vaultReadRetry"];
+
   /**
    * Enable proactive timer-based identity token refresh for long-running servers.
    * When true, the SDK periodically refreshes the identity token before it expires.
@@ -167,6 +169,7 @@ export function initializeSapiomClient(
         : undefined),
     headers: config?.headers,
     retry: config?.retry,
+    vaultReadRetry: config?.vaultReadRetry,
     backgroundRefresh: config?.backgroundRefresh,
   });
 }

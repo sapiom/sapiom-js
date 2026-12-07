@@ -7,7 +7,10 @@ describe("VaultAPI", () => {
 
   beforeEach(() => {
     requestMock = jest.fn();
-    api = new VaultAPI({ request: requestMock } as unknown as HttpClient);
+    api = new VaultAPI({
+      request: requestMock,
+      getDefaults: () => ({ timeout: 30_000 }),
+    } as unknown as HttpClient);
   });
 
   it("gets all secrets for a ref", async () => {
@@ -18,6 +21,9 @@ describe("VaultAPI", () => {
     expect(result).toEqual({ OPENAI_API_KEY: "sk-test" });
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      retry: false,
+      signal: undefined,
+      timeoutMs: expect.any(Number),
       url: "/v2/secrets/agent-123",
     });
   });
@@ -30,6 +36,9 @@ describe("VaultAPI", () => {
     expect(result).toEqual({ A: "1", B: "2" });
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      retry: false,
+      signal: undefined,
+      timeoutMs: expect.any(Number),
       url: "/v2/secrets/agent-123",
       params: { keys: "A,B" },
     });
@@ -43,6 +52,9 @@ describe("VaultAPI", () => {
     expect(result).toEqual({});
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      retry: false,
+      signal: undefined,
+      timeoutMs: expect.any(Number),
       url: "/v2/secrets/agent-123",
       params: { keys: "" },
     });
@@ -59,6 +71,9 @@ describe("VaultAPI", () => {
     expect(result).toBe("sk-test");
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      retry: false,
+      signal: undefined,
+      timeoutMs: expect.any(Number),
       url: "/v2/secrets/agent-123/OPENAI_API_KEY",
     });
   });
@@ -129,6 +144,9 @@ describe("VaultAPI", () => {
 
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      retry: false,
+      signal: undefined,
+      timeoutMs: expect.any(Number),
       url: "/v2/secrets/agent%2F123/OPEN%20AI",
     });
   });

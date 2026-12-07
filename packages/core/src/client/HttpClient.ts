@@ -21,6 +21,7 @@ export interface HttpRequestConfig {
   timeoutMs?: number;
   /** Disable automatic replay when an operation can have an uncertain remote outcome. */
   retry?: false;
+  signal?: AbortSignal;
 }
 
 /**
@@ -29,6 +30,24 @@ export interface HttpRequestConfig {
 export interface RetryConfig {
   maxAttempts: number;
   baseDelayMs: number;
+}
+
+export class HttpResponseError extends Error {
+  constructor(
+    public readonly status: number,
+    body: unknown,
+  ) {
+    super(`Request failed with status ${status}: ${JSON.stringify(body)}`);
+  }
+}
+
+export class HttpTimeoutError extends Error {
+  constructor(
+    timeout: number,
+    public readonly status?: number,
+  ) {
+    super(`Request timeout after ${timeout}ms`);
+  }
 }
 
 const DEFAULT_RETRY: RetryConfig = {
@@ -148,6 +167,7 @@ export class HttpClient {
         return await this.executeRequest<T>(configWithHeaders);
       } catch (error) {
         lastError = error;
+        if (config.signal?.aborted) throw error;
         if (!this.isRetryable(error)) {
           throw error;
         }
@@ -215,7 +235,11 @@ export class HttpClient {
       ...config.headers,
     };
 
+    config.signal?.throwIfAborted();
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    config.signal?.addEventListener("abort", abort, { once: true });
+    let responseStatus: number | undefined;
     const timeout = config.timeoutMs ?? this.timeout;
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
@@ -233,23 +257,24 @@ export class HttpClient {
         this.policy,
       );
 
+      responseStatus = response.status;
       if (!response.ok) {
         const errorData = await this.parseResponse(response);
-        throw new Error(
-          `Request failed with status ${response.status}: ${JSON.stringify(errorData)}`,
-        );
+        throw new HttpResponseError(response.status, errorData);
       }
 
       const responseData = await this.parseResponse(response);
 
       return responseData as T;
     } catch (error: any) {
+      if (config.signal?.aborted) throw config.signal.reason;
       if (error.name === "AbortError") {
-        throw new Error(`Request timeout after ${timeout}ms`);
+        throw new HttpTimeoutError(timeout, responseStatus);
       }
       throw error;
     } finally {
       clearTimeout(timeoutId);
+      config.signal?.removeEventListener("abort", abort);
     }
   }
 

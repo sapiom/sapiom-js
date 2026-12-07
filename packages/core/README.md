@@ -355,3 +355,29 @@ MIT © [Sapiom](../../LICENSE)
 - [GitHub](https://github.com/sapiom/sapiom-js)
 - [NPM](https://www.npmjs.com/package/@sapiom/core)
 - [Issues](https://github.com/sapiom/sapiom-js/issues)
+
+### Vault read recovery
+
+Vault reads (`get`, `getAll`, and `getMany`) retry transient server errors,
+network failures, and read timeouts for up to **120 seconds total** by default.
+The budget includes response-body reads and exponential backoff with jitter,
+capped at five seconds between attempts. Authentication and other 4xx responses
+are not retried. Writes and non-Vault requests retain their existing retry policy.
+
+```typescript
+const client = new SapiomClient({
+  apiKey: process.env.SAPIOM_API_KEY!,
+  vaultReadRetry: { budgetMs: 180_000 }, // default: 120_000; false: one attempt
+});
+const controller = new AbortController();
+const secrets = await client.vault.getAll("agent-123", {
+  signal: controller.signal,
+});
+// Call controller.abort() to cancel an outstanding read, including its backoff.
+```
+
+`timeout` remains the per-attempt timeout, capped by the remaining read budget.
+`vaultReadRetry: false` disables all automatic retries for Vault reads, even when
+`retry.maxAttempts` is configured. The integration helpers also accept
+`vaultReadRetry`. A longer budget can absorb a brief outage, but callers must
+allow that time in their own deadline and adopt the updated SDK version.
