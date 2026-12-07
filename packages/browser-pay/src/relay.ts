@@ -278,9 +278,9 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
       return parseAdyenResultResponse(parsed);
     },
     async handoverReport(report, call) {
-      const { text } = await postPayment(
+      const { text } = await postTransaction(
         config,
-        "handover-report",
+        "payment/handover-report",
         {
           injectionRef: report.injectionRef,
           reason: report.reason,
