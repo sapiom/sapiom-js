@@ -32,6 +32,9 @@ export interface SapiomClientConfig {
    */
   servicesDomain?: string;
 
+  /** Exact Vault base URL, overriding the servicesDomain-derived URL. */
+  vaultBaseURL?: string;
+
   /**
    * Request timeout in milliseconds
    * @default 30000
@@ -122,7 +125,8 @@ export class SapiomClient {
     });
 
     this.vaultHttpClient = new HttpClient({
-      baseURL: this.resolveVaultBaseURL(config.servicesDomain),
+      baseURL:
+        config.vaultBaseURL ?? this.resolveVaultBaseURL(config.servicesDomain),
       timeout: config.timeout || 30000,
       headers: {
         "Content-Type": "application/json",
