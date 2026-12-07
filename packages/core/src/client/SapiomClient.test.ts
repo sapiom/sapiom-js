@@ -111,6 +111,20 @@ describe("SapiomClient", () => {
       });
     });
 
+    it.each([null, {}, { value: null }, { value: 123 }])(
+      "rejects a malformed single-secret response: %p",
+      async (body) => {
+        const client = new SapiomClient({
+          apiKey: "tenant-key",
+          vaultReadRetry: false,
+        });
+        mockFetch.mockResolvedValueOnce(mockJsonResponse(body));
+        await expect(client.vault.get("ref", "key")).rejects.toMatchObject({
+          name: "VaultResponseError",
+        });
+      },
+    );
+
     it("should send vault requests to the default vault service with the vault API key header", async () => {
       const client = new SapiomClient({
         apiKey: "test-api-key",
