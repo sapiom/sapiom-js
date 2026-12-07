@@ -9,7 +9,7 @@ const mockFetch = jest.fn();
 global.fetch = mockFetch as any;
 
 const json = (status = 200, headers: Record<string, string> = {}) =>
-  new Response(status === 200 ? '{}' : null, {
+  new Response(status === 200 ? '{"ok":true}' : null, {
     status,
     headers: { "content-type": "application/json", ...headers },
   });
@@ -58,7 +58,13 @@ describe("HttpClient credential channel", () => {
   });
 
   it("sends to loopback API and vault hosts", async () => {
-    mockFetch.mockImplementation(async () => json());
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes("/v2/secrets/")
+        ? new Response("{}", {
+            headers: { "content-type": "application/json" },
+          })
+        : json(),
+    );
     const client = new SapiomClient({
       apiKey: "sk_live",
       baseURL: "http://localhost:3000",
@@ -93,7 +99,13 @@ describe("HttpClient credential channel", () => {
   );
 
   it("setApiKey changes the key both clients send", async () => {
-    mockFetch.mockImplementation(async () => json());
+    mockFetch.mockImplementation(async (url: string) =>
+      url.includes("/v2/secrets/")
+        ? new Response("{}", {
+            headers: { "content-type": "application/json" },
+          })
+        : json(),
+    );
     const client = new SapiomClient({ apiKey: "sk_old" });
     client.setApiKey("sk_new");
     await client.request({ url: "/x" });
