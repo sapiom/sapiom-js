@@ -208,7 +208,7 @@ Refusal, nothing forwarded. `retryable`, `requestId` and `message` are optional.
 
 ### Checkouts that send the card more than once
 
-Some checkouts send the card to their processor in more than one request, for example one when the buyer continues past the card form and another when the buyer places the order. The interceptor keeps no count of sends: every held request is posted to the relay under its own idempotency key, and the relay alone decides whether a later one is sent. One it does not send is refused with `already_relayed`, and only that request fails; an earlier request the relay answered stays fulfilled.
+Some checkouts send the card to their processor in more than one request, for example one when the buyer continues past the card form and another when the buyer places the order. The interceptor keeps no count of sends. Held requests that differ in method, URL, or body have different idempotency keys, and each is posted to the relay on its own; the relay alone decides whether a later one is sent. One it does not send is refused with `already_relayed`, and only that request fails; an earlier request the relay answered stays fulfilled. Requests identical in method, URL, and body share one key, as before: overlapping ones share one relay call, and after an `unknown` outcome an identical request fails without another relay call.
 
 ### Refusal event
 
