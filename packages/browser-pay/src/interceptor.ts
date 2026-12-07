@@ -3,9 +3,9 @@ import {
   ADYEN_WATCH_WORLD,
   adyenBlobWatchScript,
   hashObservedBlob,
-  placeholderBlobHashes,
   type AdyenEncryptedField,
 } from "./adyen-blobs.js";
+import { adyenHandler } from "./adyen-handler.js";
 import { CdpCommandError, CdpConnection, type CdpEvent } from "./cdp.js";
 import {
   isAdyenActionResult,
@@ -23,8 +23,6 @@ import {
   adyenDetailsCall,
   adyenPaymentResult,
   isAdyenCheckoutUrl,
-  adyenPayCandidate,
-  bodyJweHashes,
   redactHeld,
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
@@ -1289,7 +1287,7 @@ class PaymentInterceptor {
     }
     const adyen =
       read.kind === "miss" &&
-      adyenPayCandidate(
+      adyenHandler.recognise(
         read.body,
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
@@ -1383,8 +1381,6 @@ class PaymentInterceptor {
         fulfilling: 0,
         delivered: false,
       };
-      route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: { clientKey } };
-      // Only a Pay carries the page's card blobs; a details call has none.
       if (adyen) {
         // A Pay is relayed only to the page's own origin or Adyen's sessions
         // payments endpoint; any other destination is refused here.
@@ -1395,31 +1391,28 @@ class PaymentInterceptor {
         ) {
           return { action: "fail", reason: "destination_not_allowed" };
         }
-        const blobs = placeholderBlobHashes(
-          this.adyenBlobHashes.get(this.pageOf(entry.sessionId)) ?? new Map(),
-        );
-        // The body's ciphertexts must be exactly the four observed ones, each
-        // in raw bytes the relay can swap without re-encoding the body.
-        const { raw, swappable } = bodyJweHashes(read.body);
-        const observed = "missing" in blobs ? [] : Object.values(blobs.hashes);
-        if (
-          "missing" in blobs ||
-          !swappable ||
-          raw.size !== observed.length ||
-          observed.some((hash) => !raw.has(hash))
-        ) {
-          this.safeWarn("adyen placeholder blobs not observed", {
-            missing: "missing" in blobs ? blobs.missing.join(",") : "body",
-          });
-          return { action: "fail", reason: "adyen_placeholder_unobserved" };
-        }
-        route.adyen = { clientKey, placeholderBlobHashes: blobs.hashes };
       }
-      // The merchant's own endpoint may need the page's session cookie or a
-      // CSRF header; Adyen's endpoints must never see them.
-      forwarded = isPageOrigin(request.url, pageOrigin)
-        ? genericHeader
-        : adyenHeader;
+      const prepared = adyenHandler.send({
+        clientKey,
+        pay: adyen
+          ? {
+              body: read.body,
+              observedHashes:
+                this.adyenBlobHashes.get(this.pageOf(entry.sessionId)) ??
+                new Map(),
+            }
+          : undefined,
+        isMerchantOrigin: () => isPageOrigin(request.url, pageOrigin),
+      });
+      if (prepared.kind === "refused") {
+        this.safeWarn("adyen placeholder blobs not observed", {
+          missing: prepared.missing,
+        });
+        return { action: "fail", reason: prepared.reason };
+      }
+      route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
+      forwarded =
+        prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
