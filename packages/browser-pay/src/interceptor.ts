@@ -70,6 +70,11 @@ export interface AttachOptions {
    * wait is `timeoutMs`.
    */
   attemptTimeoutMs?: number;
+  /**
+   * How long to wait for a 3-D Secure response after a challenge starts.
+   * Defaults to 600,000 milliseconds (10 minutes).
+   */
+  challengeTimeoutMs?: number;
   /** Defaults to a logger that discards every line. */
   logger?: PayLogger;
 }
@@ -123,9 +128,13 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * Event `url` is the request origin (`scheme://host[:port]`) with any held
  * placeholder masked, `""` when unparseable, or the scheme (for example,
  * `about:`) for opaque origins. Path, query, fragment, and userinfo are never
- * included.
+ * included. Challenge `pageId` is the owning top-level CDP target ID,
+ * captured at request receipt; absent when the owning page is unknown.
  */
 export type InterceptorEvent =
+  | { type: "challenge"; origin: string; pageId?: string }
+  | { type: "challenge_ended"; origin: string; pageId?: string }
+  | { type: "challenge_timeout"; origin: string; pageId?: string }
   | { type: "paused"; url: string; method: string; targetType: string }
   | { type: "relayed"; url: string; status: number }
   | { type: "relayed_unfulfilled"; url: string; status: number }
@@ -189,11 +198,54 @@ export type InterceptorTarget =
 
 const DEFAULT_ATTEMPT_TIMEOUT_MS = 25_000;
 const DEFAULT_TIMEOUT_MS = 55_000;
+const DEFAULT_CHALLENGE_TIMEOUT_MS = 600_000;
+const CHALLENGE_FIELDS = [
+  { start: "creq", end: "cres" },
+  { start: "pareq", end: "pares" },
+];
 const RELAY_POLL_INITIAL_MS = 200;
 const RELAY_POLL_MAX_MS = 2_000;
 
 const TARGET_FILTER = [{ type: "page" }, { type: "iframe" }];
 const CHILD_FILTER = [{ type: "iframe" }];
+
+function challengeIdentity(
+  form: Map<string, string>,
+  v2Field: string,
+  v1Field: string,
+): Record<string, string> | undefined {
+  if (form.has(v2Field)) {
+    try {
+      const payload: unknown = JSON.parse(
+        Buffer.from(form.get(v2Field)!, "base64url").toString("utf8"),
+      );
+      if (!payload || typeof payload !== "object") return;
+      const identity: Record<string, string> = {};
+      for (const field of ["threeDSServerTransID", "acsTransID"]) {
+        const value = (payload as Record<string, unknown>)[field];
+        if (typeof value === "string" && value) identity[field] = value;
+      }
+      return Object.keys(identity).length ? identity : undefined;
+    } catch {
+      // Opaque or malformed protocol payloads provide no correlation identity.
+      return;
+    }
+  }
+  const md = form.get("md");
+  return form.has(v1Field) && md ? { MD: md } : undefined;
+}
+
+function matchesChallenge(
+  start: Record<string, string> | undefined,
+  end: Record<string, string> | undefined,
+): boolean {
+  // Opaque or ID-less payloads keep per-page matching, as some ACS pages send them.
+  if (!start || !end) return true;
+  const shared = Object.keys(start).filter((field) => field in end);
+  return (
+    shared.length > 0 && shared.every((field) => start[field] === end[field])
+  );
+}
 
 function eventUrl(value: string, number: string): string {
   let parsed: URL;
@@ -340,11 +392,53 @@ type InflightPhase =
   | { status: "continuing"; done: Promise<void> }
   | { status: "done" };
 
+interface ChallengeObservation {
+  origin: string;
+  start: boolean;
+  end: boolean;
+  startIdentity?: Record<string, string>;
+  endIdentity?: Record<string, string>;
+}
+
+type ChallengeEvent = Extract<
+  InterceptorEvent,
+  { type: "challenge" | "challenge_ended" | "challenge_timeout" }
+>;
+
+interface PageChallenge {
+  identity?: Record<string, string>;
+  owner: string;
+  start: ChallengeRequest;
+  state: "open" | "ending" | "ended" | "timed_out";
+}
+
+interface ChallengeRequest {
+  kind: "request";
+  owner: string;
+  pageId?: string;
+  challenge?: PageChallenge;
+  observation: "pending" | ChallengeObservation | undefined;
+  status: "pending" | "settling" | "ready" | "dropped";
+  applied: boolean;
+  event?: ChallengeEvent;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+type ChallengeEntry =
+  | ChallengeRequest
+  | {
+      kind: "timeout";
+      start: ChallengeRequest;
+      applied: boolean;
+      event?: ChallengeEvent;
+    };
+
 interface Inflight {
   key: string;
   sessionId: string;
   requestId: string;
   phase: InflightPhase;
+  challenge?: ChallengeRequest;
 }
 
 interface PausedRequest {
@@ -472,6 +566,13 @@ class PaymentInterceptor {
   private backlog: InterceptorEvent[] | null = [];
   private buffering = true;
   private closed = false;
+  private readonly challenges: {
+    open: Map<string, PageChallenge>;
+    timers: Set<ReturnType<typeof setTimeout>>;
+    log: ChallengeEntry[];
+    drain?: ReturnType<typeof setImmediate>;
+    stopped: boolean;
+  } = { open: new Map(), timers: new Set(), log: [], stopped: false };
 
   constructor(
     private readonly connection: CdpConnection,
@@ -489,6 +590,7 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
+    this.connection.onClose(() => this.clearChallenges());
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -1018,6 +1120,7 @@ class PaymentInterceptor {
       sessionId,
       requestId,
       phase: { status: "open" },
+      challenge: this.reserveChallenge(request, sessionId),
     };
     this.inflight.set(key, entry);
     if (
@@ -1050,6 +1153,7 @@ class PaymentInterceptor {
         await this.apply(entry, request.url, decision);
       }
     } catch {
+      this.resolveChallenge(entry, undefined);
       await this.settle(entry, "fail");
       this.emit({ type: "failed", url: request.url, reason: "network" });
     }
@@ -1061,6 +1165,12 @@ class PaymentInterceptor {
     redirectWatch?: AdyenDetailsWatch,
   ): Promise<Decision> {
     const read = await this.readHeld(entry.sessionId, request);
+    this.resolveChallenge(
+      entry,
+      read.kind === "unreadable" || !entry.challenge
+        ? undefined
+        : this.readChallenge(request, read.body),
+    );
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
@@ -1568,6 +1678,210 @@ class PaymentInterceptor {
     }
   }
 
+  private readChallenge(
+    request: PausedRequest,
+    body: string,
+  ): ChallengeObservation | undefined {
+    const contentType = headerValue(request.headers, "content-type")
+      ?.split(";", 1)[0]
+      .trim()
+      .toLowerCase();
+    if (!contentType) {
+      try {
+        JSON.parse(body);
+        return;
+      } catch {
+        // URLSearchParams accepts JSON with ampersands, so exclude JSON first.
+      }
+    }
+    const form = new Map(
+      [...new URLSearchParams(body)].map(([name, value]) => [
+        name.toLowerCase(),
+        value,
+      ]),
+    );
+    return {
+      origin: eventUrl(request.url, this.number),
+      start: CHALLENGE_FIELDS.some((fields) => form.has(fields.start)),
+      end: CHALLENGE_FIELDS.some((fields) => form.has(fields.end)),
+      startIdentity: challengeIdentity(form, "creq", "pareq"),
+      endIdentity: challengeIdentity(form, "cres", "pares"),
+    };
+  }
+
+  private reserveChallenge(
+    request: PausedRequest,
+    sessionId: string,
+  ): ChallengeRequest | undefined {
+    if (this.challenges.stopped || request.method.toUpperCase() !== "POST")
+      return;
+    const contentType = headerValue(request.headers, "content-type")
+      ?.split(";", 1)[0]
+      .trim()
+      .toLowerCase();
+    if (contentType && contentType !== "application/x-www-form-urlencoded") {
+      return;
+    }
+    const page = topPageSession(this.sessions, sessionId);
+    const pageId = page ? this.sessions.get(page)?.targetId : undefined;
+    const entry: ChallengeRequest = {
+      kind: "request",
+      owner: page ?? sessionId,
+      ...(pageId ? { pageId } : {}),
+      observation: "pending",
+      status: "pending",
+      applied: false,
+    };
+    this.challenges.log.push(entry);
+    // Reserve the deadline before reading, even when the start is still unknown.
+    entry.timer = setTimeout(() => {
+      this.challenges.timers.delete(entry.timer!);
+      if (this.challenges.stopped) return;
+      this.challenges.log.push({
+        kind: "timeout",
+        start: entry,
+        applied: false,
+      });
+      this.advanceChallenges();
+    }, this.options.challengeTimeoutMs ?? DEFAULT_CHALLENGE_TIMEOUT_MS);
+    entry.timer.unref();
+    this.challenges.timers.add(entry.timer);
+    return entry;
+  }
+
+  private resolveChallenge(
+    inflight: Inflight,
+    observation: ChallengeObservation | undefined,
+  ): void {
+    const entry = inflight.challenge;
+    if (this.challenges.stopped || !entry || entry.observation !== "pending")
+      return;
+    entry.observation = observation;
+    this.advanceChallenges();
+  }
+
+  private clearChallengeTimer(entry: ChallengeRequest): void {
+    if (!entry.timer) return;
+    clearTimeout(entry.timer);
+    this.challenges.timers.delete(entry.timer);
+    entry.timer = undefined;
+  }
+
+  private advanceChallenges(): void {
+    if (this.challenges.stopped) return;
+    for (const entry of this.challenges.log) {
+      if (entry.applied) continue;
+      if (entry.kind === "request" && entry.observation === "pending") break;
+      entry.applied = true;
+      if (entry.kind === "timeout") {
+        const challenge = entry.start.challenge;
+        if (
+          challenge?.start === entry.start &&
+          challenge.state !== "ended" &&
+          entry.start.event
+        ) {
+          if (challenge.state === "open") {
+            challenge.state = "timed_out";
+            if (this.challenges.open.get(challenge.owner) === challenge) {
+              this.challenges.open.delete(challenge.owner);
+            }
+          }
+          entry.event = { ...entry.start.event, type: "challenge_timeout" };
+        }
+        continue;
+      }
+      const observation = entry.observation;
+      if (observation && observation !== "pending") {
+        const { origin, start, end } = observation;
+        const open = this.challenges.open.get(entry.owner);
+        if (open) {
+          if (end && matchesChallenge(open.identity, observation.endIdentity)) {
+            open.state = "ending";
+            this.challenges.open.delete(entry.owner);
+            entry.challenge = open;
+            entry.event = {
+              type: "challenge_ended",
+              origin,
+              ...(entry.pageId ? { pageId: entry.pageId } : {}),
+            };
+            if (entry.status === "ready") this.completeChallenge(entry);
+          }
+        } else if (start && !end && entry.status !== "dropped") {
+          // Mixed start/end forms while idle cannot establish a new challenge.
+          entry.event = {
+            type: "challenge",
+            origin,
+            ...(entry.pageId ? { pageId: entry.pageId } : {}),
+          };
+          const challenge: PageChallenge = {
+            identity: observation.startIdentity,
+            owner: entry.owner,
+            start: entry,
+            state: "open",
+          };
+          entry.challenge = challenge;
+          this.challenges.open.set(entry.owner, challenge);
+          continue;
+        }
+      }
+      this.clearChallengeTimer(entry);
+    }
+    this.scheduleChallengeDelivery();
+  }
+
+  private completeChallenge(entry: ChallengeRequest): void {
+    if (entry.event?.type !== "challenge_ended" || !entry.challenge) return;
+    entry.challenge.state = "ended";
+    this.clearChallengeTimer(entry.challenge.start);
+  }
+
+  private beginChallengeSettlement(inflight: Inflight): void {
+    if (this.challenges.stopped || !inflight.challenge) return;
+    inflight.challenge.status = "settling";
+    this.scheduleChallengeDelivery();
+  }
+
+  private settleChallenge(inflight: Inflight, continued: boolean): void {
+    const entry = inflight.challenge;
+    if (this.challenges.stopped || !entry) return;
+    entry.status = continued ? "ready" : "dropped";
+    if (continued) this.completeChallenge(entry);
+    else {
+      this.clearChallengeTimer(entry);
+      if (this.challenges.open.get(entry.owner)?.start === entry) {
+        this.challenges.open.delete(entry.owner);
+      }
+    }
+    // A failed end retains its start's deadline because CRes never reached the merchant.
+    this.advanceChallenges();
+  }
+
+  private scheduleChallengeDelivery(): void {
+    if (this.challenges.stopped || this.challenges.drain) return;
+    this.challenges.drain = setImmediate(() => {
+      this.challenges.drain = undefined;
+      this.deliverChallenges();
+    });
+  }
+
+  private deliverChallenges(): void {
+    const log = this.challenges.log;
+    while (!this.challenges.stopped && log.length > 0 && log[0].applied) {
+      const entry = log[0];
+      const status =
+        entry.kind === "request" ? entry.status : entry.start.status;
+      // A listener may detach, so even non-events wait for their decision's command.
+      if (status === "pending" || (entry.event && status === "settling")) break;
+      log.shift();
+      if (entry.kind === "timeout") {
+        const challenge = entry.start.challenge;
+        if (!entry.event || !challenge || challenge.state === "ended") continue;
+        challenge.state = "timed_out";
+      }
+      if (entry.event && status === "ready") this.emit(entry.event);
+    }
+  }
+
   private async readHeld(
     sessionId: string,
     request: PausedRequest,
@@ -1658,6 +1972,7 @@ class PaymentInterceptor {
     action: SettleAction,
   ): Promise<boolean> {
     if (entry.phase.status !== "open") return false;
+    this.beginChallengeSettlement(entry);
     if (action === "continue" || action === "continueForAnswer") {
       let continued = true;
       const done = continueRequest(
@@ -1675,6 +1990,7 @@ class PaymentInterceptor {
         });
       entry.phase = { status: "continuing", done };
       await done;
+      this.settleChallenge(entry, continued);
       return continued;
     }
     entry.phase = { status: "done" };
@@ -1683,6 +1999,7 @@ class PaymentInterceptor {
       return true;
     } finally {
       this.inflight.delete(entry.key);
+      this.settleChallenge(entry, false);
     }
   }
 
@@ -1691,6 +2008,7 @@ class PaymentInterceptor {
     response: RelayedHttpResponse,
   ): Promise<Fulfilment> {
     if (entry.phase.status !== "open") return "refused";
+    this.beginChallengeSettlement(entry);
     entry.phase = { status: "done" };
     try {
       await fulfillRequest(
@@ -1709,6 +2027,7 @@ class PaymentInterceptor {
         : "unconfirmed";
     } finally {
       this.inflight.delete(entry.key);
+      this.settleChallenge(entry, false);
     }
   }
 
@@ -1752,9 +2071,22 @@ class PaymentInterceptor {
     flight.controller.abort();
   }
 
+  private clearChallenges(): void {
+    this.challenges.stopped = true;
+    for (const timer of this.challenges.timers) clearTimeout(timer);
+    this.challenges.timers.clear();
+    this.challenges.open.clear();
+    this.challenges.log.length = 0;
+    if (this.backlog)
+      this.backlog = this.backlog.filter((event) => !("origin" in event));
+    clearImmediate(this.challenges.drain);
+    this.challenges.drain = undefined;
+  }
+
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
     this.adyenDetailsWatches.clear();
@@ -1793,7 +2125,10 @@ class PaymentInterceptor {
   // Callers pass the raw request URL. It is cut to the origin here, once, so
   // no event leaves with a path, query, or held number.
   private emit(event: InterceptorEvent): void {
-    const safe = { ...event, url: eventUrl(event.url, this.number) };
+    const safe =
+      "origin" in event
+        ? { ...event, origin: eventUrl(event.origin, this.number) }
+        : { ...event, url: eventUrl(event.url, this.number) };
     if (this.buffering && this.backlog) {
       this.backlog.push(safe);
       return;
