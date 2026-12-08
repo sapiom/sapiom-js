@@ -29,3 +29,18 @@ jobs:
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
       - run: pnpm --filter @sapiom/browser-pay exec jest --runInBand src/interceptor.cardconnect.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts src/interceptor.bolt.test.ts src/bolt.test.ts src/interceptor.protocol.test.ts src/flowers-handler.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts
+      - name: Pack assembled SDK for offline acceptance
+        if: matrix.node == '22.x'
+        run: |
+          mkdir -p "$RUNNER_TEMP/assembled-browser-pay"
+          pnpm --filter @sapiom/browser-pay pack --pack-destination "$RUNNER_TEMP/assembled-browser-pay"
+          cd "$RUNNER_TEMP/assembled-browser-pay"
+          sha256sum *.tgz > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_SHA
+      - name: Retain tested package
+        if: matrix.node == '22.x'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: assembled-browser-pay-${{ github.event.pull_request.head.sha }}
+          path: ${{ runner.temp }}/assembled-browser-pay
+          retention-days: 7
