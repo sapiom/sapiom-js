@@ -47,6 +47,7 @@ export class BoltFetchHandler {
     private readonly connection: Pick<CdpConnection, "send">,
     private readonly mode: BoltMode,
     private readonly placeholder: { number: string; injectionRef: string },
+    private readonly relayTimeoutMs = 55_000,
   ) {}
 
   token(url: string): boolean {
@@ -138,7 +139,11 @@ export class BoltFetchHandler {
         const scope = await this.scope(sessionId, frameId);
         const documentKey = `${sessionId}\0${frameId}`;
         document = this.documents.get(documentKey);
-        if (document && document.scope.loaderId !== scope.loaderId) {
+        if (
+          document &&
+          (document.scope.loaderId !== scope.loaderId ||
+            document.session.remainingMs === 0)
+        ) {
           document.session.close();
           document = undefined;
         }
@@ -233,6 +238,8 @@ export class BoltFetchHandler {
     const scope = await this.scope(sessionId, frameId);
     const document = this.documents.get(`${sessionId}\0${frameId}`);
     if (!document) throw new Error("bolt_document");
+    if (document.session.remainingMs <= this.relayTimeoutMs + 1000)
+      throw new Error("bolt_expiring");
     document.session.capture(scope, url, body, {
       number: this.placeholder.number,
       cvc: this.mode.cvc,

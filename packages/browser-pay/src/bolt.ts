@@ -106,6 +106,12 @@ export class BoltDocumentSession {
     this.expiryTimer.unref();
   }
 
+  get remainingMs(): number {
+    return this.state === "closed"
+      ? 0
+      : Math.max(0, this.expiresAt - this.now());
+  }
+
   documentEvent(
     method: string,
     sessionId: string,

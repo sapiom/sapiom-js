@@ -166,6 +166,31 @@ describe("Bolt registered Fetch flow", () => {
     await setup();
     const substitute = await key();
     const card = sealed(substitute);
+    stub.emit({
+      method: "Fetch.requestPaused",
+      sessionId: "session",
+      params: {
+        requestId: "preflight",
+        frameId: "frame",
+        request: {
+          method: "OPTIONS",
+          url: `${origin}/token`,
+          headers: {
+            "access-control-request-method": "POST",
+            origin: "https://shop.example",
+          },
+        },
+      },
+    });
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "preflight",
+        ),
+      "preflight continued",
+    );
     pause("token", `${origin}/token`, card.body);
     await waitFor(
       () =>
@@ -175,6 +200,17 @@ describe("Bolt registered Fetch flow", () => {
             c.params.requestId === "token",
         ),
       "token fulfilled",
+    );
+    expect(
+      stub.commands.find(
+        (c) =>
+          c.method === "Fetch.fulfillRequest" && c.params.requestId === "token",
+      )!.params.responseHeaders,
+    ).toEqual(
+      expect.arrayContaining([
+        { name: "access-control-allow-origin", value: "https://shop.example" },
+        { name: "access-control-allow-credentials", value: "true" },
+      ]),
     );
     expect(requests).toHaveLength(1);
     expect(requests[0].profileId).toBe("bolt-sealed");
@@ -203,6 +239,51 @@ describe("Bolt registered Fetch flow", () => {
       token: "token_synthetic",
     });
     expect(JSON.stringify(response)).not.toContain(envelope.standInSecret);
+  });
+  it("rejects a token before relay when the document key cannot cover the relay deadline", async () => {
+    await setup();
+    const substitute = await key();
+    const now = Date.now();
+    jest.spyOn(Date, "now").mockReturnValue(now + 70_000);
+    pause("token", `${origin}/token`, sealed(substitute).body);
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.failRequest" && c.params.requestId === "token",
+        ),
+      "late token refused",
+    );
+    expect(requests).toEqual([]);
+  });
+  it("allows a new public-key fetch after a failed sibling lookup in the same document", async () => {
+    await setup();
+    jest
+      .mocked(fetch)
+      .mockRejectedValueOnce(new Error("synthetic lookup failure"));
+    pause("key", `${origin}/public_key`);
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "key",
+        ),
+      "key watched",
+    );
+    pause("key", `${origin}/public_key`, undefined, true);
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.failRequest" && c.params.requestId === "key",
+        ),
+      "key failed",
+    );
+    const substitute = await key();
+    expect(Buffer.from(substitute, "base64")).toHaveLength(32);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(requests).toEqual([]);
   });
   it("leaves key requests untouched when disabled", async () => {
     await setup(false);

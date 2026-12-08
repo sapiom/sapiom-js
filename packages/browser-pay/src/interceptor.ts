@@ -617,6 +617,7 @@ class PaymentInterceptor {
         connection,
         options.bolt,
         options.placeholder,
+        this.timeoutMs,
       );
   }
 
@@ -1196,7 +1197,11 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
     const { requestId, request } = parsed;
-    if (this.bolt?.key(request.url) && this.sessions.has(sessionId)) {
+    if (
+      this.bolt?.key(request.url) &&
+      request.method !== "OPTIONS" &&
+      this.sessions.has(sessionId)
+    ) {
       const answer = this.bolt.keyPause(event);
       this.answers.add(answer);
       void answer.finally(() => this.answers.delete(answer));
@@ -1305,7 +1310,14 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
-    const bolt = this.bolt?.token(request.url) === true;
+    const boltPreflight =
+      request.method === "OPTIONS" &&
+      read.body === "" &&
+      headerValue(
+        request.headers,
+        "access-control-request-method",
+      ).toUpperCase() === "POST";
+    const bolt = this.bolt?.token(request.url) === true && !boltPreflight;
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(
@@ -1489,6 +1501,13 @@ class PaymentInterceptor {
         ...decision,
         response: {
           ...decision.response,
+          headers: {
+            ...decision.response.headers,
+            "access-control-allow-origin":
+              headerValue(request.headers, "origin") || pageOrigin,
+            "access-control-allow-credentials": "true",
+            "content-type": "application/json",
+          },
           body: sealed.continue(decision.response.body),
         },
       };
