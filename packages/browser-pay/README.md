@@ -305,3 +305,11 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 `detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check, and the SDK cannot pay through them. When the placeholder number was typed and no request was held, `detach()` reports that outcome and emits `not_sent` (see [A typed placeholder that no request carried](#a-typed-placeholder-that-no-request-carried)).
 
 `examples/attach.ts` is the agent-side script. It is not published.
+
+### Local request correlation
+
+Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric `requestOrdinal` to `paused`, `failed`, `refused`, `relayed`, and `relayed_unfulfilled` request events and to `request body unreadable` logger fields. Ordinals start at one for each interceptor handle, increase for each new request pause, and are not CDP identifiers. Scope them to that handle; they are not globally unique. An exact duplicate notification while a request remains active retains its ordinal and produces no extra relay call. A later pause, including a redirect or reused CDP ID, gets a new ordinal.
+
+`RelayCallOptions.requestOrdinal` identifies the original request that started a relay flight. Terminal events carry `relayRequestOrdinal` once a request has joined a flight: identical concurrent requests have distinct `requestOrdinal` values but share the original `relayRequestOrdinal` and one relay call. Polls keep the original ordinal. Map known request semantics in your in-process relay wrapper under that original ordinal; an unbound read failure remains unclassified. These fields never enter the backend relay DTO. Wrappers must forward the optional relay options to preserve correlation.
+
+`relayed` follows confirmed `Fetch.fulfillRequest`; `relayed_unfulfilled` means delivery to the page failed or is uncertain. Neither event establishes a merchant order. URLs on events remain origins only. Correlation is off by default and does not change relay, retry or fulfillment behavior.
