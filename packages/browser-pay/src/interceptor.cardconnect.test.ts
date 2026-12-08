@@ -70,6 +70,7 @@ describe("opt-in CardConnect relay protocol", () => {
           "idempotencyKey",
           "injectionRef",
           "pageOrigin",
+          "pageUrl",
           "profileId",
           "request",
         ]);
