@@ -470,6 +470,7 @@ interface PausedRequest {
   postDataEntries?: { bytes?: string }[];
   networkId?: string;
   frameId?: string;
+  resourceType?: string;
 }
 
 interface Flight {
@@ -1305,6 +1306,7 @@ class PaymentInterceptor {
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
     if (!read.exact) {
+      this.reportBodyFailure(request, "text_not_exact", "after_match");
       return { action: "fail", reason: "unreadable_body" };
     }
     if (this.closed) return { action: "fail", reason: "detached" };
@@ -2723,6 +2725,31 @@ class PaymentInterceptor {
     }
   }
 
+  private reportBodyFailure(
+    request: PausedRequest,
+    reason: BodyReadFailure,
+    recognition: "before_match" | "after_match",
+  ): void {
+    const plan = postDataPlan(request);
+    this.safeWarn("request body unreadable", {
+      reason,
+      source: plan === "fetch" ? "network" : plan === "empty" ? "none" : plan,
+      recognition,
+      category:
+        request.resourceType === "XHR"
+          ? "xhr"
+          : request.resourceType === "Fetch"
+            ? "fetch"
+            : request.resourceType === "Document"
+              ? "document"
+              : request.resourceType === "Ping"
+                ? "ping"
+                : request.resourceType === undefined
+                  ? "unknown"
+                  : "other",
+    });
+  }
+
   private async readHeld(
     sessionId: string,
     request: PausedRequest,
@@ -2732,7 +2759,9 @@ class PaymentInterceptor {
     if (postDataPlan(request) === "empty") {
       return { kind: urlHeld ? "held" : "miss", body: "", exact: true };
     }
-    const read = await readBody(this.connection, sessionId, request);
+    const read = await readBody(this.connection, sessionId, request, (reason) =>
+      this.reportBodyFailure(request, reason, "before_match"),
+    );
     if (read === undefined) return { kind: "unreadable" };
     const { text: body, exact } = read;
     if (urlHeld || textHoldsPlaceholderNumber(body, this.number)) {
@@ -3139,6 +3168,12 @@ function failAfter<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+type BodyReadFailure =
+  | "missing_network_id"
+  | "command_failed"
+  | "empty_body_reply"
+  | "multipart_file_omitted"
+  | "text_not_exact";
 type PostDataPlan = "inline" | "entries" | "fetch" | "empty";
 
 // The entries' bytes come first: Chrome's inline postData is already decoded, lossily.
@@ -3172,6 +3207,7 @@ async function readBody(
   connection: CdpConnection,
   sessionId: string,
   request: PausedRequest,
+  reportFailure: (reason: BodyReadFailure) => void,
 ): Promise<{ text: string; exact: boolean } | undefined> {
   const plan = postDataPlan(request);
   if (plan === "empty") return { text: "", exact: true };
@@ -3185,7 +3221,10 @@ async function readBody(
       ),
     );
   }
-  if (!request.networkId) return undefined;
+  if (!request.networkId) {
+    reportFailure("missing_network_id");
+    return undefined;
+  }
   try {
     const result = await connection.send(
       "Network.getRequestPostData",
@@ -3193,16 +3232,21 @@ async function readBody(
       sessionId,
     );
     const postData = readStringField(result, "postData");
-    if (!postData) return undefined;
+    if (!postData) {
+      reportFailure("empty_body_reply");
+      return undefined;
+    }
     const body =
       isRecord(result) && result.base64Encoded === true
         ? utf8Text(Buffer.from(postData, "base64"))
         : decodedText(postData);
     if (isMultipart(request.headers) && multipartOmitsFileBytes(body.text)) {
+      reportFailure("multipart_file_omitted");
       return undefined;
     }
     return body;
   } catch {
+    reportFailure("command_failed");
     return undefined;
   }
 }
@@ -3535,6 +3579,9 @@ function parsePaused(
       method: typeof request.method === "string" ? request.method : "GET",
       headers: request.headers,
       ...(typeof value.frameId === "string" ? { frameId: value.frameId } : {}),
+      ...(typeof value.resourceType === "string"
+        ? { resourceType: value.resourceType }
+        : {}),
       postData:
         typeof request.postData === "string" ? request.postData : undefined,
       hasPostData: request.hasPostData === true,
