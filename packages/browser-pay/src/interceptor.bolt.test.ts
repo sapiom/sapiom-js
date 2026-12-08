@@ -213,6 +213,18 @@ describe("Bolt registered Fetch flow", () => {
         { name: "access-control-allow-credentials", value: "true" },
       ]),
     );
+    const deliveredHeaders = stub.commands.find(
+      (c) =>
+        c.method === "Fetch.fulfillRequest" && c.params.requestId === "token",
+    )!.params.responseHeaders as { name: string; value: string }[];
+    for (const name of [
+      "access-control-allow-origin",
+      "access-control-allow-credentials",
+      "content-type",
+    ])
+      expect(
+        deliveredHeaders.filter((header) => header.name.toLowerCase() === name),
+      ).toHaveLength(1);
     expect(requests).toHaveLength(1);
     expect(requests[0].profileId).toBe("bolt-sealed");
     const envelope = JSON.parse(requests[0].request.body);
@@ -286,6 +298,16 @@ describe("Bolt registered Fetch flow", () => {
     expect(Buffer.from(substitute, "base64")).toHaveLength(32);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(requests).toEqual([]);
+  });
+  it("rejects unusable Bolt timeout configuration before attaching", async () => {
+    await expect(
+      attachInterceptor("ws://127.0.0.1:1", {
+        placeholder,
+        bolt: { environment: "sandbox", cvc: "123" },
+        timeoutMs: 120_000,
+        relay: { relay: async () => ({ outcome: "unknown" }) },
+      }),
+    ).rejects.toThrow("Bolt timeoutMs must be below 119000");
   });
   it("leaves key requests untouched when disabled", async () => {
     await setup(false);

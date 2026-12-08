@@ -1502,7 +1502,16 @@ class PaymentInterceptor {
         response: {
           ...decision.response,
           headers: {
-            ...decision.response.headers,
+            ...Object.fromEntries(
+              Object.entries(decision.response.headers).filter(
+                ([name]) =>
+                  ![
+                    "access-control-allow-origin",
+                    "access-control-allow-credentials",
+                    "content-type",
+                  ].includes(name.toLowerCase()),
+              ),
+            ),
             "access-control-allow-origin":
               headerValue(request.headers, "origin") || pageOrigin,
             "access-control-allow-credentials": "true",
@@ -3859,6 +3868,8 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
+  if (options.bolt && (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000)
+    throw new Error("Bolt timeoutMs must be below 119000");
   if (
     options.bolt &&
     (!["sandbox", "production"].includes(options.bolt.environment) ||
