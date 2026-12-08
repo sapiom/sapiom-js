@@ -139,10 +139,14 @@ export class BoltFetchHandler {
         const scope = await this.scope(sessionId, frameId);
         const documentKey = `${sessionId}\0${frameId}`;
         document = this.documents.get(documentKey);
+        if (document?.session.awaitingContinuation) {
+          document = undefined;
+          throw new Error("bolt_in_progress");
+        }
         if (
           document &&
           (document.scope.loaderId !== scope.loaderId ||
-            document.session.remainingMs === 0)
+            document.session.remainingMs <= this.relayTimeoutMs + 1000)
         ) {
           document.session.close();
           document = undefined;

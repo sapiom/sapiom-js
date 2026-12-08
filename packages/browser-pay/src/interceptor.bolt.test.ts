@@ -309,6 +309,26 @@ describe("Bolt registered Fetch flow", () => {
       }),
     ).rejects.toThrow("Bolt timeoutMs must be below 119000");
   });
+  it("refreshes a key whose remaining lifetime cannot cover the relay window", async () => {
+    let now = Date.now();
+    jest.spyOn(Date, "now").mockImplementation(() => now);
+    await setup();
+    const first = await key();
+    now += 70_000;
+    const refreshed = await key("refreshed-key");
+    expect(refreshed).not.toBe(first);
+    pause("token", `${origin}/token`, sealed(refreshed).body);
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.fulfillRequest" &&
+            c.params.requestId === "token",
+        ),
+      "refreshed token fulfilled",
+    );
+    expect(requests).toHaveLength(1);
+  });
   it("leaves key requests untouched when disabled", async () => {
     await setup(false);
     pause("key", `${origin}/public_key`);
