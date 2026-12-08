@@ -288,6 +288,8 @@ The relay records every request it is asked to send (host, path, header names, t
 
 Call `handle.on` after `attachInterceptor` resolves. Events emitted while attach was running, including a target that could not arm Fetch, are delivered to that first subscriber.
 
+The optional `logger` also receives `request body unreadable` with fixed fields: `reason` (`missing_network_id`, `command_failed`, `empty_body_reply`, `multipart_file_omitted`, `text_not_exact`), `source` (`inline`, `entries`, `network`, `none`), `recognition` (`before_match`, `after_match`), and `category` (`xhr`, `fetch`, `document`, `ping`, `unknown`, `other`). The category comes from CDP resource type; it does not identify payment traffic or a processor. `before_match` means the body could not be read before matching; `after_match` means a recognized candidate could not be represented exactly as UTF-8. These diagnostics contain no request data or browser identifiers and do not change refusal behavior. A filtering logger must explicitly allow this event and its bounded fields.
+
 An optional `logger` receives `browser step failed` when arming `Fetch.enable` fails, and when a nested auto-attach, resume, `Target.getTargets`, existing-frame attach, or close fails.
 
 A request is relayed when the held placeholder number appears in the URL or body. An exact match counts, and so do digits split by spaces or dashes, including the URL-encoded and JSON-escaped forms of those separators. `placeholder` is `{ number, injectionRef }`. `injectionRef` is a UUID. Sapiom decides whether the number is valid when the relay receives it. A paused request that does not hold the placeholder is continued.
