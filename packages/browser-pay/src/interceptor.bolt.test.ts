@@ -409,12 +409,18 @@ describe.each([false, true])(
           () => captured.mock.calls.length === 2 && requests.length === 1,
           "both captures share send",
         );
-        if (navigate)
+        if (navigate) {
+          const closed = jest.spyOn(BoltDocumentSession.prototype, "close");
           stub.emit({
             method: "Page.frameNavigated",
             sessionId: "session",
             params: { frame: { id: "frame", loaderId: "loader-2" } },
           });
+          await waitFor(
+            () => closed.mock.calls.length > 0,
+            "navigation retired document",
+          );
+        }
         complete();
         const method = navigate ? "Fetch.failRequest" : "Fetch.fulfillRequest";
         await waitFor(
