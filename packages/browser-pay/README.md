@@ -304,10 +304,10 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `examples/attach.ts` is the agent-side script. It is not published.
 
-## Bolt document session (inactive)
+## Bolt document session (default off)
 
-`BoltDocumentSession` implements the key/continuation boundary; `attachInterceptor` does not register it. An integrating handler must pass the current CDP session, frame, loader and held injection identity on every call, relay document events, and call `close()` on detach or purchase cancellation. It must obtain both same-environment key responses before substituting the page's key response. Call `keyFulfilled` only after CDP confirms the substitute response reached the page; until then capture refuses. A failed substitution must close the session.
+`attachInterceptor` registers Bolt only with `bolt: { environment: "sandbox" | "production", cvc: placeholderCvc }`. The CVC is the held placeholder CVC, never the real card. Attach before the page fetches its public key. The handler binds each key response to the CDP session/frame/loader and injection, verifies the same-environment sibling key, and acknowledges substitution only after Chrome fulfills the response. Navigation, context clearing and detach retire that document; cancellation must detach the interceptor. A token request without an observed substituted key fails. Disabled mode leaves key responses unchanged.
 
 `capture` verifies the exact sealed held placeholder by re-encryption, without opening arbitrary page ciphertext. The original sealed body and a document/request/key binding go through the existing authorized relay; the placeholder is never sent to Bolt. `continue` accepts only a matching token projection, reseals it to the page's original sender and destroys the substitute secret. Keys expire after two minutes. A changed request needs a new authorized lifecycle; identical capture retries retain one binding. The protected response handle never enters this SDK contract.
 
-The backend adapter, shared dispatcher registration, protected reactor installation and live merchant acceptance remain separate release dependencies. This export alone does not enable Bolt checkout.
+The corresponding backend registration, verified protected reactor installation and live merchant acceptance remain separate release dependencies. This export alone does not enable Bolt checkout.

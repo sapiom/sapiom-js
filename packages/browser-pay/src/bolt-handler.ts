@@ -1,0 +1,253 @@
+import {
+  BoltDocumentSession,
+  boltEndpoint,
+  BOLT_KEY_SIBLINGS,
+  type BoltDocument,
+} from "./bolt.js";
+import type { CdpConnection, CdpEvent } from "./cdp.js";
+import { isRecord } from "./guards.js";
+
+export interface BoltMode {
+  environment: "sandbox" | "production";
+  cvc: string;
+}
+
+function endpoint(
+  url: string,
+  path: "/public_key" | "/token",
+): URL | undefined {
+  try {
+    return boltEndpoint(url, path);
+  } catch {
+    return undefined;
+  }
+}
+function frame(tree: unknown, id: string): Record<string, unknown> | undefined {
+  if (!isRecord(tree)) return;
+  if (isRecord(tree.frame) && tree.frame.id === id) return tree.frame;
+  if (Array.isArray(tree.childFrames)) {
+    for (const child of tree.childFrames) {
+      const found = frame(child, id);
+      if (found) return found;
+    }
+  }
+}
+
+export class BoltFetchHandler {
+  private readonly documents = new Map<
+    string,
+    { scope: BoltDocument; session: BoltDocumentSession }
+  >();
+  private readonly keys = new Map<
+    string,
+    { scope: BoltDocument; session: BoltDocumentSession }
+  >();
+  private closed = false;
+  constructor(
+    private readonly connection: Pick<CdpConnection, "send">,
+    private readonly mode: BoltMode,
+    private readonly placeholder: { number: string; injectionRef: string },
+  ) {}
+
+  token(url: string): boolean {
+    return !!endpoint(url, "/token");
+  }
+  key(url: string): boolean {
+    return !!endpoint(url, "/public_key");
+  }
+
+  event(event: CdpEvent): void {
+    const sessionId =
+      event.method === "Target.detachedFromTarget"
+        ? event.params.sessionId
+        : event.sessionId;
+    const navigated = isRecord(event.params.frame)
+      ? event.params.frame
+      : undefined;
+    for (const [id, document] of this.documents) {
+      const frameId = navigated?.id ?? event.params.frameId;
+      const invalid =
+        sessionId === document.scope.sessionId &&
+        (event.method === "Target.detachedFromTarget" ||
+          event.method === "Runtime.executionContextsCleared" ||
+          ((event.method === "Page.frameNavigated" ||
+            event.method === "Page.frameDetached") &&
+            frameId === document.scope.frameId));
+      if (invalid) {
+        document.session.close();
+        this.documents.delete(id);
+      }
+    }
+  }
+
+  private allowed(url: URL): boolean {
+    return this.mode.environment === "sandbox"
+      ? ["sandbox.bolttk.com", "tokenizer-sandbox.boltapp.com"].includes(
+          url.hostname,
+        )
+      : ["production.bolttk.com", "tokenizer.boltapp.com"].includes(
+          url.hostname,
+        );
+  }
+  private async scope(
+    sessionId: string,
+    frameId: string,
+  ): Promise<BoltDocument> {
+    const result = await this.connection.send(
+      "Page.getFrameTree",
+      {},
+      sessionId,
+    );
+    const current = isRecord(result)
+      ? frame(result.frameTree, frameId)
+      : undefined;
+    if (
+      this.closed ||
+      !current ||
+      typeof current.loaderId !== "string" ||
+      !current.loaderId
+    )
+      throw new Error("bolt_document");
+    return {
+      sessionId,
+      frameId,
+      loaderId: current.loaderId,
+      injectionRef: this.placeholder.injectionRef,
+    };
+  }
+
+  async keyPause(event: CdpEvent): Promise<void> {
+    const { requestId, frameId, request, responseStatusCode } = event.params;
+    const sessionId = event.sessionId;
+    if (!sessionId || typeof requestId !== "string" || !isRecord(request))
+      return;
+    const id = `${sessionId}\0${requestId}`;
+    let document = this.keys.get(id);
+    try {
+      const url = boltEndpoint(String(request.url), "/public_key");
+      if (
+        this.closed ||
+        !this.allowed(url) ||
+        request.method !== "GET" ||
+        typeof frameId !== "string"
+      )
+        throw new Error("bolt_key");
+      if (responseStatusCode === undefined) {
+        if (this.keys.size >= 64 || this.documents.size >= 256)
+          throw new Error("bolt_capacity");
+        const scope = await this.scope(sessionId, frameId);
+        const documentKey = `${sessionId}\0${frameId}`;
+        document = this.documents.get(documentKey);
+        if (document && document.scope.loaderId !== scope.loaderId) {
+          document.session.close();
+          document = undefined;
+        }
+        document ??= { scope, session: new BoltDocumentSession(scope) };
+        this.documents.set(documentKey, document);
+        this.keys.set(id, document);
+        await this.connection.send(
+          "Fetch.continueRequest",
+          { requestId, interceptResponse: true },
+          sessionId,
+        );
+        return;
+      }
+      if (!document || responseStatusCode !== 200) throw new Error("bolt_key");
+      const scope = await this.scope(sessionId, frameId);
+      const raw = await this.connection.send(
+        "Fetch.getResponseBody",
+        { requestId },
+        sessionId,
+      );
+      if (
+        !isRecord(raw) ||
+        typeof raw.body !== "string" ||
+        raw.body.length > 256
+      )
+        throw new Error("bolt_key");
+      const body = raw.base64Encoded
+        ? Buffer.from(raw.body, "base64").toString("utf8")
+        : raw.body;
+      const siblingUrl = `https://${BOLT_KEY_SIBLINGS[url.hostname]}/public_key`;
+      const sibling = await fetch(siblingUrl, {
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (sibling.status !== 200 || !sibling.body) throw new Error("bolt_key");
+      const reader = sibling.body.getReader();
+      let siblingBody = "";
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          siblingBody += Buffer.from(value).toString("utf8");
+          if (siblingBody.length > 64) throw new Error("bolt_key");
+        }
+      } finally {
+        await reader.cancel();
+      }
+      const substitute = document.session.keyResponse(
+        scope,
+        { url: url.href, status: 200, body },
+        { url: siblingUrl, status: 200, body: siblingBody },
+      );
+      await this.connection.send(
+        "Fetch.fulfillRequest",
+        {
+          requestId,
+          responseCode: 200,
+          responseHeaders: [
+            { name: "content-type", value: "text/plain" },
+            { name: "access-control-allow-origin", value: "*" },
+            { name: "cache-control", value: "no-store" },
+          ],
+          body: Buffer.from(substitute).toString("base64"),
+        },
+        sessionId,
+      );
+      document.session.keyFulfilled(scope, substitute);
+    } catch {
+      this.keys.delete(id);
+      document?.session.close();
+      await this.connection
+        .send(
+          "Fetch.failRequest",
+          { requestId, errorReason: "Aborted" },
+          sessionId,
+        )
+        .catch(() => {});
+    } finally {
+      if (responseStatusCode !== undefined) this.keys.delete(id);
+    }
+  }
+
+  async capture(
+    sessionId: string,
+    frameId: string | undefined,
+    url: string,
+    body: string,
+  ) {
+    const destination = boltEndpoint(url, "/token");
+    if (!frameId || !this.allowed(destination))
+      throw new Error("bolt_document");
+    const scope = await this.scope(sessionId, frameId);
+    const document = this.documents.get(`${sessionId}\0${frameId}`);
+    if (!document) throw new Error("bolt_document");
+    document.session.capture(scope, url, body, {
+      number: this.placeholder.number,
+      cvc: this.mode.cvc,
+    });
+    return {
+      body: document.session.relayEnvelope(scope),
+      continue: (answer: string) =>
+        document.session.continue(scope, JSON.parse(answer)),
+    };
+  }
+
+  close(): void {
+    this.closed = true;
+    for (const document of this.documents.values()) document.session.close();
+    this.documents.clear();
+    this.keys.clear();
+  }
+}

@@ -1,3 +1,4 @@
+import { BoltFetchHandler, type BoltMode } from "./bolt-handler.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -40,6 +41,7 @@ import {
 import { TYPED_BINDING, typedWatchScript } from "./typed-watch.js";
 
 export interface AttachOptions {
+  bolt?: BoltMode;
   relay: PaymentRelay;
   /** The one placeholder the agent was given for this checkout. */
   placeholder: HeldPlaceholder;
@@ -575,6 +577,7 @@ class PaymentInterceptor {
   private readonly adyenDetailsWatches = new Map<string, AdyenDetailsWatch>();
   /** Answers being read, handed to the page and reported; detach() waits for them. */
   private readonly answers = new Set<Promise<void>>();
+  private readonly bolt?: BoltFetchHandler;
   private adyenSeen = false;
   private unsupportedEncryptedCheckoutWarned = false;
   /** Per tab, the latest sha256 hex per field its secured fields encrypted. Never the blob. */
@@ -609,6 +612,12 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
+    if (options.bolt)
+      this.bolt = new BoltFetchHandler(
+        connection,
+        options.bolt,
+        options.placeholder,
+      );
   }
 
   private get number(): string {
@@ -617,7 +626,10 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
-    this.connection.onClose(() => this.clearChallenges());
+    this.connection.onClose(() => {
+      this.bolt?.close();
+      this.clearChallenges();
+    });
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -639,6 +651,7 @@ class PaymentInterceptor {
   }
 
   private dispatch(event: CdpEvent): void {
+    this.bolt?.event(event);
     if (event.method === "Fetch.requestPaused") {
       this.onPaused(event);
       return;
@@ -1183,6 +1196,12 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
     const { requestId, request } = parsed;
+    if (this.bolt?.key(request.url) && this.sessions.has(sessionId)) {
+      const answer = this.bolt.keyPause(event);
+      this.answers.add(answer);
+      void answer.finally(() => this.answers.delete(answer));
+      return;
+    }
     const response = responseStage(event.params);
     if (response) {
       const answer = this.onDetailsAnswer(
@@ -1236,6 +1255,7 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
+      !this.bolt?.token(request.url) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1285,6 +1305,7 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    const bolt = this.bolt?.token(request.url) === true;
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(
@@ -1300,7 +1321,7 @@ class PaymentInterceptor {
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (read.kind === "miss" && !adyen && !details) {
+    if (read.kind === "miss" && !adyen && !details && !bolt) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
@@ -1345,6 +1366,17 @@ class PaymentInterceptor {
       request.url,
       read.body,
     );
+    const sealed =
+      bolt && request.method === "POST"
+        ? await this.bolt!.capture(
+            entry.sessionId,
+            request.frameId,
+            request.url,
+            read.body,
+          )
+        : undefined;
+    if (bolt && !sealed)
+      return { action: "fail", reason: "destination_not_allowed" };
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
@@ -1413,6 +1445,9 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
+    } else if (sealed) {
+      route = { profileId: "bolt-sealed" };
+      forwarded = profileHeader;
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
@@ -1445,10 +1480,19 @@ class PaymentInterceptor {
         method: request.method,
         url: request.url,
         headers,
-        body: read.body,
+        body: sealed?.body ?? read.body,
       },
       idempotencyKey,
     });
+    if (sealed && decision.action === "relayed") {
+      return {
+        ...decision,
+        response: {
+          ...decision.response,
+          body: sealed.continue(decision.response.body),
+        },
+      };
+    }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
       // before the fulfil returns.
@@ -2930,6 +2974,7 @@ class PaymentInterceptor {
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.bolt?.close();
     this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
@@ -3795,6 +3840,12 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
+  if (
+    options.bolt &&
+    (!["sandbox", "production"].includes(options.bolt.environment) ||
+      !/^\d{3,4}$/.test(options.bolt.cvc))
+  )
+    throw new Error("Invalid Bolt configuration");
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }
