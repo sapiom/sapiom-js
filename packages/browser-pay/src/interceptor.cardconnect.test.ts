@@ -40,6 +40,13 @@ describe("opt-in CardConnect relay protocol", () => {
     const listeners: ((event: unknown) => void)[] = [];
     stub = await startCdpStub((command) => {
       if (command.method === "Target.getTargets") return { targetInfos: [] };
+      if (command.method === "Page.getFrameTree")
+        return {
+          frameTree: {
+            frame: { id: "target-page" },
+            childFrames: [{ frame: { id: "in-process-card" } }],
+          },
+        };
       if (command.method === "Runtime.evaluate") {
         if (command.params.expression === HELD_PLACEHOLDER_ORIGIN)
           return {
@@ -218,6 +225,67 @@ describe("opt-in CardConnect relay protocol", () => {
     pause("fresh", 2);
     await settled("fresh", "Fetch.failRequest");
     expect(calls).toHaveLength(1);
+  });
+  it("recognizes an in-process child by its frame context but never the top-level document", async () => {
+    await arm();
+    for (const [id, frameId] of [
+      [8, "in-process-card"],
+      [9, "target-page"],
+    ] as const)
+      stub.emit({
+        method: "Runtime.executionContextCreated",
+        sessionId: "page",
+        params: {
+          context: {
+            id,
+            name: ADYEN_WATCH_WORLD,
+            auxData: { isDefault: false, frameId },
+          },
+        },
+      });
+    const emit = (id: string, frameId: string) =>
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "page",
+        params: {
+          requestId: id,
+          frameId,
+          resourceType: "XHR",
+          request: {
+            method: "POST",
+            url,
+            headers: { "Content-Type": "application/json" },
+            postData: body(),
+          },
+        },
+      });
+    emit("child", "in-process-card");
+    await settled("child");
+    emit("top", "target-page");
+    await settled("top", "Fetch.continueRequest");
+    expect(calls).toHaveLength(1);
+  });
+  it("stops a distinct polling flight when another flight becomes unknown", async () => {
+    await arm();
+    let release!: (value: RelayResponse) => void;
+    answer = () =>
+      calls.length === 1
+        ? new Promise((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve({
+            outcome: "refused",
+            reason: "relay_in_progress",
+            retryable: true,
+          });
+    pause("held-first");
+    await waitFor(() => calls.length === 1, "held first");
+    pause("backoff", 2);
+    await waitFor(() => calls.length === 2, "second backoff");
+    release({ outcome: "unknown" });
+    await settled("held-first", "Fetch.failRequest");
+    await settled("backoff", "Fetch.failRequest");
+    expect(calls).toHaveLength(2);
   });
   it.each([
     "off",

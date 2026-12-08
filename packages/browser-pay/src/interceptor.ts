@@ -1309,13 +1309,24 @@ class PaymentInterceptor {
       body,
     );
     const session = this.sessions.get(sessionId);
-    if (
-      !origin ||
-      !session ||
-      session.type !== "iframe" ||
-      request.frameId !== session.targetId
-    )
-      return undefined;
+    if (!origin || !session || !request.frameId) return undefined;
+    if (!(session.type === "iframe" && request.frameId === session.targetId)) {
+      const result = await this.connection
+        .send("Page.getFrameTree", {}, sessionId)
+        .catch(() => null);
+      const tree =
+        isRecord(result) && isRecord(result.frameTree)
+          ? result.frameTree
+          : undefined;
+      if (
+        !tree ||
+        !Array.isArray(tree.childFrames) ||
+        !tree.childFrames.some((child) =>
+          frameTreeContains(child, request.frameId!),
+        )
+      )
+        return undefined;
+    }
     for (const [contextId, frameId] of this.watchFrames.get(sessionId) ?? []) {
       if (frameId !== request.frameId) continue;
       if (
@@ -1859,12 +1870,17 @@ class PaymentInterceptor {
     let poll = 0;
     for (;;) {
       if (signal.aborted || this.closed) throw abortError(signal);
-      if (this.unknownKeys.has(idempotencyKey)) {
+      if (
+        this.unknownKeys.has(idempotencyKey) ||
+        (relayRequest.profileId === "cardconnect" && this.cardConnectUncertain)
+      ) {
         return { outcome: "unknown" };
       }
       try {
         const response = await this.postAttempt(relayRequest, signal);
         if (response.outcome === "unknown") {
+          if (relayRequest.profileId === "cardconnect")
+            this.cardConnectUncertain = true;
           this.unknownKeys.add(idempotencyKey);
         }
         if (!isRelayInProgress(response)) return response;
