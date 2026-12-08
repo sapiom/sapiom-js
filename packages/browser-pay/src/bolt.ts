@@ -82,6 +82,7 @@ export class BoltDocumentSession {
   private readonly secret: Uint8Array;
   private readonly publicKey: Uint8Array;
   private readonly expiresAt: number;
+  private readonly expiryTimer: ReturnType<typeof setTimeout>;
   private state: "new" | "prepared" | "key" | "captured" | "closed" = "new";
   private origin?: string;
   private recipientKey?: string;
@@ -101,6 +102,8 @@ export class BoltDocumentSession {
     this.secret = pair.secretKey;
     this.publicKey = pair.publicKey;
     this.expiresAt = now() + 120_000;
+    this.expiryTimer = setTimeout(() => this.close(), 120_000);
+    this.expiryTimer.unref();
   }
 
   documentEvent(
@@ -282,6 +285,7 @@ export class BoltDocumentSession {
   }
 
   close(): void {
+    clearTimeout(this.expiryTimer);
     this.secret.fill(0);
     this.captured = undefined;
     this.state = "closed";
