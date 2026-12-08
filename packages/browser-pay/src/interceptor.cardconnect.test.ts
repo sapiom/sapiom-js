@@ -71,7 +71,7 @@ describe.each([false, true])(
               result: {
                 value:
                   command.sessionId === "page"
-                    ? "https://merchant.example"
+                    ? merchantOrigin
                     : origin,
               },
             };
