@@ -303,3 +303,9 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 `detach()` fails in-flight paused requests before it disables Fetch. A process crash or a dropped CDP socket can still let Chrome continue those requests. WebSocket frames, client-side-encrypted card payloads other than Adyen's, and worklet targets are not visible to this check, and the SDK cannot pay through them. When the placeholder number was typed and no request was held, `detach()` reports that outcome and emits `not_sent` (see [A typed placeholder that no request carried](#a-typed-placeholder-that-no-request-carried)).
 
 `examples/attach.ts` is the agent-side script. It is not published.
+
+## CardConnect candidate integration
+
+`attachInterceptor` accepts `cardConnectMode: "test" | "live"` after the backend enables the matching CardConnect environment. It is off when omitted. This SDK option does not enable backend support or attest buyer authority.
+
+The handler recognizes CardConnect tokenization from an iframe while a field in that document still holds the typed placeholder. That check stays local; the relay receives the existing request envelope with `profileId: "cardconnect"`, without a `frame` property. Distinct ciphertext requests retain distinct idempotency keys; identical concurrent pauses share a relay flight. An unknown outcome stops further CardConnect sends for that attach, including newly encrypted copies. A new attach does not override the backend's durable outcome.

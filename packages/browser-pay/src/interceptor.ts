@@ -1,4 +1,9 @@
 import {
+  cardConnectOrigin,
+  cardConnectHeader,
+  type CardConnectMode,
+} from "./cardconnect-handler.js";
+import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
   adyenBlobWatchScript,
@@ -37,7 +42,11 @@ import {
   RelayTimeoutError,
   type PaymentRelay,
 } from "./relay.js";
-import { TYPED_BINDING, typedWatchScript } from "./typed-watch.js";
+import {
+  TYPED_BINDING,
+  typedWatchScript,
+  placeholderHeldOrigin,
+} from "./typed-watch.js";
 
 export interface AttachOptions {
   relay: PaymentRelay;
@@ -53,6 +62,8 @@ export interface AttachOptions {
    * cookies still exceeding the relay's value or header-count limit are omitted.
    */
   profileId?: string;
+  /** Opt-in only after the backend enables the matching CardConnect environment. */
+  cardConnectMode?: CardConnectMode;
   /**
    * How long to wait for a terminal relay outcome before failing the paused
    * request. Defaults to 55 seconds. Identical pauses share one poll,
@@ -462,6 +473,7 @@ interface Inflight {
 }
 
 interface PausedRequest {
+  resourceType?: string;
   url: string;
   method: string;
   headers?: unknown;
@@ -583,6 +595,8 @@ class PaymentInterceptor {
     Map<AdyenEncryptedField, string>
   >();
   private readonly watchedSessions = new Map<string, Promise<void>>();
+  private cardConnectUncertain = false;
+  private readonly watchFrames = new Map<string, Map<number, string>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
   private readonly handover = new HandoverEvidence();
@@ -770,6 +784,7 @@ class PaymentInterceptor {
     this.enabledSessions.delete(sessionId);
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
+    this.watchFrames.delete(sessionId);
     this.adyenBlobHashes.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
@@ -973,12 +988,25 @@ class PaymentInterceptor {
       }
       const ids = this.watchContexts.get(sessionId) ?? new Set<number>();
       ids.add(context.id);
+      if (
+        isRecord(context.auxData) &&
+        typeof context.auxData.frameId === "string"
+      ) {
+        const frames =
+          this.watchFrames.get(sessionId) ?? new Map<number, string>();
+        frames.set(context.id, context.auxData.frameId);
+        this.watchFrames.set(sessionId, frames);
+      }
       this.watchContexts.set(sessionId, ids);
     } else if (event.method === "Runtime.executionContextDestroyed") {
       const id = event.params.executionContextId;
-      if (typeof id === "number") this.watchContexts.get(sessionId)?.delete(id);
+      if (typeof id === "number") {
+        this.watchContexts.get(sessionId)?.delete(id);
+        this.watchFrames.get(sessionId)?.delete(id);
+      }
     } else if (event.method === "Runtime.executionContextsCleared") {
       this.watchContexts.delete(sessionId);
+      this.watchFrames.delete(sessionId);
     }
   }
 
@@ -1270,6 +1298,35 @@ class PaymentInterceptor {
     }
   }
 
+  private async cardConnectRequest(
+    sessionId: string,
+    request: PausedRequest,
+    body: string,
+  ): Promise<string | undefined> {
+    const origin = cardConnectOrigin(
+      this.options.cardConnectMode,
+      request,
+      body,
+    );
+    const session = this.sessions.get(sessionId);
+    if (
+      !origin ||
+      !session ||
+      session.type !== "iframe" ||
+      request.frameId !== session.targetId
+    )
+      return undefined;
+    for (const [contextId, frameId] of this.watchFrames.get(sessionId) ?? []) {
+      if (frameId !== request.frameId) continue;
+      if (
+        (await placeholderHeldOrigin(this.connection, sessionId, contextId)) ===
+        origin
+      )
+        return origin;
+    }
+    return undefined;
+  }
+
   private async decide(
     entry: Inflight,
     request: PausedRequest,
@@ -1292,15 +1349,19 @@ class PaymentInterceptor {
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
       );
+    const cardConnect =
+      read.kind === "miss" && !adyen
+        ? await this.cardConnectRequest(entry.sessionId, request, read.body)
+        : undefined;
     // A watched redirect already belongs to its original challenge.
     const details =
-      read.kind === "miss" && !adyen && !redirectWatch
+      read.kind === "miss" && !adyen && !cardConnect && !redirectWatch
         ? this.openDetailsCall(entry.sessionId, request)
         : undefined;
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (read.kind === "miss" && !adyen && !details) {
+    if (read.kind === "miss" && !adyen && !cardConnect && !details) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
@@ -1413,6 +1474,11 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
+    } else if (cardConnect) {
+      if (this.cardConnectUncertain)
+        return { action: "fail", reason: "unknown" };
+      route = { profileId: "cardconnect" };
+      forwarded = cardConnectHeader;
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
@@ -1423,6 +1489,7 @@ class PaymentInterceptor {
     }
     const headers = forwardedHeaders(request.headers, forwarded);
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
+    if (cardConnect) headers.origin = cardConnect;
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
     if ((adyen || details) && headers.origin === undefined) {
       if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
@@ -1449,6 +1516,12 @@ class PaymentInterceptor {
       },
       idempotencyKey,
     });
+    if (
+      cardConnect &&
+      decision.action === "fail" &&
+      decision.reason === "unknown"
+    )
+      this.cardConnectUncertain = true;
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
       // before the fulfil returns.
@@ -3535,6 +3608,9 @@ function parsePaused(
       method: typeof request.method === "string" ? request.method : "GET",
       headers: request.headers,
       ...(typeof value.frameId === "string" ? { frameId: value.frameId } : {}),
+      ...(typeof value.resourceType === "string"
+        ? { resourceType: value.resourceType }
+        : {}),
       postData:
         typeof request.postData === "string" ? request.postData : undefined,
       hasPostData: request.hasPostData === true,
