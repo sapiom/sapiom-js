@@ -3062,114 +3062,124 @@ describe("interceptor CDP decisions", () => {
   });
 });
 
-describe("opt-in Flowers continuation", () => {
-  const origin = "https://www.harryanddavid.com";
-  const orderUrl = `${origin}/r/api/checkout/v2/cart/cart-a/submitcart`;
-  const body =
-    '{ "payment": { "accountNumber":"synthetic-token", "cvv":"123", "expirationMonth":"04", "expirationYear":"2029", "lastFourDigits":"4242", "isCardTokenized":true } }';
-  it.each(["relayed", "refused", "unknown", "disabled", "sibling"] as const)(
-    "routes the held request through existing settlement: %s",
-    async (outcome) => {
-      const stub = await startStub();
-      const calls: RelayRequest[] = [];
-      const pageOrigin =
-        outcome === "sibling" ? "https://www.cheryls.com" : origin;
-      try {
-        const handle = await attachInterceptor(stub.url, {
-          placeholder: HELD,
-          flowersContinuation: outcome !== "disabled",
-          relay: stubPaymentRelay(async (request) => {
-            calls.push(request);
-            if (outcome === "unknown") return { outcome: "unknown" };
-            if (outcome === "refused")
-              return { outcome: "refused", reason: "card_fields_invalid" };
-            return success();
-          }),
-        });
-        stub.emit({
-          method: "Target.attachedToTarget",
-          params: {
-            sessionId: "page-1",
-            waitingForDebugger: true,
-            targetInfo: {
-              targetId: "target-page",
-              type: "page",
-              url: `${pageOrigin}/checkout/review-order/cart-a`,
-            },
-          },
-        });
-        await waitFor(
-          () => stub.commands.some((c) => c.method === "Fetch.enable"),
-          "Fetch.enable",
-        );
-        const emit = (requestId: string) =>
+describe.each([false, true])(
+  "opt-in Flowers continuation (siblings=%s)",
+  (siblings) => {
+    const origin = "https://www.harryanddavid.com";
+    const orderUrl = `${origin}/r/api/checkout/v2/cart/cart-a/submitcart`;
+    const body =
+      '{ "payment": { "accountNumber":"synthetic-token", "cvv":"123", "expirationMonth":"04", "expirationYear":"2029", "lastFourDigits":"4242", "isCardTokenized":true } }';
+    it.each(["relayed", "refused", "unknown", "disabled", "sibling"] as const)(
+      "routes the held request through existing settlement: %s",
+      async (outcome) => {
+        const stub = await startStub();
+        const calls: RelayRequest[] = [];
+        const pageOrigin =
+          outcome === "sibling" ? "https://www.cheryls.com" : origin;
+        try {
+          const handle = await attachInterceptor(stub.url, {
+            placeholder: HELD,
+            flowersContinuation: outcome !== "disabled",
+            ...(siblings
+              ? {
+                  cardConnectMode: "test" as const,
+                  bolt: { environment: "sandbox" as const, cvc: "123" },
+                }
+              : {}),
+            relay: stubPaymentRelay(async (request) => {
+              calls.push(request);
+              if (outcome === "unknown") return { outcome: "unknown" };
+              if (outcome === "refused")
+                return { outcome: "refused", reason: "card_fields_invalid" };
+              return success();
+            }),
+          });
           stub.emit({
-            method: "Fetch.requestPaused",
-            sessionId: "page-1",
+            method: "Target.attachedToTarget",
             params: {
-              requestId,
-              networkId: requestId,
-              request: {
-                url: orderUrl,
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  cookie: "synthetic=session",
-                },
-                hasPostData: true,
-                postData: body,
+              sessionId: "page-1",
+              waitingForDebugger: true,
+              targetInfo: {
+                targetId: "target-page",
+                type: "page",
+                url: `${pageOrigin}/checkout/review-order/cart-a`,
               },
-              resourceType: "Fetch",
             },
           });
-        const settled = (id: string) =>
-          stub.commands.some(
-            (c) =>
-              c.params.requestId === id &&
-              [
-                "Fetch.continueRequest",
-                "Fetch.fulfillRequest",
-                "Fetch.failRequest",
-              ].includes(c.method),
+          await waitFor(
+            () => stub.commands.some((c) => c.method === "Fetch.enable"),
+            "Fetch.enable",
           );
-        emit("flowers-1");
-        await waitFor(() => settled("flowers-1"), "Flowers settlement");
-        const command = stub.commands.find(
-          (c) =>
-            c.params.requestId === "flowers-1" && c.method.startsWith("Fetch."),
-        );
-        if (outcome === "disabled") {
-          expect(calls).toHaveLength(0);
-          expect(command?.method).toBe("Fetch.continueRequest");
-        } else if (outcome === "sibling") {
-          expect(calls).toHaveLength(0);
-          expect(command?.method).toBe("Fetch.failRequest");
-        } else {
-          expect(calls).toHaveLength(1);
-          expect(calls[0]).toMatchObject({
-            profileId: "flowers-order",
-            pageOrigin: origin,
-            pageUrl: `${origin}/checkout/review-order/cart-a`,
-            request: { body, headers: { cookie: "synthetic=session" } },
-          });
-          expect(command?.method).toBe(
-            outcome === "relayed"
-              ? "Fetch.fulfillRequest"
-              : "Fetch.failRequest",
-          );
-          if (outcome === "unknown") {
-            emit("flowers-2");
-            await waitFor(
-              () => settled("flowers-2"),
-              "unknown replay settlement",
+          const emit = (requestId: string) =>
+            stub.emit({
+              method: "Fetch.requestPaused",
+              sessionId: "page-1",
+              params: {
+                requestId,
+                networkId: requestId,
+                request: {
+                  url: orderUrl,
+                  method: "POST",
+                  headers: {
+                    "content-type": "application/json",
+                    cookie: "synthetic=session",
+                  },
+                  hasPostData: true,
+                  postData: body,
+                },
+                resourceType: "Fetch",
+              },
+            });
+          const settled = (id: string) =>
+            stub.commands.some(
+              (c) =>
+                c.params.requestId === id &&
+                [
+                  "Fetch.continueRequest",
+                  "Fetch.fulfillRequest",
+                  "Fetch.failRequest",
+                ].includes(c.method),
             );
+          emit("flowers-1");
+          await waitFor(() => settled("flowers-1"), "Flowers settlement");
+          const command = stub.commands.find(
+            (c) =>
+              c.params.requestId === "flowers-1" &&
+              c.method.startsWith("Fetch."),
+          );
+          if (outcome === "disabled") {
+            expect(calls).toHaveLength(0);
+            expect(command?.method).toBe("Fetch.continueRequest");
+          } else if (outcome === "sibling") {
+            expect(calls).toHaveLength(0);
+            expect(command?.method).toBe("Fetch.failRequest");
+          } else {
             expect(calls).toHaveLength(1);
+            expect(calls[0]).toMatchObject({
+              profileId: "flowers-order",
+              pageOrigin: origin,
+              pageUrl: `${origin}/checkout/review-order/cart-a`,
+              request: { body, headers: { cookie: "synthetic=session" } },
+            });
+            expect(command?.method).toBe(
+              outcome === "relayed"
+                ? "Fetch.fulfillRequest"
+                : "Fetch.failRequest",
+            );
+            if (outcome === "unknown") {
+              emit("flowers-2");
+              await waitFor(
+                () => settled("flowers-2"),
+                "unknown replay settlement",
+              );
+              expect(calls).toHaveLength(1);
+            }
           }
+          await handle.detach();
+        } finally {
+          await stub.close();
         }
-        await handle.detach();
-      } finally {
-        await stub.close();
-      }
-    },
-  );
-});
+      },
+    );
+  },
+);

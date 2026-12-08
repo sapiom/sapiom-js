@@ -1414,7 +1414,14 @@ class PaymentInterceptor {
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (read.kind === "miss" && !adyen && !cardConnect && !details && !bolt && !flowers) {
+    if (
+      read.kind === "miss" &&
+      !adyen &&
+      !cardConnect &&
+      !details &&
+      !bolt &&
+      !flowers
+    ) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.

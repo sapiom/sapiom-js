@@ -299,10 +299,15 @@ const settlements = new Set([
 ]);
 const evidence: unknown[] = [];
 
-it.each(cases)(
+it.each(
+  cases.flatMap((story) =>
+    [false, true].map((siblings) => ({ ...story, siblings })),
+  ),
+)(
   "$name",
   async ({
     name,
+    siblings,
     keys = [],
     adyenWithoutKey = false,
     seen = {},
@@ -324,6 +329,13 @@ it.each(cases)(
     try {
       handle = await attachInterceptor(stub.url, {
         placeholder,
+        ...(siblings
+          ? {
+              cardConnectMode: "test" as const,
+              bolt: { environment: "sandbox" as const, cvc: "123" },
+              flowersContinuation: true,
+            }
+          : {}),
         ...(profileId ? { profileId } : {}),
         logger: {
           warn: (message, fields) => warnings.push({ message, fields }),

@@ -33,15 +33,16 @@ function frame(tree: unknown, id: string): Record<string, unknown> | undefined {
   }
 }
 
+interface ActiveDocument {
+  scope: BoltDocument;
+  session: BoltDocumentSession;
+  active: number;
+  continuation?: { answer: string; body: string; expiresAt: number };
+}
+
 export class BoltFetchHandler {
-  private readonly documents = new Map<
-    string,
-    { scope: BoltDocument; session: BoltDocumentSession; active: number }
-  >();
-  private readonly keys = new Map<
-    string,
-    { scope: BoltDocument; session: BoltDocumentSession; active: number }
-  >();
+  private readonly documents = new Map<string, ActiveDocument>();
+  private readonly keys = new Map<string, ActiveDocument>();
   private closed = false;
   constructor(
     private readonly connection: Pick<CdpConnection, "send">,
@@ -75,6 +76,7 @@ export class BoltFetchHandler {
             event.method === "Page.frameDetached") &&
             frameId === document.scope.frameId));
       if (invalid) {
+        document.continuation = undefined;
         document.session.close();
         this.documents.delete(id);
       }
@@ -259,17 +261,41 @@ export class BoltFetchHandler {
       release: () => {
         if (released) return;
         released = true;
-        if (--document.active === 0) document.session.close();
+        if (--document.active === 0) {
+          document.continuation = undefined;
+          document.session.close();
+        }
       },
       body: envelope,
-      continue: (answer: string) =>
-        document.session.continue(scope, JSON.parse(answer)),
+      continue: (answer: string) => {
+        if (
+          released ||
+          this.closed ||
+          this.documents.get(`${sessionId}\0${frameId}`) !== document
+        )
+          throw new Error("bolt_document");
+        if (document.continuation) {
+          if (
+            document.continuation.answer !== answer ||
+            Date.now() >= document.continuation.expiresAt
+          )
+            throw new Error("bolt_continuation");
+          return document.continuation.body;
+        }
+        const expiresAt = Date.now() + document.session.remainingMs;
+        const body = document.session.continue(scope, JSON.parse(answer));
+        document.continuation = { answer, body, expiresAt };
+        return body;
+      },
     };
   }
 
   close(): void {
     this.closed = true;
-    for (const document of this.documents.values()) document.session.close();
+    for (const document of this.documents.values()) {
+      document.continuation = undefined;
+      document.session.close();
+    }
     this.documents.clear();
     this.keys.clear();
   }
