@@ -36,7 +36,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/assembled-browser-pay"
           pnpm --filter @sapiom/browser-pay pack --pack-destination "$RUNNER_TEMP/assembled-browser-pay"
           cd "$RUNNER_TEMP/assembled-browser-pay"
-          sha256sum *.tgz > SHA256SUMS
+          cp "$GITHUB_WORKSPACE/packages/browser-pay/test/cdp-stub.ts" ./cdp-stub.ts
+          sha256sum *.tgz cdp-stub.ts > SHA256SUMS
           git -C "$GITHUB_WORKSPACE" rev-parse HEAD > SOURCE_SHA
       - name: Retain tested package
         if: matrix.node == '22.x'
