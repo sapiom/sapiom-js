@@ -40,6 +40,26 @@ async function fixture(postData?: string) {
   stub.emit({
     method: "Target.attachedToTarget",
     params: {
+      sessionId: "merchant-page",
+      waitingForDebugger: true,
+      targetInfo: {
+        targetId: "merchant-target",
+        type: "page",
+        url: "https://merchant.example/checkout",
+      },
+    },
+  });
+  await waitFor(
+    () =>
+      stub.commands.some(
+        (c) => c.method === "Fetch.enable" && c.sessionId === "merchant-page",
+      ),
+    "merchant interception enabled",
+  );
+  stub.emit({
+    method: "Target.attachedToTarget",
+    sessionId: "merchant-page",
+    params: {
       sessionId,
       waitingForDebugger: true,
       targetInfo: {
@@ -103,11 +123,14 @@ describe("Airwallex-shaped iframe request diagnostics", () => {
       try {
         f.pause(mode === "inline" ? confirm : undefined);
         await waitFor(
-          () => f.events.some((e) => e.type === "relayed"),
-          "relay completed",
+          () =>
+            f.events.some((e) => e.type === "relayed" || e.type === "failed"),
+          "request completed",
         );
+        expect(f.events.some((e) => e.type === "relayed")).toBe(true);
         expect(f.calls).toHaveLength(1);
         expect(f.calls[0].request.body).toBe(confirm);
+        expect(f.calls[0].pageOrigin).toBe("https://merchant.example");
         expect(f.commands("Fetch.fulfillRequest")).toHaveLength(1);
         expect(f.commands("Fetch.continueRequest")).toHaveLength(0);
         expect(f.commands("Fetch.failRequest")).toHaveLength(0);
