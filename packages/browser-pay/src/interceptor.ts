@@ -54,6 +54,8 @@ export interface AttachOptions {
   bolt?: BoltMode;
   /** Opt-in route requiring the backend Flowers continuation consumer. */
   flowersContinuation?: boolean;
+  /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
+  requestCorrelation?: boolean;
   relay: PaymentRelay;
   /** The one placeholder the agent was given for this checkout. */
   placeholder: HeldPlaceholder;
@@ -147,7 +149,10 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * included. Challenge `pageId` is the owning top-level CDP target ID,
  * captured at request receipt; absent when the owning page is unknown.
  */
-export type InterceptorEvent =
+export type InterceptorEvent = {
+  requestOrdinal?: number;
+  relayRequestOrdinal?: number;
+} & (
   | { type: "challenge"; origin: string; pageId?: string }
   | {
       type: "challenge_prompt";
@@ -197,7 +202,8 @@ export type InterceptorEvent =
    * typed in; `reported` is true when the backend answered the report, also
    * when it already had one for this placeholder.
    */
-  | { type: "not_sent"; url: string; reported: boolean };
+  | { type: "not_sent"; url: string; reported: boolean }
+);
 
 type PublicRefusal = Omit<
   Extract<InterceptorEvent, { type: "refused" }>,
@@ -470,6 +476,8 @@ type ChallengeEntry =
     };
 
 interface Inflight {
+  requestOrdinal: number;
+  relayRequestOrdinal?: number;
   key: string;
   sessionId: string;
   requestId: string;
@@ -488,9 +496,11 @@ interface PausedRequest {
   postDataEntries?: { bytes?: string }[];
   networkId?: string;
   frameId?: string;
+  resourceType?: string;
 }
 
 interface Flight {
+  requestOrdinal: number;
   promise: Promise<RelayResponse>;
   controller: AbortController;
   waiters: number;
@@ -570,6 +580,7 @@ class PaymentInterceptor {
   >();
   private readonly enabledSessions = new Set<string>();
   private readonly listeners = new Set<Listener>();
+  private requestSequence = 0;
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
   private readonly unknownKeys = new Set<string>();
@@ -1258,6 +1269,9 @@ class PaymentInterceptor {
         type: "failed",
         url: request.url,
         reason: "unknown_session",
+        ...(this.options.requestCorrelation
+          ? { requestOrdinal: ++this.requestSequence }
+          : {}),
       });
       return;
     }
@@ -1286,6 +1300,7 @@ class PaymentInterceptor {
       key,
       sessionId,
       requestId,
+      requestOrdinal: ++this.requestSequence,
       phase: { status: "open" },
       challenge: this.reserveChallenge(request, sessionId),
     };
@@ -1323,7 +1338,12 @@ class PaymentInterceptor {
     } catch {
       this.resolveChallenge(entry, undefined);
       await this.settle(entry, "fail");
-      this.emit({ type: "failed", url: request.url, reason: "network" });
+      this.emit({
+        type: "failed",
+        url: request.url,
+        reason: "network",
+        ...this.requestCorrelation(entry),
+      });
     } finally {
       entry.release?.();
     }
@@ -1374,7 +1394,11 @@ class PaymentInterceptor {
     request: PausedRequest,
     redirectWatch?: AdyenDetailsWatch,
   ): Promise<Decision> {
-    const read = await this.readHeld(entry.sessionId, request);
+    const read = await this.readHeld(
+      entry.sessionId,
+      request,
+      entry.requestOrdinal,
+    );
     this.resolveChallenge(
       entry,
       read.kind === "unreadable" || !entry.challenge
@@ -1426,6 +1450,12 @@ class PaymentInterceptor {
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
     if (!read.exact) {
+      this.reportBodyFailure(
+        request,
+        "text_not_exact",
+        "after_match",
+        entry.requestOrdinal,
+      );
       return { action: "fail", reason: "unreadable_body" };
     }
     if (this.closed) return { action: "fail", reason: "detached" };
@@ -1433,6 +1463,7 @@ class PaymentInterceptor {
     this.handover.held = true;
     this.emit({
       type: "paused",
+      ...this.requestCorrelation(entry),
       url: request.url,
       method: request.method,
       targetType,
@@ -1587,19 +1618,22 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
-    const decision = await this.awaitRelay({
-      injectionRef: this.options.placeholder.injectionRef,
-      ...route,
-      pageOrigin,
-      ...(pageUrl !== undefined ? { pageUrl } : {}),
-      request: {
-        method: request.method,
-        url: request.url,
-        headers,
-        body: sealed?.body ?? read.body,
+    const decision = await this.awaitRelay(
+      {
+        injectionRef: this.options.placeholder.injectionRef,
+        ...route,
+        pageOrigin,
+        ...(pageUrl !== undefined ? { pageUrl } : {}),
+        request: {
+          method: request.method,
+          url: request.url,
+          headers,
+          body: sealed?.body ?? read.body,
+        },
+        idempotencyKey,
       },
-      idempotencyKey,
-    });
+      entry,
+    );
     if (
       cardConnect &&
       decision.action === "fail" &&
@@ -1943,11 +1977,17 @@ class PaymentInterceptor {
     return keys.size === 1 ? [...keys][0] : undefined;
   }
 
-  private async awaitRelay(relayRequest: RelayRequest): Promise<Decision> {
+  private async awaitRelay(
+    relayRequest: RelayRequest,
+    entry: Inflight,
+  ): Promise<Decision> {
     const { idempotencyKey } = relayRequest;
-    const flight = this.relayOnce(idempotencyKey, (signal) =>
-      this.pollRelay(relayRequest, signal),
+    const flight = this.relayOnce(
+      idempotencyKey,
+      entry.requestOrdinal,
+      (signal) => this.pollRelay(relayRequest, signal, entry.requestOrdinal),
     );
+    entry.relayRequestOrdinal = flight.requestOrdinal;
     let response: RelayResponse;
     try {
       response = await failAfter(flight.promise, this.timeoutMs);
@@ -1966,6 +2006,7 @@ class PaymentInterceptor {
   private async pollRelay(
     relayRequest: RelayRequest,
     signal: AbortSignal,
+    requestOrdinal: number,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
     let poll = 0;
@@ -1978,7 +2019,11 @@ class PaymentInterceptor {
         return { outcome: "unknown" };
       }
       try {
-        const response = await this.postAttempt(relayRequest, signal);
+        const response = await this.postAttempt(
+          relayRequest,
+          signal,
+          requestOrdinal,
+        );
         if (response.outcome === "unknown") {
           if (relayRequest.profileId === "cardconnect")
             this.cardConnectUncertain = true;
@@ -1998,6 +2043,7 @@ class PaymentInterceptor {
   private async postAttempt(
     relayRequest: RelayRequest,
     signal: AbortSignal,
+    requestOrdinal: number,
   ): Promise<RelayResponse> {
     const attempt = new AbortController();
     let timedOut = false;
@@ -2014,6 +2060,7 @@ class PaymentInterceptor {
     try {
       return await this.options.relay.relay(relayRequest, {
         signal: attempt.signal,
+        ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
       });
     } catch (error) {
       if (timedOut && !signal.aborted) throw new RelayTimeoutError();
@@ -2913,16 +2960,60 @@ class PaymentInterceptor {
     }
   }
 
+  private requestCorrelation(entry: Inflight): {
+    requestOrdinal?: number;
+    relayRequestOrdinal?: number;
+  } {
+    return this.options.requestCorrelation
+      ? {
+          requestOrdinal: entry.requestOrdinal,
+          ...(entry.relayRequestOrdinal !== undefined
+            ? { relayRequestOrdinal: entry.relayRequestOrdinal }
+            : {}),
+        }
+      : {};
+  }
+
+  private reportBodyFailure(
+    request: PausedRequest,
+    reason: BodyReadFailure,
+    recognition: "before_match" | "after_match",
+    requestOrdinal: number,
+  ): void {
+    const plan = postDataPlan(request);
+    this.safeWarn("request body unreadable", {
+      ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
+      reason,
+      source: plan === "fetch" ? "network" : plan === "empty" ? "none" : plan,
+      recognition,
+      category:
+        request.resourceType === "XHR"
+          ? "xhr"
+          : request.resourceType === "Fetch"
+            ? "fetch"
+            : request.resourceType === "Document"
+              ? "document"
+              : request.resourceType === "Ping"
+                ? "ping"
+                : request.resourceType === undefined
+                  ? "unknown"
+                  : "other",
+    });
+  }
+
   private async readHeld(
     sessionId: string,
     request: PausedRequest,
+    requestOrdinal: number,
   ): Promise<HeldRead> {
     const urlHeld = textHoldsPlaceholderNumber(request.url, this.number);
     if (urlHeld && this.closed) return { kind: "held", body: "", exact: true };
     if (postDataPlan(request) === "empty") {
       return { kind: urlHeld ? "held" : "miss", body: "", exact: true };
     }
-    const read = await readBody(this.connection, sessionId, request);
+    const read = await readBody(this.connection, sessionId, request, (reason) =>
+      this.reportBodyFailure(request, reason, "before_match", requestOrdinal),
+    );
     if (read === undefined) return { kind: "unreadable" };
     const { text: body, exact } = read;
     if (urlHeld || textHoldsPlaceholderNumber(body, this.number)) {
@@ -2977,21 +3068,37 @@ class PaymentInterceptor {
     }
     if (decision.action === "fail") {
       await this.settle(entry, "fail");
-      this.emit({ type: "failed", url, reason: decision.reason });
+      this.emit({
+        type: "failed",
+        url,
+        reason: decision.reason,
+        ...this.requestCorrelation(entry),
+      });
       return;
     }
     if (decision.action === "refused") {
       await this.settle(entry, "fail");
-      this.emit({ type: "refused", url, ...decision.refusal });
+      this.emit({
+        type: "refused",
+        url,
+        ...decision.refusal,
+        ...this.requestCorrelation(entry),
+      });
       return;
     }
     const fulfilment = await this.fulfil(entry, decision.response);
     if (decision.opening) this.settleOpening(decision.opening, fulfilment);
     this.emit(
       fulfilment === "fulfilled"
-        ? { type: "relayed", url, status: decision.response.status }
+        ? {
+            type: "relayed",
+            url,
+            status: decision.response.status,
+            ...this.requestCorrelation(entry),
+          }
         : {
             type: "relayed_unfulfilled",
+            ...this.requestCorrelation(entry),
             url,
             status: decision.response.status,
           },
@@ -3078,6 +3185,7 @@ class PaymentInterceptor {
 
   private relayOnce(
     key: string,
+    requestOrdinal: number,
     start: (signal: AbortSignal) => Promise<RelayResponse>,
   ): Flight {
     const existing = this.relayFlights.get(key);
@@ -3091,7 +3199,7 @@ class PaymentInterceptor {
       if (current?.controller === controller) this.relayFlights.delete(key);
     });
     void promise.catch(() => {});
-    const flight: Flight = { controller, waiters: 1, promise };
+    const flight: Flight = { controller, waiters: 1, promise, requestOrdinal };
     this.relayFlights.set(key, flight);
     return flight;
   }
@@ -3330,6 +3438,12 @@ function failAfter<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+type BodyReadFailure =
+  | "missing_network_id"
+  | "command_failed"
+  | "empty_body_reply"
+  | "multipart_file_omitted"
+  | "text_not_exact";
 type PostDataPlan = "inline" | "entries" | "fetch" | "empty";
 
 // The entries' bytes come first: Chrome's inline postData is already decoded, lossily.
@@ -3363,6 +3477,7 @@ async function readBody(
   connection: CdpConnection,
   sessionId: string,
   request: PausedRequest,
+  reportFailure: (reason: BodyReadFailure) => void,
 ): Promise<{ text: string; exact: boolean } | undefined> {
   const plan = postDataPlan(request);
   if (plan === "empty") return { text: "", exact: true };
@@ -3376,7 +3491,10 @@ async function readBody(
       ),
     );
   }
-  if (!request.networkId) return undefined;
+  if (!request.networkId) {
+    reportFailure("missing_network_id");
+    return undefined;
+  }
   try {
     const result = await connection.send(
       "Network.getRequestPostData",
@@ -3384,16 +3502,21 @@ async function readBody(
       sessionId,
     );
     const postData = readStringField(result, "postData");
-    if (!postData) return undefined;
+    if (!postData) {
+      reportFailure("empty_body_reply");
+      return undefined;
+    }
     const body =
       isRecord(result) && result.base64Encoded === true
         ? utf8Text(Buffer.from(postData, "base64"))
         : decodedText(postData);
     if (isMultipart(request.headers) && multipartOmitsFileBytes(body.text)) {
+      reportFailure("multipart_file_omitted");
       return undefined;
     }
     return body;
   } catch {
+    reportFailure("command_failed");
     return undefined;
   }
 }

@@ -1,5 +1,11 @@
 # @sapiom/browser-pay
 
+## 0.10.1
+
+### Patch Changes
+
+- e96add5: Classify unreadable request bodies through the optional logger using bounded reason, body-source, recognition-stage and CDP resource-category fields. Request data and browser identifiers are excluded; interception behavior is unchanged.
+
 ## 0.10.0
 
 ### Minor Changes
