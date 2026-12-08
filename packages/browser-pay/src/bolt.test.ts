@@ -52,6 +52,41 @@ function fixture() {
 }
 
 describe("Bolt document continuation", () => {
+  it("exports bounded placeholder verification evidence only for the captured document", () => {
+    const f = fixture();
+    expect(() => f.session.relayEnvelope(scope)).toThrow("bolt_request");
+    const body = f.seal();
+    const captured = f.session.capture(scope, tokenUrl, body, placeholder);
+    const evidence = JSON.parse(f.session.relayEnvelope(scope));
+    expect(Object.keys(evidence).sort()).toEqual([
+      "document",
+      "recipientKey",
+      "requestHash",
+      "sealedBody",
+      "standInSecret",
+      "version",
+    ]);
+    expect(evidence).toMatchObject({
+      version: 1,
+      document: scope,
+      sealedBody: body,
+      requestHash: captured.requestHash,
+      recipientKey: captured.recipientKey,
+    });
+    expect(
+      b64(
+        nacl.box.keyPair.fromSecretKey(
+          Buffer.from(evidence.standInSecret, "base64"),
+        ).publicKey,
+      ),
+    ).toBe(f.standIn);
+    expect(JSON.stringify(evidence)).not.toContain(placeholder.number);
+    expect(() =>
+      f.session.relayEnvelope({ ...scope, loaderId: "other" }),
+    ).toThrow("bolt_document");
+    expect(() => f.session.relayEnvelope(scope)).toThrow("bolt_document");
+  });
+
   it("substitutes a key, verifies the sealed placeholder and returns only the token to the original sender", () => {
     const f = fixture();
     const body = f.seal();

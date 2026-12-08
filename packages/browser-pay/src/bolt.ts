@@ -255,6 +255,26 @@ export class BoltDocumentSession {
     return { ...binding };
   }
 
+  /** Only the authenticated relay receives this stand-in key; it never encrypted a real card. */
+  relayEnvelope(scope: BoltDocument): string {
+    this.check(scope);
+    if (this.state !== "captured" || !this.captured)
+      throw new Error("bolt_request");
+    return JSON.stringify({
+      version: 1,
+      document: {
+        sessionId: scope.sessionId,
+        frameId: scope.frameId,
+        loaderId: scope.loaderId,
+        injectionRef: scope.injectionRef,
+      },
+      sealedBody: this.captured.binding.body,
+      requestHash: this.captured.binding.requestHash,
+      recipientKey: this.captured.binding.recipientKey,
+      standInSecret: Buffer.from(this.secret).toString("base64"),
+    });
+  }
+
   continue(scope: BoltDocument, answer: BoltContinuation): string {
     this.check(scope);
     const capture = this.captured;
