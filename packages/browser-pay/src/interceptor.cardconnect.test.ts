@@ -42,7 +42,11 @@ describe.each([false, true])(
     let answer: () => Promise<RelayResponse>;
     let events: InterceptorEvent[];
     let relayOrdinals: (number | undefined)[];
-    async function arm(enabled = true, correlation = false) {
+    async function arm(
+      enabled = true,
+      correlation = false,
+      merchantOrigin = "https://merchant.example",
+    ) {
       events = [];
       relayOrdinals = [];
       calls = [];
@@ -125,7 +129,7 @@ describe.each([false, true])(
       });
       handle.on((event) => events.push(event));
       for (const [sessionId, type, href] of [
-        ["page", "page", "https://merchant.example"],
+        ["page", "page", merchantOrigin],
         ["frame", "iframe", origin + "/itoke/ajax-tokenizer.html"],
       ]) {
         stub.emit({
@@ -252,6 +256,69 @@ describe.each([false, true])(
       expect(relayOrdinals).toEqual([expect.any(Number)]);
       expect(calls).toHaveLength(1);
     });
+    if (siblings)
+      it("correlates interleaved repeated Flowers and CardConnect flights independently", async () => {
+        const merchant = "https://www.harryanddavid.com";
+        await arm(true, true, merchant);
+        const replies: ((value: RelayResponse) => void)[] = [];
+        answer = () => new Promise((resolve) => replies.push(resolve));
+        const flowers = (id: string) =>
+          stub.emit({
+            method: "Fetch.requestPaused",
+            sessionId: "page",
+            params: {
+              requestId: id,
+              frameId: "target-page",
+              resourceType: "Fetch",
+              request: {
+                url: `${merchant}/r/api/checkout/v2/cart/cart-a/submitcart`,
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                hasPostData: true,
+                postData:
+                  '{"payment":{"accountNumber":"synthetic-token","cvv":"000","expirationMonth":"04","expirationYear":"2029","lastFourDigits":"4242","isCardTokenized":true}}',
+              },
+            },
+          });
+        pause("interleaved-card-a");
+        await waitFor(() => calls.length === 1, "CardConnect flight started");
+        flowers("interleaved-flowers-a");
+        await waitFor(() => calls.length === 2, "Flowers flight started");
+        pause("interleaved-card-b");
+        flowers("interleaved-flowers-b");
+        await waitFor(
+          () => events.filter((event) => event.type === "paused").length === 4,
+          "four pauses observed",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(calls.map((call) => call.profileId)).toEqual([
+          "cardconnect",
+          "flowers-order",
+        ]);
+        replies[1](token);
+        await waitFor(
+          () => events.filter((event) => event.type === "relayed").length === 2,
+          "Flowers waiters completed first",
+        );
+        replies[0](token);
+        await waitFor(
+          () => events.filter((event) => event.type === "relayed").length === 4,
+          "both flights completed",
+        );
+        const terminal = events.filter((event) => event.type === "relayed");
+        expect(
+          new Set(terminal.map((event) => event.requestOrdinal)).size,
+        ).toBe(4);
+        expect(
+          terminal.slice(0, 2).map((event) => event.relayRequestOrdinal),
+        ).toEqual([relayOrdinals[1], relayOrdinals[1]]);
+        expect(
+          terminal.slice(2).map((event) => event.relayRequestOrdinal),
+        ).toEqual([relayOrdinals[0], relayOrdinals[0]]);
+        expect(relayOrdinals).toEqual([expect.any(Number), expect.any(Number)]);
+        expect(relayOrdinals[0]).not.toBe(relayOrdinals[1]);
+        expect(calls).toHaveLength(2);
+      });
     it("does not resend identical or newly encrypted requests after unknown", async () => {
       await arm();
       answer = async () => ({ outcome: "unknown" });
