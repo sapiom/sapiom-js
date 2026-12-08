@@ -171,7 +171,7 @@ export class BoltDocumentSession {
       }
       this.origin = endpoint.origin;
       this.recipientKey = key;
-      this.state = "prepared";
+      if (this.state === "new") this.state = "prepared";
       return Buffer.from(this.publicKey).toString("base64");
     } catch {
       this.close();
@@ -182,13 +182,13 @@ export class BoltDocumentSession {
   keyFulfilled(scope: BoltDocument, publicKey: string): void {
     this.check(scope);
     if (
-      this.state !== "prepared" ||
+      !["prepared", "key", "captured"].includes(this.state) ||
       publicKey !== Buffer.from(this.publicKey).toString("base64")
     ) {
       this.close();
       throw new Error("bolt_key");
     }
-    this.state = "key";
+    if (this.state === "prepared") this.state = "key";
   }
 
   capture(

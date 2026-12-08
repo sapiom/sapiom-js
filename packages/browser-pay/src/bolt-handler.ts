@@ -201,6 +201,12 @@ export class BoltFetchHandler {
       } finally {
         await reader.cancel();
       }
+      if (
+        this.closed ||
+        this.documents.get(`${sessionId}\0${frameId}`) !== document ||
+        document.active > 0
+      )
+        throw new Error("bolt_in_progress");
       const substitute = document.session.keyResponse(
         scope,
         { url: url.href, status: 200, body },
@@ -223,7 +229,7 @@ export class BoltFetchHandler {
       document.session.keyFulfilled(scope, substitute);
     } catch {
       this.keys.delete(id);
-      document?.session.close();
+      if (document && document.active === 0) document.session.close();
       await this.connection
         .send(
           "Fetch.failRequest",

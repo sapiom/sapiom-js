@@ -21,6 +21,7 @@ describe.each([false, true])(
     let loader: string;
     let pendingRelay: Promise<void> | undefined;
     let refuse = false;
+    let delayedKeyAck: Promise<object> | undefined;
     afterEach(async () => {
       await handle?.detach();
       await stub?.close();
@@ -28,6 +29,7 @@ describe.each([false, true])(
     });
     async function setup(enabled = true) {
       pendingRelay = undefined;
+      delayedKeyAck = undefined;
       refuse = false;
       processor = nacl.box.keyPair();
       requests = [];
@@ -39,6 +41,11 @@ describe.each([false, true])(
         return new Response(b64(processor.publicKey));
       });
       stub = await startCdpStub((command) => {
+        if (
+          command.method === "Fetch.fulfillRequest" &&
+          command.params.requestId === "delayed-key"
+        )
+          return delayedKeyAck;
         if (command.method === "Target.getTargets") return { targetInfos: [] };
         if (command.method === "Page.getFrameTree")
           return { frameTree: { frame: { id: "frame", loaderId: loader } } };
@@ -445,6 +452,75 @@ describe.each([false, true])(
           const fresh = await key("after-duplicates");
           expect(fresh).not.toBe(substitute);
         }
+      },
+    );
+    it.each([false, true])(
+      "preserves the active token across a late key response (ack=%s)",
+      async (acknowledgement) => {
+        await setup();
+        const substitute = await key();
+        pause("delayed-key", `${origin}/public_key`);
+        await waitFor(
+          () =>
+            stub.commands.some(
+              (c) =>
+                c.method === "Fetch.continueRequest" &&
+                c.params.requestId === "delayed-key",
+            ),
+          "second key admitted",
+        );
+        let acknowledge!: () => void;
+        if (acknowledgement) {
+          delayedKeyAck = new Promise<object>((resolve) => {
+            acknowledge = () => resolve({});
+          });
+          pause("delayed-key", `${origin}/public_key`, undefined, true);
+          await waitFor(
+            () =>
+              stub.commands.some(
+                (c) =>
+                  c.method === "Fetch.fulfillRequest" &&
+                  c.params.requestId === "delayed-key",
+              ),
+            "second key awaiting ack",
+          );
+        }
+        let complete!: () => void;
+        pendingRelay = new Promise<void>((resolve) => {
+          complete = resolve;
+        });
+        pause("token", `${origin}/token`, sealed(substitute).body);
+        await waitFor(() => requests.length === 1, "token in flight");
+        if (acknowledgement) {
+          const ack = jest.spyOn(BoltDocumentSession.prototype, "keyFulfilled");
+          acknowledge();
+          await waitFor(
+            () => ack.mock.calls.length > 0,
+            "late acknowledgement processed",
+          );
+        } else {
+          pause("delayed-key", `${origin}/public_key`, undefined, true);
+          await waitFor(
+            () =>
+              stub.commands.some(
+                (c) =>
+                  c.method === "Fetch.failRequest" &&
+                  c.params.requestId === "delayed-key",
+              ),
+            "late key refused",
+          );
+        }
+        complete();
+        await waitFor(
+          () =>
+            stub.commands.some(
+              (c) =>
+                c.method === "Fetch.fulfillRequest" &&
+                c.params.requestId === "token",
+            ),
+          "original token fulfilled",
+        );
+        expect(requests).toHaveLength(1);
       },
     );
     it("leaves key requests untouched when disabled", async () => {
