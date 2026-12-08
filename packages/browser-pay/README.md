@@ -156,6 +156,12 @@ Every host is a lowercase hostname, with no scheme, port, path or query. `typedF
 
 The report says the number was typed and no request was held. A checkout abandoned after typing, and a card sent over a WebSocket or from a worker, report the same as a card encrypted in the page.
 
+## Flowers continuation (opt-in)
+
+`flowersContinuation: true` holds Harry & David's exact tokenized `submitcart` POST and routes it to `flowers-order` with the original body, merchant headers and existing top-level `pageUrl`. It is off by default and requires the backend continuation consumer to be registered. The shared tokenizer remains on the ordinary generic route.
+
+The backend alone resolves the injection's accepted token and once-bound cart, validates the four partial placeholder fields and admits the bounded continuation. The SDK keeps no token evidence or separate send lifecycle. A refusal fails the held request; an unknown outcome is never resent. Enabling this option does not establish merchant acceptance or bypass merchant checkout restrictions.
+
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:

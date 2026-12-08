@@ -6,6 +6,7 @@ import {
   type AdyenEncryptedField,
 } from "./adyen-blobs.js";
 import { adyenHandler } from "./adyen-handler.js";
+import { flowersHandler } from "./flowers-handler.js";
 import { CdpCommandError, CdpConnection, type CdpEvent } from "./cdp.js";
 import {
   isAdyenActionResult,
@@ -40,6 +41,8 @@ import {
 import { TYPED_BINDING, typedWatchScript } from "./typed-watch.js";
 
 export interface AttachOptions {
+  /** Opt-in route requiring the backend Flowers continuation consumer. */
+  flowersContinuation?: boolean;
   relay: PaymentRelay;
   /** The one placeholder the agent was given for this checkout. */
   placeholder: HeldPlaceholder;
@@ -1285,6 +1288,9 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    const flowers =
+      this.options.flowersContinuation === true &&
+      flowersHandler.recognise(read.body, [], request.url);
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(
@@ -1300,7 +1306,7 @@ class PaymentInterceptor {
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (read.kind === "miss" && !adyen && !details) {
+    if (read.kind === "miss" && !adyen && !details && !flowers) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
@@ -1413,6 +1419,15 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
+    } else if (flowers) {
+      const prepared = flowersHandler.send({
+        method: request.method,
+        pageOrigin,
+      });
+      if (prepared.kind === "refused")
+        return { action: "fail", reason: prepared.reason };
+      route = { profileId: prepared.profileId };
+      forwarded = genericHeader;
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
