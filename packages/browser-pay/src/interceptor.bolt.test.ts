@@ -113,23 +113,24 @@ describe("Bolt registered Fetch flow", () => {
       },
     });
   }
-  async function key() {
-    pause("key", `${origin}/public_key`);
+  async function key(id = "key") {
+    pause(id, `${origin}/public_key`);
     await waitFor(
       () =>
         stub.commands.some(
           (c) =>
             c.method === "Fetch.continueRequest" &&
-            c.params.interceptResponse === true,
+            c.params.interceptResponse === true &&
+            c.params.requestId === id,
         ),
       "key watched",
     );
-    pause("key", `${origin}/public_key`, undefined, true);
+    pause(id, `${origin}/public_key`, undefined, true);
     await waitFor(
       () =>
         stub.commands.some(
           (c) =>
-            c.method === "Fetch.fulfillRequest" && c.params.requestId === "key",
+            c.method === "Fetch.fulfillRequest" && c.params.requestId === id,
         ),
       "key fulfilled",
     );
@@ -137,7 +138,7 @@ describe("Bolt registered Fetch flow", () => {
       String(
         stub.commands.find(
           (c) =>
-            c.method === "Fetch.fulfillRequest" && c.params.requestId === "key",
+            c.method === "Fetch.fulfillRequest" && c.params.requestId === id,
         )!.params.body,
       ),
       "base64",
@@ -281,7 +282,7 @@ describe("Bolt registered Fetch flow", () => {
         ),
       "key failed",
     );
-    const substitute = await key();
+    const substitute = await key("key-retry");
     expect(Buffer.from(substitute, "base64")).toHaveLength(32);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(requests).toEqual([]);
