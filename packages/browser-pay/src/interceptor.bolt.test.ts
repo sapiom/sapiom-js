@@ -241,10 +241,11 @@ describe("Bolt registered Fetch flow", () => {
     expect(JSON.stringify(response)).not.toContain(envelope.standInSecret);
   });
   it("rejects a token before relay when the document key cannot cover the relay deadline", async () => {
+    let now = Date.now();
+    jest.spyOn(Date, "now").mockImplementation(() => now);
     await setup();
     const substitute = await key();
-    const now = Date.now();
-    jest.spyOn(Date, "now").mockReturnValue(now + 70_000);
+    now += 70_000;
     pause("token", `${origin}/token`, sealed(substitute).body);
     await waitFor(
       () =>
