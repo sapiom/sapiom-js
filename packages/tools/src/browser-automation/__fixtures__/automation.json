@@ -1,0 +1,274 @@
+{
+  "host": "automation",
+  "source": "Captured from the gateway's HTTP test harness: its real controllers, guards and Postgres, with the browser vendor's API faked. Sessions were opened with the capability router's proof. Sapiom commit 8cce2a468 (SAP-5456), Dec 3 2026. The open was captured in a second run; its session ID is set to the first run's so one session runs through.",
+  "exchanges": [
+    {
+      "name": "sessions.open (gateway, via the router)",
+      "method": "POST",
+      "route": "/v1/browser/sessions",
+      "status": 200,
+      "body": {
+        "data": {
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "cdpUrl": "wss://cdp.automation.test/005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "liveViewUrl": "https://live.automation.test/005a74cf-3baf-4e2c-b74f-315c46d86a1d"
+        }
+      }
+    },
+    {
+      "name": "sessions.get",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 200,
+      "body": {
+        "data": {
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "active",
+          "tags": ["contract"]
+        }
+      }
+    },
+    {
+      "name": "sessions.recover.completed",
+      "method": "GET",
+      "route": "/v1/browser/sessions/recovery/:idempotencyKey",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "completed",
+          "sessions": [
+            {
+              "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+              "tags": ["contract"],
+              "status": "active"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sessions.recover.not_found",
+      "method": "GET",
+      "route": "/v1/browser/sessions/recovery/:idempotencyKey",
+      "status": 404,
+      "body": {
+        "statusCode": 404,
+        "message": "Unknown browser creation",
+        "error": "Not Found",
+        "requestId": "78f6592e-55b9-4b89-b304-24ecd8a32c96"
+      }
+    },
+    {
+      "name": "recordings.list",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId/recordings",
+      "status": 200,
+      "body": {
+        "data": {
+          "items": [
+            {
+              "id": "recording-005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+              "isPrimary": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "recordings.pause",
+      "method": "POST",
+      "route": "/v1/browser/sessions/:sessionId/recordings/pause",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "success"
+        }
+      }
+    },
+    {
+      "name": "recordings.resume",
+      "method": "POST",
+      "route": "/v1/browser/sessions/:sessionId/recordings/resume",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "success"
+        }
+      }
+    },
+    {
+      "name": "recordings.fetch",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId/recordings/primary/fetch",
+      "status": 200,
+      "headers": {
+        "content-type": "video/mp4"
+      }
+    },
+    {
+      "name": "tasks.start",
+      "method": "POST",
+      "route": "/v1/browser/tasks",
+      "status": 200,
+      "body": {
+        "data": {
+          "taskId": "b0cc02f6-2b01-4fc0-b773-ff17d6aef6c0",
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "running"
+        }
+      }
+    },
+    {
+      "name": "tasks.get",
+      "method": "GET",
+      "route": "/v1/browser/tasks/:taskId",
+      "status": 200,
+      "body": {
+        "data": {
+          "taskId": "b0cc02f6-2b01-4fc0-b773-ff17d6aef6c0",
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "running"
+        }
+      }
+    },
+    {
+      "name": "tasks.pause",
+      "method": "POST",
+      "route": "/v1/browser/tasks/:taskId/pause",
+      "status": 200,
+      "body": {
+        "data": {
+          "taskId": "b0cc02f6-2b01-4fc0-b773-ff17d6aef6c0",
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "success"
+        }
+      }
+    },
+    {
+      "name": "tasks.interventions",
+      "method": "GET",
+      "route": "/v1/browser/tasks/:taskId/interventions",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "waiting",
+          "requests": [
+            {
+              "requestId": "input-1",
+              "message": "Choose a time",
+              "inputType": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "tasks.respond",
+      "method": "POST",
+      "route": "/v1/browser/tasks/:taskId/respond",
+      "status": 200,
+      "body": {
+        "data": {
+          "taskId": "b0cc02f6-2b01-4fc0-b773-ff17d6aef6c0",
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "success"
+        }
+      }
+    },
+    {
+      "name": "tasks.resume",
+      "method": "POST",
+      "route": "/v1/browser/tasks/:taskId/resume",
+      "status": 200,
+      "body": {
+        "data": {
+          "taskId": "b0cc02f6-2b01-4fc0-b773-ff17d6aef6c0",
+          "sessionId": "005a74cf-3baf-4e2c-b74f-315c46d86a1d",
+          "status": "success"
+        }
+      }
+    },
+    {
+      "name": "recordings.delete",
+      "method": "DELETE",
+      "route": "/v1/browser/sessions/:sessionId/recordings/:recordingId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "deleted"
+        }
+      }
+    },
+    {
+      "name": "profiles.save",
+      "method": "POST",
+      "route": "/v1/browser/profiles",
+      "status": 200,
+      "body": {
+        "data": {
+          "profileId": "c1d1b057b5d72dfcc83db7394571409818ed06133b9a531dae8edea6081946a2",
+          "status": "scheduled"
+        }
+      }
+    },
+    {
+      "name": "sessions.closeManaged",
+      "method": "DELETE",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "terminated",
+          "settlement": "completed"
+        }
+      }
+    },
+    {
+      "name": "profiles.get",
+      "method": "GET",
+      "route": "/v1/browser/profiles/:profileId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "ready",
+          "profileId": "c1d1b057b5d72dfcc83db7394571409818ed06133b9a531dae8edea6081946a2"
+        }
+      }
+    },
+    {
+      "name": "profiles.delete",
+      "method": "DELETE",
+      "route": "/v1/browser/profiles/:profileId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "deleted"
+        }
+      }
+    },
+    {
+      "name": "sessions.closeManaged.recorded",
+      "method": "DELETE",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 200,
+      "body": {
+        "data": {
+          "status": "terminated",
+          "settlement": "completed"
+        }
+      }
+    },
+    {
+      "name": "sessions.get.not_found",
+      "method": "GET",
+      "route": "/v1/browser/sessions/:sessionId",
+      "status": 404,
+      "body": {
+        "statusCode": 404,
+        "message": "Unknown browser resource",
+        "error": "Not Found",
+        "requestId": "77181735-588f-4dbb-8c3f-a242c7db290a"
+      }
+    }
+  ]
+}

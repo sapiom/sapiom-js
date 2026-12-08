@@ -10,14 +10,25 @@ import {
 import { BrowserAutomationHttpError } from "./errors.js";
 
 const HANG = Symbol("hang");
-type FixtureResponse = Response | typeof HANG;
+/** Never answers, and ignores the abort signal too. */
+const DEAF = Symbol("deaf");
+/** Answers after `after` milliseconds, or fails with an abort error if aborted first. */
+interface Delayed {
+  after: number;
+  response: Response;
+}
+type FixtureResponse = Response | typeof HANG | typeof DEAF | Delayed;
 
-const createPath = "/v1/browser/sessions";
+const createPath = "/v1/capabilities/browser.session.create";
+const SESSIONS_HOST = "sessions.fixture.test";
 const recoveryPath = (key: string) =>
   `/v1/browser/sessions/recovery/${encodeURIComponent(key)}`;
 const closePath = (sessionId: string) =>
   `/v1/browser/sessions/${encodeURIComponent(sessionId)}`;
 
+/** The router's open answers with the session itself, not a `{ data }` envelope. */
+const opened = (data: unknown) =>
+  new Response(JSON.stringify(data), { status: 201 });
 const success = (data: unknown) =>
   new Response(JSON.stringify({ data }), { status: 200 });
 const failure = (status: number, body: Record<string, unknown> = {}) =>
@@ -32,6 +43,7 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
   );
   const requests: Array<{
     method: string;
+    host: string;
     path: string;
     headers: Headers;
     signal?: AbortSignal | null;
@@ -45,9 +57,10 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
       const requestUrl =
         typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       const method = init?.method ?? "GET";
-      const path = new URL(requestUrl).pathname;
+      const { host, pathname: path } = new URL(requestUrl);
       requests.push({
         method,
+        host,
         path,
         headers: new Headers(init?.headers),
         signal: init?.signal,
@@ -56,18 +69,34 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
             ? undefined
             : JSON.parse(init.body as string),
       });
-      const key = `${method} ${path}`;
+      const key =
+        host === SESSIONS_HOST
+          ? `${method} sessions:${path}`
+          : `${method} ${path}`;
       const queue = queues[key];
+      // The second browser host never saw a creation key unless a test says so.
+      if (!queue?.length && host === SESSIONS_HOST)
+        return failure(404, { code: "not_found" });
       if (!queue?.length) throw new Error(`Unexpected request: ${key}`);
       const response = queue.length === 1 ? queue[0] : queue.shift()!;
-      if (response === HANG) {
-        return new Promise<Response>((_resolve, reject) => {
+      if (response === DEAF) return new Promise<Response>(() => undefined);
+      if (response === HANG || !(response instanceof Response)) {
+        return new Promise<Response>((resolve, reject) => {
           const signal = init?.signal;
+          const timer =
+            response === HANG
+              ? undefined
+              : setTimeout(
+                  () => resolve(response.response.clone()),
+                  response.after,
+                );
           if (!signal) return;
-          const abort = () =>
+          const abort = () => {
+            clearTimeout(timer);
             reject(
               new DOMException("The operation was aborted.", "AbortError"),
             );
+          };
           if (signal.aborted) abort();
           else signal.addEventListener("abort", abort, { once: true });
         });
@@ -76,7 +105,14 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
     },
   );
   const transport = new Transport({ apiKey: "test-key", fetch });
-  const sessions = managedSessionLifecycle("https://fixture.test", transport);
+  const sessions = managedSessionLifecycle(
+    {
+      automation: "https://fixture.test",
+      sessions: `https://${SESSIONS_HOST}`,
+      core: "https://core.fixture.test",
+    },
+    transport,
+  );
   return { fetch, requests, sessions };
 }
 
@@ -88,7 +124,9 @@ const completedClose = () =>
   success({ status: "terminated", settlement: "completed" });
 const pendingClose = () =>
   success({ status: "terminated", settlement: "pending" });
-const sessionCreated = () => success(session);
+const sessionCreated = () => opened(session);
+const keyOf = (request: { body?: unknown }) =>
+  (request.body as { idempotencyKey?: string } | undefined)?.idempotencyKey;
 const defaultRoutes = () => ({
   [`POST ${createPath}`]: [sessionCreated()],
   [`DELETE ${closePath(session.sessionId)}`]: [completedClose()],
@@ -164,11 +202,8 @@ it("retries uncertain creation with the same key and input", async () => {
   );
   expect(creates).toHaveLength(2);
   expect(creates[0].body).toEqual(creates[1].body);
-  expect(creates[0].headers.get("idempotency-key")).toMatch(
+  expect(keyOf(creates[0])).toMatch(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
-  );
-  expect(creates[1].headers.get("idempotency-key")).toBe(
-    creates[0].headers.get("idempotency-key"),
   );
 });
 
@@ -236,9 +271,7 @@ it("times out and retries a hanging creation request", async () => {
   );
   expect(creates).toHaveLength(2);
   expect(creates[0].body).toEqual(creates[1].body);
-  expect(creates[0].headers.get("idempotency-key")).toBe(
-    creates[1].headers.get("idempotency-key"),
-  );
+  expect(keyOf(creates[0])).toBeDefined();
   expect(creates[0].signal).toBeInstanceOf(AbortSignal);
 });
 
@@ -270,7 +303,10 @@ it("recovers after an uncertain create followed by a definite error", async () =
   ).toHaveLength(2);
   expect(
     requests.filter(
-      ({ method, path }) => method === "GET" && path === recoveryPath(key),
+      ({ method, host, path }) =>
+        method === "GET" &&
+        host === "fixture.test" &&
+        path === recoveryPath(key),
     ),
   ).toHaveLength(1);
   expect(
@@ -308,7 +344,16 @@ it("recovers and closes a session after creation remains uncertain, then rethrow
   expect(fn).not.toHaveBeenCalled();
   expect(
     requests.filter(
-      ({ method, path }) => method === "GET" && path === recoveryPath(key),
+      ({ method, host, path }) =>
+        method === "GET" &&
+        host === "fixture.test" &&
+        path === recoveryPath(key),
+    ),
+  ).toHaveLength(3);
+  // Each round also asked the second host, which never saw the key.
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === SESSIONS_HOST,
     ),
   ).toHaveLength(3);
   expect(
@@ -316,6 +361,133 @@ it("recovers and closes a session after creation remains uncertain, then rethrow
       ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
     ),
   ).toHaveLength(1);
+});
+
+it("closes a session one host confirms while the other host never answers recovery", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      success({
+        status: "cleanup_only",
+        sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+      }),
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [HANG],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(10_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  // The answer came after a short wait, not after the request timeout.
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
+  expect(fn).not.toHaveBeenCalled();
+});
+
+it("closes a session a host confirms just before the request timeout while the other hangs", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      {
+        after: 29_500,
+        response: success({
+          status: "cleanup_only",
+          sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+        }),
+      },
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [HANG],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(40_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  // The confirmation from the first recovery request was kept, not timed out and asked again.
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
+  expect(fn).not.toHaveBeenCalled();
+});
+
+it("closes a session confirmed just before the request timeout while the other host ignores the abort", async () => {
+  const key = "create-key";
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(502), failure(409)],
+    [`GET ${recoveryPath(key)}`]: [
+      {
+        after: 29_500,
+        response: success({
+          status: "cleanup_only",
+          sessions: [{ sessionId: "lost-1", status: "active", tags: [] }],
+        }),
+      },
+    ],
+    [`GET sessions:${recoveryPath(key)}`]: [DEAF],
+    [`DELETE ${closePath("lost-1")}`]: [completedClose()],
+  });
+  const fn = jest.fn(async () => "unused");
+  const promise = runManagedSession(
+    sessions,
+    { recording: false, idempotencyKey: key },
+    fn,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({ status: 409 });
+  await jest.advanceTimersByTimeAsync(40_000);
+  await rejected;
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "DELETE" && path === closePath("lost-1"),
+    ),
+  ).toHaveLength(1);
+  expect(
+    requests.filter(
+      ({ method, host }) => method === "GET" && host === "fixture.test",
+    ),
+  ).toHaveLength(1);
+});
+
+it("still reports a timeout when a request never answers", async () => {
+  const { sessions } = fixture({ [`POST ${createPath}`]: [HANG] });
+  const promise = runManagedSession(
+    sessions,
+    { recording: false },
+    async () => "unused",
+    undefined,
+  );
+  const rejected = expect(promise).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  await jest.advanceTimersByTimeAsync(400_000);
+  await rejected;
 });
 
 it("retries pending close results until they complete", async () => {
@@ -388,11 +560,9 @@ it("uses a caller-supplied idempotency key", async () => {
     { recording: false, idempotencyKey: "caller-key" },
     async () => undefined,
   );
-  expect(
-    requests
-      .find(({ method }) => method === "POST")
-      ?.headers.get("idempotency-key"),
-  ).toBe("caller-key");
+  expect(keyOf(requests.find(({ method }) => method === "POST")!)).toBe(
+    "caller-key",
+  );
 });
 
 it("does not retry or recover after a certain creation error", async () => {
@@ -409,6 +579,109 @@ it("does not retry or recover after a certain creation error", async () => {
   ).toHaveLength(1);
   expect(requests.filter(({ method }) => method === "GET")).toHaveLength(0);
   expect(fn).not.toHaveBeenCalled();
+});
+
+it("retries the router's 503 and 504 with the same key and input", async () => {
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [failure(503), failure(504), sessionCreated()],
+    [`DELETE ${closePath(session.sessionId)}`]: [completedClose()],
+  });
+  const promise = runManagedSession(
+    sessions,
+    { recording: false },
+    async () => "opened",
+  );
+  await jest.advanceTimersByTimeAsync(6_000);
+  expect(await promise).toBe("opened");
+  const creates = requests.filter(
+    ({ method, path }) => method === "POST" && path === createPath,
+  );
+  expect(creates).toHaveLength(3);
+  expect(new Set(creates.map(({ body }) => JSON.stringify(body))).size).toBe(1);
+});
+
+it("retries an open whose usage the router couldn't record, and gets the session", async () => {
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [
+      failure(409, {
+        code: "operation_completed_usage_unconfirmed",
+        retryable: false,
+      }),
+      sessionCreated(),
+    ],
+    [`DELETE ${closePath(session.sessionId)}`]: [completedClose()],
+  });
+  const promise = runManagedSession(
+    sessions,
+    { recording: false },
+    async (opened) => opened.sessionId,
+  );
+  await jest.advanceTimersByTimeAsync(2_000);
+  expect(await promise).toBe(session.sessionId);
+  const creates = requests.filter(
+    ({ method, path }) => method === "POST" && path === createPath,
+  );
+  expect(creates).toHaveLength(2);
+  expect(keyOf(creates[1])).toBe(keyOf(creates[0]));
+});
+
+it("stops on a plan's usage limit without retrying or recovering", async () => {
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [
+      failure(429, {
+        code: "capability_usage_limit",
+        meter: "browser.session_seconds",
+        grain: "*",
+        reason: "quota",
+      }),
+    ],
+  });
+  const fn = jest.fn(async () => "unused");
+  await expect(
+    runManagedSession(sessions, { recording: false }, fn),
+  ).rejects.toMatchObject({ status: 429, code: "capability_usage_limit" });
+  expect(requests).toHaveLength(1);
+  expect(fn).not.toHaveBeenCalled();
+});
+
+it("retries a plan's rate limit", async () => {
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [
+      failure(429, { code: "capability_usage_limit", reason: "rate" }),
+      sessionCreated(),
+    ],
+    [`DELETE ${closePath(session.sessionId)}`]: [completedClose()],
+  });
+  const promise = runManagedSession(
+    sessions,
+    { recording: false },
+    async () => "opened",
+  );
+  await jest.advanceTimersByTimeAsync(2_000);
+  expect(await promise).toBe("opened");
+  expect(
+    requests.filter(
+      ({ method, path }) => method === "POST" && path === createPath,
+    ),
+  ).toHaveLength(2);
+});
+
+it("closes a session on the host its ID names", async () => {
+  const served = { sessionId: "kb_session-1", cdpUrl: "wss://sessions.test" };
+  const { requests, sessions } = fixture({
+    [`POST ${createPath}`]: [opened(served)],
+    [`DELETE sessions:${closePath(served.sessionId)}`]: [completedClose()],
+  });
+  await runManagedSession(
+    sessions,
+    { recording: false },
+    async () => undefined,
+  );
+  expect(requests.at(-1)).toMatchObject({
+    method: "DELETE",
+    host: SESSIONS_HOST,
+    path: closePath(served.sessionId),
+  });
 });
 
 it("routes stub calls through the session lifecycle overrides", async () => {

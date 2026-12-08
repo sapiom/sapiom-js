@@ -109,7 +109,7 @@ describe("Adyen observations in existing documents", () => {
       ]) {
         expect(
           stub.commands.filter((command) => command.method === method),
-        ).toHaveLength(1);
+        ).toHaveLength(method === "Runtime.addBinding" ? 2 : 1);
       }
     } finally {
       releaseAutoAttach();
@@ -281,7 +281,10 @@ describe("Adyen observations in existing documents", () => {
       },
     });
     const blobs = Object.fromEntries(
-      ADYEN_ENCRYPTED_FIELDS.map((field) => [field, `eyJ.TEST_${field}`]),
+      ADYEN_ENCRYPTED_FIELDS.map((field) => [
+        field,
+        `eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.TEST_${field}.aXY.Y2lwaGVy.dGFn`,
+      ]),
     );
     const postBlobs = (values: Record<string, string>) => {
       for (const [field, blob] of Object.entries(values)) {
@@ -380,7 +383,10 @@ describe("Adyen observations in existing documents", () => {
       }
     }
     const newBlobs = Object.fromEntries(
-      ADYEN_ENCRYPTED_FIELDS.map((field) => [field, `eyJ.REARMED_${field}`]),
+      ADYEN_ENCRYPTED_FIELDS.map((field) => [
+        field,
+        `eyJhbGciOiJSU0EtT0FFUCIsImVuYyI6IkEyNTZHQ00ifQ.REARMED_${field}.aXY.Y2lwaGVy.dGFn`,
+      ]),
     );
     postBlobs(newBlobs);
     pay("pay-rearmed", newBlobs);
@@ -413,7 +419,7 @@ describe("Adyen observations in existing documents", () => {
           (command) =>
             command.sessionId === "page-1" && command.method === method,
         ),
-      ).toHaveLength(1);
+      ).toHaveLength(method === "Runtime.addBinding" ? 2 : 1);
     }
   });
 });

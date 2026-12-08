@@ -1,5 +1,68 @@
 # @sapiom/browser-pay
 
+## 0.10.2
+
+### Patch Changes
+
+- 4464617: Add opt-in SDK-local request ordinals to relay options, request events and body-read diagnostics so callers can distinguish concurrent browser fulfillment from relay completion without exposing browser identifiers.
+
+## 0.10.1
+
+### Patch Changes
+
+- e96add5: Classify unreadable request bodies through the optional logger using bounded reason, body-source, recognition-stage and CDP resource-category fields. Request data and browser identifiers are excluded; interception behavior is unchanged.
+
+## 0.10.0
+
+### Minor Changes
+
+- 2ae17fc: Report a typed placeholder that no request carried. When a processor's script encrypts the card in the page, no request holds the placeholder, so the interceptor continued every request and emitted nothing. A second script in the watch world now compares each field's digits with the placeholder number's in the page and signals the first match with a fixed string; a field's value never crosses CDP. When the number was typed and no request was held during the attach, `detach()` calls the new optional `PaymentRelay.handoverReport` with a `HandoverReport` (the typed frame's host, the frame hosts and the script hosts, as hostnames only), waits at most 5 seconds, and emits the new `not_sent` event with `reported`. `httpPaymentRelay` posts it to `POST /v1/transactions/{id}/payment/handover-report`; a backend without the endpoint answers 404 and the event carries `reported: false`. The SDK still cannot pay at such a checkout.
+- 5bc08c3: Add reportOrder with the locked status and orderNumber contract, optional charged
+  amount and currency, and PNG/JPEG confirmation screenshots from bytes, base64,
+  Playwright pages, or CDP sessions. Validate reports before sending, return stored
+  charge and screenshot metadata, and expose sanitized error codes and retryability.
+  The former outcome and merchantOrderRef names were never released.
+- 4a65005: Emit 3-D Secure lifecycle and typed user prompts. Let agents submit only caller-supplied checkout 3DS codes through `submitChallengeCode`, with one retry when the ACS offers the code form again, then terminal denial. App approval waits for the user; timeout or denial never retries Pay. Codes are excluded from events, logs and errors.
+
+  Offer code prompts when the ACS form appears with no pending frame navigation. Wait for document completion and a two-second no-code settle window before asking for bank-app approval.
+
+  Bind each code prompt to its document. Settle submitted responses for two seconds before retry or denial, including inline rejections. Submit reactive forms through their live controls and reserve attempts after a Verify click or uncertain CDP execution.
+
+  Recognize initially disabled Verify controls, exclude alternate submit actions, follow only the original ACS HTTP redirect chain, and refuse same-origin checkout code prompts.
+
+  Wait for ACS verification requests to finish before the two-second rejection window. Queue rejection behind received challenge responses, re-prompt replacement documents on the same attempt, and rewrite an entry-replaced input once before clicking. Pending navigation resets bank-app classification.
+
+  Classify code inputs independently of submit readiness. Support form-associated external Verify controls and method alternatives, exclude disabled fieldsets, honor native validation opt-outs, and preserve proven refusals before any verification trigger, including native validation failures.
+
+  Require an eligible Verify for rejection evidence. Exclude transparent controls and refuse incompatible numeric codes before entry.
+
+  Run entry, deferred replacement settlement and Verify within one browser function. Wait 800 ms after each entry. Skip Verify when entry triggers submission, frame navigation or a challenge-frame request containing the caller argument verbatim or URL-encoded, regardless of method or resource type; telemetry without the argument does not suppress Verify. Preserve frame navigation state while the challenge request body is still being decoded.
+
+  Use monotonic receipt deadlines for prompt and submission eligibility as well as passive responses, with private protocol correlation. Keep later starts eligible behind unconfirmed starts, retain challenges after failed end continuations, and suppress ends for dropped starts.
+
+  Match complete raw or decoded 3DS request values, including base64, before Verify.
+  Authorize queued entry against the attached challenge before typing.
+  Recheck browser expiry before entry and click; settle rejection only after
+  submission and ignore zero-area or collapsed challenge controls.
+
+  Recheck live form validity after the final submission checkpoint, retaining the
+  entered attempt if validity changes there. Use browser monotonic time for app
+  and rejection settlement. Document promptless handoff and session restore cleanup.
+
+  Refuse browser entry when an authorization reply arrives more than 500 ms after its request.
+
+## 0.9.1
+
+### Patch Changes
+
+- 339b23f: Relay Adyen secured-field payments in JSON, nested JSON strings, URL-encoded forms and multipart forms without changing body bytes. Require all four observed placeholder ciphertexts in the Pay body; refuse unobserved ciphertexts and escaped ciphertexts that cannot be replaced byte for byte. Once secured-field blobs were observed, refuse any request whose body carries a ciphertext none of them match, whatever its field names, in the same tab, except Adyen's own calls whose decoded path names neither sessions nor payments. Formats other than top-level JSON also need a relay that swaps ciphertexts by hash; a relay that reads only a top-level JSON `paymentMethod` refuses them, and the request fails without sending card data.
+
+## 0.9.0
+
+### Minor Changes
+
+- 9ca30f1: Remove `fillCard` (SAP-5470) and its types (`CardField`, `CardToFill`, `FillCardOptions`, `FillCardResult`, `FrameLike`, `LocatorLike`, `PageLike`). Breaking: its field guessing typed into card vaults' hidden decoy inputs (Shopify's expiry among them). Type the placeholder into the checkout's real card fields yourself; the README's "Typing the card" names Shopify's fields.
+
 ## 0.8.0
 
 ### Minor Changes

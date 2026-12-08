@@ -231,3 +231,30 @@ export interface MerchantRiskRequest {
   injectionRef: string;
   page: PageSnapshot;
 }
+
+/**
+ * What `detach()` reports when the placeholder number was typed into a field
+ * and no request was held during the attach. Every host is a lowercase
+ * hostname: no scheme, port, path or query.
+ */
+export interface HandoverReport {
+  injectionRef: string;
+  reason: "placeholder_not_sent";
+  /** The frame the placeholder number was typed in. */
+  typedFrameHost: string;
+  /** The top page and attached iframes, at most 16. */
+  frameHosts: string[];
+  /** Script requests seen since attach, at most 48. */
+  scriptHosts: string[];
+  sdkVersion: string;
+}
+
+/** `recorded` is false when the backend already had a report for the placeholder. */
+export function parseHandoverReportResponse(value: unknown): {
+  recorded: boolean;
+} {
+  if (!isRecord(value) || typeof value.recorded !== "boolean") {
+    throw new Error("Handover report returned an unreadable response");
+  }
+  return { recorded: value.recorded };
+}

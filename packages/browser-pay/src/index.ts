@@ -9,28 +9,21 @@ export type {
   RefusalReason,
 } from "./interceptor.js";
 
-export { fillCard } from "./fill-card.js";
-export type {
-  CardField,
-  CardToFill,
-  FillCardOptions,
-  FillCardResult,
-  FrameLike,
-  LocatorLike,
-  PageLike,
-} from "./fill-card.js";
-
-export { httpPaymentRelay } from "./relay.js";
+export { httpPaymentRelay, reportOrder, RelayHttpError } from "./relay.js";
 export type {
   HttpRelayOptions,
   PaymentRelay,
   RelayCallOptions,
+  OrderCharged,
+  ReportOrderOptions,
+  ReportOrderResult,
 } from "./relay.js";
 
 export type {
   AdyenResultCode,
   AdyenResultRequest,
   AdyenResultResponse,
+  HandoverReport,
   MerchantRiskRequest,
   RelayRequest,
   RelayResponse,
@@ -46,3 +39,9 @@ export {
 export type { PageSnapshot } from "./page-snapshot.js";
 
 export type { PayLogger } from "./logger.js";
+
+export type {
+  OrderScreenshot,
+  PageLike,
+  OrderScreenshotCdpPage,
+} from "./order-screenshot.js";

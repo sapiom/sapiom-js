@@ -1,5 +1,13 @@
 # @sapiom/orchestration-core
 
+## 0.16.4
+
+### Patch Changes
+
+- Updated dependencies [542e257]
+  - @sapiom/tools@0.50.0
+  - @sapiom/agent@0.14.14
+
 ## 0.16.3
 
 ### Patch Changes

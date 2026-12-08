@@ -45,6 +45,17 @@ const DEFAULT_BASE_URL = resolveServiceUrl(
   "anchor-browser",
   process.env.SAPIOM_BROWSER_AUTOMATION_URL,
 );
+// Likewise the only occurrence of the second browser host's subdomain. It serves
+// the managed sessions and profiles whose IDs it issued.
+const SESSIONS_BASE_URL = resolveServiceUrl(
+  "kernel",
+  process.env.SAPIOM_BROWSER_SESSIONS_URL,
+);
+/** Managed sessions open through the Sapiom API; later requests go to the host their ID names. */
+const MANAGED_HOSTS = {
+  automation: DEFAULT_BASE_URL,
+  sessions: SESSIONS_BASE_URL,
+};
 
 // ----- Types -----
 
@@ -680,7 +691,7 @@ export function withManagedSession<T>(
   transport?: Transport,
 ): Promise<T> {
   return runManagedSession(
-    managedSessionLifecycle(DEFAULT_BASE_URL, transport),
+    managedSessionLifecycle(MANAGED_HOSTS, transport),
     input,
     fn,
     options,
@@ -689,7 +700,7 @@ export function withManagedSession<T>(
 
 // ----- Namespace exports -----
 
-const managed = managedBrowserApi(DEFAULT_BASE_URL);
+const managed = managedBrowserApi(MANAGED_HOSTS);
 
 /** Browser session lifecycle operations. */
 export const sessions = {
@@ -713,4 +724,4 @@ export const recordings = managed.recordings;
 
 /** Bind the managed browser API to a client transport. */
 export const bindManagedBrowser = (transport: Transport) =>
-  managedBrowserApi(DEFAULT_BASE_URL, transport);
+  managedBrowserApi(MANAGED_HOSTS, transport);
