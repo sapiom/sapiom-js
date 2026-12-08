@@ -69,10 +69,7 @@ describe.each([false, true])(
           if (command.params.expression === "location.origin")
             return {
               result: {
-                value:
-                  command.sessionId === "page"
-                    ? merchantOrigin
-                    : origin,
+                value: command.sessionId === "page" ? merchantOrigin : origin,
               },
             };
         }
