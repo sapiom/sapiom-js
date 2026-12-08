@@ -19,6 +19,7 @@ import {
   type AdyenResultRequest,
   type AdyenResultResponse,
   type HandoverReport,
+  type MerchantRiskRequest,
   type RelayRequest,
   type RelayResponse,
 } from "./contract.js";
@@ -43,6 +44,15 @@ export interface PaymentRelay {
     request: AdyenResultRequest,
     options?: RelayCallOptions,
   ): Promise<AdyenResultResponse>;
+  /**
+   * Reports the checkout page to Sapiom's scam-merchant checks, once per
+   * placeholder, just before its card leaves. Observe only, and never on the
+   * payment's path: a relay without this method reports nothing.
+   */
+  merchantRisk?(
+    request: MerchantRiskRequest,
+    options?: RelayCallOptions,
+  ): Promise<void>;
   /**
    * Tells the backend the placeholder number was typed and no request carried
    * it, with the hosts that identify the checkout's processor. A relay
@@ -278,6 +288,14 @@ export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
         throw new RelayHttpError(status);
       }
       return parseAdyenResultResponse(parsed);
+    },
+    async merchantRisk(request, call) {
+      await postTransaction(
+        config,
+        "payment/merchant-risk",
+        { injectionRef: request.injectionRef, page: request.page },
+        call?.signal,
+      );
     },
     async handoverReport(report, call) {
       const { text } = await postTransaction(

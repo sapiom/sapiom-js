@@ -24,11 +24,19 @@ export type {
   AdyenResultRequest,
   AdyenResultResponse,
   HandoverReport,
+  MerchantRiskRequest,
   RelayRequest,
   RelayResponse,
 } from "./contract.js";
 
 export type { HeldPlaceholder } from "./detect.js";
+
+export {
+  PAGE_SNAPSHOT_SCRIPT,
+  PAGE_SNAPSHOT_VERSION,
+  trimSnapshot,
+} from "./page-snapshot.js";
+export type { PageSnapshot } from "./page-snapshot.js";
 
 export type { PayLogger } from "./logger.js";
 

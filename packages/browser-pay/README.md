@@ -156,6 +156,12 @@ Every host is a lowercase hostname, with no scheme, port, path or query. `typedF
 
 The report says the number was typed and no request was held. A checkout abandoned after typing, and a card sent over a WebSocket or from a worker, report the same as a card encrypted in the page.
 
+## Scam-merchant checks
+
+Once per placeholder, just before its first card request is relayed, the interceptor reads the checkout page and posts it to `POST /v1/transactions/{transactionId}/payment/merchant-risk` through the optional `PaymentRelay.merchantRisk` (`httpPaymentRelay` has it): the page's URL and title, every block of text with why a buyer would not see it, field labels and types, frames, scripts, forms, links, and the redirects the tab followed to reach it. The page is anonymized in the browser before it is sent. Words the checks read are sent as written, and every other word is replaced with x's, letter for letter (`Ada` → `Xxx`). Numbers are sent as written, so a house number, postcode or short phone number can be sent, as can a name that is also a word the checks read. Every email becomes `[email]`, a run of nine or more digits becomes `[phone]`, and what the buyer's fields hold is masked where it appears. No field value is sent except a quantity, whether a box is checked, and whether an address was filled by the page. URLs keep only their origin and path, with emails and long numbers in the path masked, and the placeholder is masked. Sapiom runs the checks on the page and keeps neither the page nor its text.
+
+It is observe only and off the payment's path: the request is relayed without waiting for the report, and a report that fails, is refused or outlasts `attemptTimeoutMs` changes nothing and sends the agent no event (a warning is logged), and `detach()` ends a report still in flight. A relay without `merchantRisk` reports nothing and installs nothing; with it, a small script in each watched page records which fields received typing (the fields, never what was typed).
+
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:
