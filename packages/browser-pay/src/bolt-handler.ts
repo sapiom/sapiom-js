@@ -79,6 +79,8 @@ export class BoltFetchHandler {
         document.continuation = undefined;
         document.session.close();
         this.documents.delete(id);
+        for (const [requestId, pending] of this.keys)
+          if (pending === document) this.keys.delete(requestId);
       }
     }
   }
@@ -120,7 +122,15 @@ export class BoltFetchHandler {
   }
 
   async keyPause(event: CdpEvent): Promise<void> {
-    const { requestId, frameId, request, responseStatusCode } = event.params;
+    const {
+      requestId,
+      frameId,
+      request,
+      responseStatusCode,
+      responseErrorReason,
+    } = event.params;
+    const responseStage =
+      responseStatusCode !== undefined || responseErrorReason !== undefined;
     const sessionId = event.sessionId;
     if (!sessionId || typeof requestId !== "string" || !isRecord(request))
       return;
@@ -135,7 +145,7 @@ export class BoltFetchHandler {
         typeof frameId !== "string"
       )
         throw new Error("bolt_key");
-      if (responseStatusCode === undefined) {
+      if (!responseStage) {
         if (this.keys.size >= 64 || this.documents.size >= 256)
           throw new Error("bolt_capacity");
         const scope = await this.scope(sessionId, frameId);
@@ -167,7 +177,12 @@ export class BoltFetchHandler {
         );
         return;
       }
-      if (!document || responseStatusCode !== 200) throw new Error("bolt_key");
+      if (
+        !document ||
+        responseErrorReason !== undefined ||
+        responseStatusCode !== 200
+      )
+        throw new Error("bolt_key");
       const scope = await this.scope(sessionId, frameId);
       const raw = await this.connection.send(
         "Fetch.getResponseBody",
@@ -238,7 +253,7 @@ export class BoltFetchHandler {
         )
         .catch(() => {});
     } finally {
-      if (responseStatusCode !== undefined) this.keys.delete(id);
+      if (responseStage) this.keys.delete(id);
     }
   }
 

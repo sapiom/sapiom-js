@@ -523,6 +523,26 @@ describe.each([false, true])(
         expect(requests).toHaveLength(1);
       },
     );
+    it.each(["network-error", "detach"])("reclaims pending key capacity after %s", async (cause) => {
+      await setup();
+      for (let index = 0; index < 64; index++) {
+        const id = `orphan-${index}`;
+        pause(id, `${origin}/public_key`);
+        await waitFor(() => stub.commands.some((c) => c.method === "Fetch.continueRequest" && c.params.requestId === id), "key admitted");
+        if (cause === "network-error") {
+          stub.emit({method: "Fetch.requestPaused", sessionId: "session", params: {requestId: id, frameId: "frame", responseErrorReason: "Failed", request: {url: `${origin}/public_key`, method: "GET", headers: {}}});
+          await waitFor(() => stub.commands.some((c) => c.method === "Fetch.failRequest" && c.params.requestId === id), "failed response settled");
+          expect(stub.commands.filter((c) => c.method === "Fetch.continueRequest" && c.params.requestId === id)).toHaveLength(1);
+        }
+      }
+      if (cause === "detach") {
+        stub.emit({method: "Target.detachedFromTarget", params: {sessionId: "session", targetId: "target"}});
+        stub.emit({method: "Target.attachedToTarget", params: {sessionId: "session", waitingForDebugger: true, targetInfo: {targetId: "target", type: "page", url: "https://shop.example/checkout"}}});
+        await waitFor(() => stub.commands.filter((c) => c.method === "Runtime.runIfWaitingForDebugger").length === 2, "replacement target armed");
+      }
+      expect(await key("recovered-key")).toBeTruthy();
+      expect(requests).toHaveLength(0);
+    });
     it("leaves key requests untouched when disabled", async () => {
       await setup(false);
       pause("key", `${origin}/public_key`);
