@@ -16,12 +16,16 @@ describe("Bolt registered Fetch flow", () => {
   let processor: nacl.BoxKeyPair;
   let requests: RelayRequest[];
   let loader: string;
+  let pendingRelay: Promise<void> | undefined;
+  let refuse = false;
   afterEach(async () => {
     await handle?.detach();
     await stub?.close();
     jest.restoreAllMocks();
   });
   async function setup(enabled = true) {
+    pendingRelay = undefined;
+    refuse = false;
     processor = nacl.box.keyPair();
     requests = [];
     loader = "loader-1";
@@ -49,6 +53,9 @@ describe("Bolt registered Fetch flow", () => {
       relay: {
         async relay(request) {
           requests.push(request);
+          await pendingRelay;
+          if (refuse)
+            return { outcome: "refused", reason: "card_fields_invalid" };
           const envelope = JSON.parse(request.request.body);
           const { createHash } = await import("node:crypto");
           return {
@@ -331,6 +338,39 @@ describe("Bolt registered Fetch flow", () => {
         ),
       "refreshed token fulfilled",
     );
+    expect(requests).toHaveLength(1);
+  });
+  it("protects an active continuation and releases it after a terminal refusal", async () => {
+    await setup();
+    const substitute = await key();
+    let complete!: () => void;
+    pendingRelay = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
+    refuse = true;
+    pause("token", `${origin}/token`, sealed(substitute).body);
+    await waitFor(() => requests.length === 1, "relay entered");
+    pause("competing-key", `${origin}/public_key`);
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.failRequest" &&
+            c.params.requestId === "competing-key",
+        ),
+      "active key protected",
+    );
+    complete();
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.failRequest" && c.params.requestId === "token",
+        ),
+      "token refused",
+    );
+    const fresh = await key("after-refusal");
+    expect(fresh).not.toBe(substitute);
     expect(requests).toHaveLength(1);
   });
   it("leaves key requests untouched when disabled", async () => {

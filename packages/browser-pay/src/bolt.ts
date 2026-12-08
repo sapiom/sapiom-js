@@ -106,10 +106,6 @@ export class BoltDocumentSession {
     this.expiryTimer.unref();
   }
 
-  get awaitingContinuation(): boolean {
-    return this.state === "captured";
-  }
-
   get remainingMs(): number {
     return this.state === "closed"
       ? 0

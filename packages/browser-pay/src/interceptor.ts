@@ -460,6 +460,7 @@ interface Inflight {
   sessionId: string;
   requestId: string;
   phase: InflightPhase;
+  release?: () => void;
   challenge?: ChallengeRequest;
 }
 
@@ -1292,6 +1293,8 @@ class PaymentInterceptor {
       this.resolveChallenge(entry, undefined);
       await this.settle(entry, "fail");
       this.emit({ type: "failed", url: request.url, reason: "network" });
+    } finally {
+      entry.release?.();
     }
   }
 
@@ -1389,6 +1392,7 @@ class PaymentInterceptor {
         : undefined;
     if (bolt && !sealed)
       return { action: "fail", reason: "destination_not_allowed" };
+    entry.release = sealed?.release;
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
@@ -1533,7 +1537,10 @@ class PaymentInterceptor {
         adyen,
       );
       if (opened) {
-        return { ...decision, opening: { page, checkout, challenge: opened } };
+        return {
+          ...decision,
+          opening: { page, checkout, challenge: opened },
+        };
       }
     }
     return decision;

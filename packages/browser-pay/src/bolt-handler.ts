@@ -36,11 +36,11 @@ function frame(tree: unknown, id: string): Record<string, unknown> | undefined {
 export class BoltFetchHandler {
   private readonly documents = new Map<
     string,
-    { scope: BoltDocument; session: BoltDocumentSession }
+    { scope: BoltDocument; session: BoltDocumentSession; active: number }
   >();
   private readonly keys = new Map<
     string,
-    { scope: BoltDocument; session: BoltDocumentSession }
+    { scope: BoltDocument; session: BoltDocumentSession; active: number }
   >();
   private closed = false;
   constructor(
@@ -139,7 +139,7 @@ export class BoltFetchHandler {
         const scope = await this.scope(sessionId, frameId);
         const documentKey = `${sessionId}\0${frameId}`;
         document = this.documents.get(documentKey);
-        if (document?.session.awaitingContinuation) {
+        if (document && document.active > 0) {
           document = undefined;
           throw new Error("bolt_in_progress");
         }
@@ -151,7 +151,11 @@ export class BoltFetchHandler {
           document.session.close();
           document = undefined;
         }
-        document ??= { scope, session: new BoltDocumentSession(scope) };
+        document ??= {
+          scope,
+          session: new BoltDocumentSession(scope),
+          active: 0,
+        };
         this.documents.set(documentKey, document);
         this.keys.set(id, document);
         await this.connection.send(
@@ -248,8 +252,16 @@ export class BoltFetchHandler {
       number: this.placeholder.number,
       cvc: this.mode.cvc,
     });
+    const envelope = document.session.relayEnvelope(scope);
+    document.active++;
+    let released = false;
     return {
-      body: document.session.relayEnvelope(scope),
+      release: () => {
+        if (released) return;
+        released = true;
+        if (--document.active === 0) document.session.close();
+      },
+      body: envelope,
       continue: (answer: string) =>
         document.session.continue(scope, JSON.parse(answer)),
     };
