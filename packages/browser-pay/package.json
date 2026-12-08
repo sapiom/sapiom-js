@@ -31,7 +31,8 @@
     }
   },
   "dependencies": {
-    "@sapiom/analytics-core": "workspace:^"
+    "@sapiom/analytics-core": "workspace:^",
+    "tweetnacl": "1.0.3"
   },
   "files": [
     "dist",

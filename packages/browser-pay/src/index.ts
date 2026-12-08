@@ -37,3 +37,11 @@ export type {
   PageLike,
   OrderScreenshotCdpPage,
 } from "./order-screenshot.js";
+
+export { BoltDocumentSession } from "./bolt.js";
+export type {
+  BoltDocument,
+  BoltBinding,
+  BoltCapturedRequest,
+  BoltContinuation,
+} from "./bolt.js";
