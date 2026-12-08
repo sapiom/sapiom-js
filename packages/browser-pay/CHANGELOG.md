@@ -1,5 +1,11 @@
 # @sapiom/browser-pay
 
+## 0.10.2
+
+### Patch Changes
+
+- 4464617: Add opt-in SDK-local request ordinals to relay options, request events and body-read diagnostics so callers can distinguish concurrent browser fulfillment from relay completion without exposing browser identifiers.
+
 ## 0.10.1
 
 ### Patch Changes
