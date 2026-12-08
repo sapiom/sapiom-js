@@ -188,6 +188,10 @@ function chromeArgs(userDataDir: string): string[] {
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // Google Chrome's built-in extension starts a service worker outside any
+    // browser context, which connectOverCDP rejects ("targetInfo" assertion).
+    // Playwright's own launch passes the same flag.
+    "--disable-component-extensions-with-background-pages",
     // Keep Chrome out of the macOS keychain ("Chrome Safe Storage" prompt),
     // as Playwright's own launch does.
     "--use-mock-keychain",
