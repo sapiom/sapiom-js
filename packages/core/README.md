@@ -383,3 +383,9 @@ const secrets = await client.vault.getAll("agent-123", {
 `retry.maxAttempts` is configured. The integration helpers also accept
 `vaultReadRetry`. A longer budget can absorb a brief outage, but callers must
 allow that time in their own deadline and adopt the updated SDK version.
+
+The retry budget is a maximum wait, not a guarantee of attempts until its final
+millisecond. After a failed attempt, if less than **50ms** remains before the
+next attempt, the SDK stops and rethrows the last failure. This can skip a final
+recovery opportunity but avoids replacing a useful server/network error with a
+near-zero timeout. The first attempt is still allowed with a budget below 50ms.
