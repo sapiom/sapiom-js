@@ -487,7 +487,6 @@ interface Inflight {
 }
 
 interface PausedRequest {
-  resourceType?: string;
   url: string;
   method: string;
   headers?: unknown;
