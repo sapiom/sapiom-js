@@ -1,6 +1,10 @@
 import nacl from "tweetnacl";
 import { BoltDocumentSession } from "./bolt";
-import { attachInterceptor, type InterceptorHandle } from "./interceptor";
+import {
+  attachInterceptor,
+  type InterceptorEvent,
+  type InterceptorHandle,
+} from "./interceptor";
 import type { RelayRequest } from "./contract";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 
@@ -27,7 +31,11 @@ describe.each([false, true])(
       await stub?.close();
       jest.restoreAllMocks();
     });
-    async function setup(enabled = true) {
+    let events: InterceptorEvent[];
+    let relayOrdinals: (number | undefined)[];
+    async function setup(enabled = true, correlation = false) {
+      events = [];
+      relayOrdinals = [];
       pendingRelay = undefined;
       delayedKeyAck = undefined;
       refuse = false;
@@ -56,6 +64,7 @@ describe.each([false, true])(
         return undefined;
       });
       handle = await attachInterceptor(stub.url, {
+        requestCorrelation: correlation,
         ...(siblings
           ? { cardConnectMode: "test" as const, flowersContinuation: true }
           : {}),
@@ -64,7 +73,8 @@ describe.each([false, true])(
           ? { bolt: { environment: "sandbox" as const, cvc: "123" } }
           : {}),
         relay: {
-          async relay(request) {
+          async relay(request, options) {
+            relayOrdinals.push(options?.requestOrdinal);
             requests.push(request);
             await pendingRelay;
             if (refuse)
@@ -100,6 +110,7 @@ describe.each([false, true])(
           },
         },
       });
+      handle.on((event) => events.push(event));
       stub.emit({
         method: "Target.attachedToTarget",
         params: {
@@ -399,7 +410,7 @@ describe.each([false, true])(
     it.each([false, true])(
       "settles duplicate waiters once (navigation=%s)",
       async (navigate) => {
-        await setup();
+        await setup(true, true);
         const substitute = await key();
         const card = sealed(substitute);
         const captured = jest.spyOn(
@@ -439,6 +450,21 @@ describe.each([false, true])(
             ),
           "both waiters settled",
         );
+        const terminalType = navigate ? "failed" : "relayed";
+        await waitFor(
+          () =>
+            events.filter((event) => event.type === terminalType).length === 2,
+          "correlated duplicate terminals",
+        );
+        const terminal = events.filter((event) => event.type === terminalType);
+        expect(
+          new Set(terminal.map((event) => event.requestOrdinal)).size,
+        ).toBe(2);
+        expect(terminal.map((event) => event.relayRequestOrdinal)).toEqual([
+          relayOrdinals[0],
+          relayOrdinals[0],
+        ]);
+        expect(relayOrdinals).toEqual([expect.any(Number)]);
         expect(requests).toHaveLength(1);
         if (!navigate) {
           const bodies = stub.commands

@@ -1,7 +1,11 @@
 import { createContext, runInContext, type Context } from "node:vm";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
-import { attachInterceptor, type InterceptorHandle } from "./interceptor";
+import {
+  attachInterceptor,
+  type InterceptorEvent,
+  type InterceptorHandle,
+} from "./interceptor";
 import { httpPaymentRelay } from "./relay";
 import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import type { RelayRequest, RelayResponse } from "./contract";
@@ -36,7 +40,11 @@ describe.each([false, true])(
     let field: { value: string; isConnected: boolean };
     let calls: RelayRequest[];
     let answer: () => Promise<RelayResponse>;
-    async function arm(enabled = true) {
+    let events: InterceptorEvent[];
+    let relayOrdinals: (number | undefined)[];
+    async function arm(enabled = true, correlation = false) {
+      events = [];
+      relayOrdinals = [];
       calls = [];
       answer = async () => token;
       const listeners: ((event: unknown) => void)[] = [];
@@ -103,11 +111,19 @@ describe.each([false, true])(
           number,
           injectionRef: "22222222-2222-4222-8222-222222222222",
         },
-        relay,
+        requestCorrelation: correlation,
+        relay: {
+          ...relay,
+          relay(request, options) {
+            relayOrdinals.push(options?.requestOrdinal);
+            return relay.relay(request, options);
+          },
+        },
         ...(enabled ? { cardConnectMode: "test" as const } : {}),
         timeoutMs: 2000,
         attemptTimeoutMs: 1000,
       });
+      handle.on((event) => events.push(event));
       for (const [sessionId, type, href] of [
         ["page", "page", "https://merchant.example"],
         ["frame", "iframe", origin + "/itoke/ajax-tokenizer.html"],
@@ -208,7 +224,7 @@ describe.each([false, true])(
       expect(JSON.stringify(calls)).not.toContain(number);
     });
     it("coalesces identical concurrent pauses under the same idempotency key", async () => {
-      await arm();
+      await arm(true, true);
       let resolve!: (value: RelayResponse) => void;
       answer = () =>
         new Promise((r) => {
@@ -221,6 +237,19 @@ describe.each([false, true])(
       resolve(token);
       await settled("same-one");
       await settled("same-two");
+      await waitFor(
+        () => events.filter((event) => event.type === "relayed").length === 2,
+        "both correlated terminals",
+      );
+      const terminal = events.filter((event) => event.type === "relayed");
+      expect(new Set(terminal.map((event) => event.requestOrdinal)).size).toBe(
+        2,
+      );
+      expect(terminal.map((event) => event.relayRequestOrdinal)).toEqual([
+        relayOrdinals[0],
+        relayOrdinals[0],
+      ]);
+      expect(relayOrdinals).toEqual([expect.any(Number)]);
       expect(calls).toHaveLength(1);
     });
     it("does not resend identical or newly encrypted requests after unknown", async () => {
@@ -235,7 +264,7 @@ describe.each([false, true])(
       expect(calls).toHaveLength(1);
     });
     it("recognizes an in-process child by its frame context but never the top-level document", async () => {
-      await arm();
+      await arm(true, true);
       for (const [id, frameId] of [
         [8, "in-process-card"],
         [9, "target-page"],
@@ -271,6 +300,15 @@ describe.each([false, true])(
       await settled("child");
       emit("top", "target-page");
       await settled("top", "Fetch.continueRequest");
+      await waitFor(
+        () => events.some((event) => event.type === "relayed"),
+        "child terminal",
+      );
+      expect(events.find((event) => event.type === "relayed")).toMatchObject({
+        requestOrdinal: relayOrdinals[0],
+        relayRequestOrdinal: relayOrdinals[0],
+      });
+      expect(relayOrdinals).toEqual([expect.any(Number)]);
       expect(calls).toHaveLength(1);
     });
     it("stops a distinct polling flight when another flight becomes unknown", async () => {

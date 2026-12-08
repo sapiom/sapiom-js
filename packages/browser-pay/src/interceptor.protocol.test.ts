@@ -3074,11 +3074,14 @@ describe.each([false, true])(
       async (outcome) => {
         const stub = await startStub();
         const calls: RelayRequest[] = [];
+        const events: InterceptorEvent[] = [];
+        const relayOrdinals: (number | undefined)[] = [];
         const pageOrigin =
           outcome === "sibling" ? "https://www.cheryls.com" : origin;
         try {
           const handle = await attachInterceptor(stub.url, {
             placeholder: HELD,
+            requestCorrelation: siblings,
             flowersContinuation: outcome !== "disabled",
             ...(siblings
               ? {
@@ -3086,7 +3089,8 @@ describe.each([false, true])(
                   bolt: { environment: "sandbox" as const, cvc: "123" },
                 }
               : {}),
-            relay: stubPaymentRelay(async (request) => {
+            relay: stubPaymentRelay(async (request, options) => {
+              relayOrdinals.push(options?.requestOrdinal);
               calls.push(request);
               if (outcome === "unknown") return { outcome: "unknown" };
               if (outcome === "refused")
@@ -3094,6 +3098,7 @@ describe.each([false, true])(
               return success();
             }),
           });
+          handle.on((event) => events.push(event));
           stub.emit({
             method: "Target.attachedToTarget",
             params: {
@@ -3166,6 +3171,31 @@ describe.each([false, true])(
                 ? "Fetch.fulfillRequest"
                 : "Fetch.failRequest",
             );
+            const terminalType =
+              outcome === "relayed"
+                ? "relayed"
+                : outcome === "refused"
+                  ? "refused"
+                  : "failed";
+            await waitFor(
+              () => events.some((event) => event.type === terminalType),
+              "Flowers terminal event",
+            );
+            const terminal = events.find(
+              (event) => event.type === terminalType,
+            )!;
+            if (siblings) {
+              expect(relayOrdinals).toEqual([expect.any(Number)]);
+              expect(terminal).toMatchObject({
+                requestOrdinal: relayOrdinals[0],
+                relayRequestOrdinal: relayOrdinals[0],
+              });
+            } else {
+              expect(relayOrdinals).toEqual([undefined]);
+              expect(terminal).not.toHaveProperty("requestOrdinal");
+              expect(terminal).not.toHaveProperty("relayRequestOrdinal");
+            }
+            expect(calls[0]).not.toHaveProperty("requestOrdinal");
             if (outcome === "unknown") {
               emit("flowers-2");
               await waitFor(
