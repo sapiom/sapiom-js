@@ -527,7 +527,11 @@ describe.each([false, true])(
       "reclaims pending key capacity after %s",
       async (cause) => {
         await setup();
+        let clock = Date.now();
+        if (cause === "detach")
+          jest.spyOn(Date, "now").mockImplementation(() => clock);
         for (let index = 0; index < 64; index++) {
+          if (cause === "detach") clock += 121_000;
           const id = `orphan-${index}`;
           pause(id, `${origin}/public_key`);
           await waitFor(

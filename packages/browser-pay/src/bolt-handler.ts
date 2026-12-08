@@ -66,21 +66,25 @@ export class BoltFetchHandler {
     const navigated = isRecord(event.params.frame)
       ? event.params.frame
       : undefined;
+    const frameId = navigated?.id ?? event.params.frameId;
+    const retired = (scope: BoltDocument) =>
+      sessionId === scope.sessionId &&
+      (event.method === "Target.detachedFromTarget" ||
+        event.method === "Runtime.executionContextsCleared" ||
+        ((event.method === "Page.frameNavigated" ||
+          event.method === "Page.frameDetached") &&
+          frameId === scope.frameId));
     for (const [id, document] of this.documents) {
-      const frameId = navigated?.id ?? event.params.frameId;
-      const invalid =
-        sessionId === document.scope.sessionId &&
-        (event.method === "Target.detachedFromTarget" ||
-          event.method === "Runtime.executionContextsCleared" ||
-          ((event.method === "Page.frameNavigated" ||
-            event.method === "Page.frameDetached") &&
-            frameId === document.scope.frameId));
-      if (invalid) {
+      if (retired(document.scope)) {
         document.continuation = undefined;
         document.session.close();
         this.documents.delete(id);
-        for (const [requestId, pending] of this.keys)
-          if (pending === document) this.keys.delete(requestId);
+      }
+    }
+    for (const [id, pending] of this.keys) {
+      if (retired(pending.scope)) {
+        pending.session.close();
+        this.keys.delete(id);
       }
     }
   }
