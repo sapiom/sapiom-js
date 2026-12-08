@@ -55,7 +55,11 @@ describe("Bolt registered Fetch flow", () => {
             outcome: "relayed",
             response: {
               status: 200,
-              headers: {},
+              headers: {
+                "Access-Control-Allow-Origin": "https://wrong.example",
+                "Access-Control-Allow-Credentials": "false",
+                "Content-Type": "text/plain",
+              },
               body: JSON.stringify({
                 documentId: createHash("sha256")
                   .update(
