@@ -1,5 +1,7 @@
 name: PSP handler protocol
 on:
+  push:
+    branches: [assembled-request-correlation]
   pull_request:
     paths:
       - packages/browser-pay/**
@@ -20,7 +22,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -30,7 +32,7 @@ jobs:
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
       - working-directory: packages/browser-pay
-        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/bolt.test.ts src/sealed-exchange-runtime.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
+        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/bolt.test.ts src/sealed-exchange-runtime.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts src/interceptor.repeat-send.test.ts src/interceptor.airwallex.test.ts
       - name: Pack assembled SDK for offline acceptance
         if: matrix.node == 22
         run: |
@@ -41,10 +43,19 @@ jobs:
           sha256sum *.tgz cdp-stub.ts > SHA256SUMS
           git -C "$GITHUB_WORKSPACE" rev-parse HEAD > SOURCE_SHA
           sha256sum --check SHA256SUMS
+      - name: Verify packed CommonJS and ESM entrypoints
+        if: matrix.node == 22
+        run: |
+          mkdir -p "$RUNNER_TEMP/assembled-package-smoke"
+          cd "$RUNNER_TEMP/assembled-package-smoke"
+          npm init -y >/dev/null
+          npm install --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/assembled-browser-pay/*.tgz
+          node -e 'const sdk = require("@sapiom/browser-pay"); for (const name of ["attachInterceptor", "httpPaymentRelay", "BoltDocumentSession"]) if (typeof sdk[name] !== "function") throw new Error(name);'
+          node --input-type=module -e 'import * as sdk from "@sapiom/browser-pay"; for (const name of ["attachInterceptor", "httpPaymentRelay", "BoltDocumentSession"]) if (typeof sdk[name] !== "function") throw new Error(name);'
       - name: Retain tested package
         if: matrix.node == 22
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: assembled-browser-pay-${{ github.event.pull_request.head.sha }}
+          name: assembled-browser-pay-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/assembled-browser-pay
           retention-days: 7
