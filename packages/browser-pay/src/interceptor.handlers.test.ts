@@ -112,6 +112,51 @@ describe("shared handler transport", () => {
       await f.close();
     }
   });
+  it("keeps interleaved duplicate flights for distinct profiles independently correlated", async () => {
+    handlers.splice(
+      0,
+      handlers.length,
+      ...["alpha", "beta"].map((profileId) => ({
+        profileId,
+        recognise: async (request: import("./psp-handler").HeldRequest) =>
+          request.body === profileId
+            ? { forwardHeaders: ["content-type"] }
+            : undefined,
+      })),
+    );
+    const f = await fixture();
+    try {
+      f.pause("alpha-one", "alpha");
+      await waitFor(() => f.calls.length === 1, "alpha flight");
+      f.pause("beta-one", "beta");
+      await waitFor(() => f.calls.length === 2, "beta flight");
+      f.pause("alpha-two", "alpha");
+      f.pause("beta-two", "beta");
+      await waitFor(
+        () => f.events.filter((e) => e.type === "paused").length === 4,
+        "four pauses",
+      );
+      f.calls[0].resolve(good);
+      f.calls[1].resolve(good);
+      await waitFor(() => terminal(f.events).length === 4, "four terminals");
+      expect(f.calls.map((call) => call.request.profileId)).toEqual([
+        "alpha",
+        "beta",
+      ]);
+      expect(
+        terminal(f.events)
+          .sort((a, b) => a.requestOrdinal! - b.requestOrdinal!)
+          .map((e) => [e.requestOrdinal, e.relayRequestOrdinal]),
+      ).toEqual([
+        [1, 1],
+        [2, 2],
+        [3, 1],
+        [4, 2],
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
   it("refuses a second claimant even when plaintext would match the generic path", async () => {
     handlers.push({ ...recognised, profileId: "second" });
     const f = await fixture();
