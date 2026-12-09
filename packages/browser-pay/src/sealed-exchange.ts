@@ -37,7 +37,12 @@ export function sealedEndpoint(
   raw: string,
   kind: "key" | "token",
 ): URL {
-  const url = new URL(raw);
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("bolt_destination");
+  }
   if (
     url.protocol !== "https:" ||
     !Object.prototype.hasOwnProperty.call(protocol.keySiblings, url.hostname) ||
