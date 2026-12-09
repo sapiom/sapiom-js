@@ -4,7 +4,11 @@ import type { PspHandler } from "./psp-handler";
 import { createContext, runInContext, type Context } from "node:vm";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
-import { attachInterceptor, type InterceptorHandle } from "./interceptor";
+import {
+  attachInterceptor,
+  type AttachOptions,
+  type InterceptorHandle,
+} from "./interceptor";
 import { httpPaymentRelay } from "./relay";
 import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import type { RelayRequest, RelayResponse } from "./contract";
@@ -37,7 +41,12 @@ describe("registered CardConnect relay protocol", () => {
   let field: { value: string; isConnected: boolean };
   let calls: RelayRequest[];
   let answer: () => Promise<RelayResponse>;
-  async function arm(enabled = true) {
+  async function arm(
+    enabled = true,
+    selection: Pick<AttachOptions, "processorProfiles"> = {
+      processorProfiles: [{ profileId: "cardconnect", environment: "test" }],
+    },
+  ) {
     (PSP_HANDLERS as PspHandler[]).splice(
       0,
       PSP_HANDLERS.length,
@@ -99,6 +108,7 @@ describe("registered CardConnect relay protocol", () => {
       },
     });
     handle = await attachInterceptor(stub.url, {
+      ...selection,
       placeholder: {
         number,
         injectionRef: "22222222-2222-4222-8222-222222222222",
@@ -196,6 +206,53 @@ describe("registered CardConnect relay protocol", () => {
     );
     await handle?.detach();
     await stub?.close();
+  });
+  it.each([
+    ["omitted", {}],
+    ["empty", { processorProfiles: [] }],
+    [
+      "opposite",
+      {
+        processorProfiles: [{ profileId: "cardconnect", environment: "live" }],
+      },
+    ],
+  ] as const)(
+    "continues ordinary traffic but refuses the observed placeholder when selection is %s",
+    async (_name, selection) => {
+      await arm(true, selection);
+      field.value = "ordinary";
+      pause("ordinary");
+      await settled("ordinary", "Fetch.continueRequest");
+      field.value = number;
+      pause("held");
+      await settled("held", "Fetch.failRequest");
+      expect(calls).toHaveLength(0);
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "held",
+        ),
+      ).toBe(false);
+    },
+  );
+  it("does not use a legacy route or forward the original after selected backend refusal", async () => {
+    await arm();
+    answer = async () => ({
+      outcome: "refused",
+      reason: "provider_unavailable",
+    });
+    pause("refused");
+    await settled("refused", "Fetch.failRequest");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].profileId).toBe("cardconnect");
+    expect(
+      stub.commands.some(
+        (c) =>
+          c.method === "Fetch.continueRequest" &&
+          c.params.requestId === "refused",
+      ),
+    ).toBe(false);
   });
   it("sends the current strict envelope and preserves repeated fresh ciphertext as distinct attempts", async () => {
     await arm();

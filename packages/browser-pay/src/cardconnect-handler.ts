@@ -57,6 +57,8 @@ export const cardConnectHandler: PspHandler = {
     if ((await ports.placeholderOrigin(request.frameId)) !== origin)
       return undefined;
     return {
+      environment:
+        origin === "https://fts-uat.cardconnect.com" ? "test" : "live",
       origin,
       forwardHeaders: [
         "accept",
