@@ -112,10 +112,31 @@ describe("runtime-owned sealed exchange", () => {
   it("rejects an oversized continuation before parsing or retaining it", async () => {
     const f = await setup();
     const capture = await runtime.capture("session", "frame", tokenUrl, f.body);
-    expect(() => capture.continue(" ".repeat(8193))).toThrow(
+    // 4097 characters but 8194 UTF-8 bytes: the limit is bytes, before JSON.parse.
+    expect(() => capture.continue("é".repeat(4097))).toThrow(
       "bolt_continuation",
     );
+    const duplicate = await runtime.capture(
+      "session",
+      "frame",
+      tokenUrl,
+      f.body,
+    );
+    const envelope = JSON.parse(capture.body);
+    const { createHash } = await import("node:crypto");
+    const documentId = createHash("sha256")
+      .update(JSON.stringify(["session", "frame", "loader", "held"]))
+      .digest("hex");
+    const answer = JSON.stringify({
+      documentId,
+      requestHash: envelope.requestHash,
+      recipientKey: envelope.recipientKey,
+      token: "synthetic-token",
+    });
+    const valid = duplicate.continue(answer);
+    expect(capture.continue(answer)).toBe(valid);
     capture.release();
+    duplicate.release();
   });
   it("invalidates captured continuations on document retirement", async () => {
     const f = await setup();
