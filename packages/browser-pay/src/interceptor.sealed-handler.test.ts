@@ -460,6 +460,21 @@ describe.each([false, true])(
           "both waiters settled",
         );
         expect(requests).toHaveLength(1);
+        const terminalType = navigate ? "failed" : "relayed";
+        await waitFor(
+          () =>
+            events.filter((event) => event.type === terminalType).length === 2,
+          "both correlated terminal acknowledgements",
+        );
+        const terminal = events.filter((event) => event.type === terminalType);
+        expect(
+          new Set(terminal.map((event) => event.requestOrdinal)).size,
+        ).toBe(2);
+        expect(terminal.map((event) => event.relayRequestOrdinal)).toEqual([
+          relayOrdinals[0],
+          relayOrdinals[0],
+        ]);
+        expect(relayOrdinals).toEqual([expect.any(Number)]);
         if (!navigate) {
           const bodies = stub.commands
             .filter(
@@ -469,20 +484,6 @@ describe.each([false, true])(
             )
             .map((c) => c.params.body);
           expect(bodies[0]).toBe(bodies[1]);
-          await waitFor(
-            () =>
-              events.filter((event) => event.type === "relayed").length === 2,
-            "both fulfillment acknowledgements emitted",
-          );
-          const terminal = events.filter((event) => event.type === "relayed");
-          expect(terminal).toHaveLength(2);
-          expect(
-            new Set(terminal.map((event) => event.requestOrdinal)).size,
-          ).toBe(2);
-          expect(terminal.map((event) => event.relayRequestOrdinal)).toEqual([
-            relayOrdinals[0],
-            relayOrdinals[0],
-          ]);
           const fresh = await key("after-duplicates");
           expect(fresh).not.toBe(substitute);
         }
