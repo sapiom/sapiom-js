@@ -29,4 +29,5 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
-      - run: pnpm --filter @sapiom/browser-pay exec jest --runInBand src/*handler*.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
+      - working-directory: packages/browser-pay
+        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
