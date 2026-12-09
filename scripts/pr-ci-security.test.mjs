@@ -34,8 +34,10 @@ test("pull request CI uses unprivileged fork-safe triggers", () => {
     );
     assert.match(
       pullRequest,
-      /^    branches: \[main\]$/m,
-      `${relativePath}: target main directly or through a native stack`,
+      relativePath === ".github/workflows/test.yml"
+        ? /^    branches: \[main, cardconnect-sdk-protocol, bolt-document-session\]$/m
+        : /^    branches: \[main\]$/m,
+      `${relativePath}: target main and only the explicit review stack bases`,
     );
     assert.doesNotMatch(workflow, /pull_request_target:/, relativePath);
     assert.match(
