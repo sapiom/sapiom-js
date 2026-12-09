@@ -1,3 +1,7 @@
+import type {
+  ProcessorProfileSelection,
+  ProcessorEnvironment,
+} from "./psp-handler.js";
 import {
   SealedExchangeRuntime,
   selectSealedExchange,
@@ -51,6 +55,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
+  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
   relay: PaymentRelay;
@@ -619,6 +625,7 @@ class PaymentInterceptor {
     SealedExchangeProtocol,
     SealedExchangeRuntime
   >();
+  private readonly processorProfiles: readonly ProcessorProfileSelection[];
   private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
@@ -643,6 +650,9 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
+    this.processorProfiles = (options.processorProfiles ?? []).map((pair) => ({
+      ...pair,
+    }));
     if (options.placeholder.cvc)
       for (const protocol of this.sealedProtocols) {
         this.sealedRuntimes.set(
@@ -655,6 +665,16 @@ class PaymentInterceptor {
           ),
         );
       }
+  }
+
+  private processorSelected(
+    profileId: string,
+    environment: ProcessorEnvironment,
+  ): boolean {
+    return this.processorProfiles.some(
+      (pair) =>
+        pair.profileId === profileId && pair.environment === environment,
+    );
   }
 
   private get number(): string {
@@ -1254,9 +1274,25 @@ class PaymentInterceptor {
       this.sessions.has(sessionId)
     ) {
       const runtime =
-        keyRoute.kind === "matched"
+        keyRoute.kind === "matched" &&
+        this.processorSelected(
+          keyRoute.protocol.profileId,
+          keyRoute.protocol.keyEnvironments[new URL(request.url).hostname],
+        )
           ? this.sealedRuntimes.get(keyRoute.protocol)
           : undefined;
+      if (
+        keyRoute.kind === "matched" &&
+        !this.processorSelected(
+          keyRoute.protocol.profileId,
+          keyRoute.protocol.keyEnvironments[new URL(request.url).hostname],
+        )
+      ) {
+        void this.connection
+          .send("Fetch.continueRequest", { requestId }, sessionId)
+          .catch(() => {});
+        return;
+      }
       const answer = runtime
         ? runtime.keyPause(event)
         : failRequest(this.connection, sessionId, requestId);
@@ -1452,6 +1488,26 @@ class PaymentInterceptor {
         : { kind: "none" as const };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
+    if (
+      handler.kind === "matched" &&
+      !this.processorSelected(handler.profileId, handler.recognised.environment)
+    ) {
+      if (
+        handler.recognised.delivery?.kind === "sealed-exchange" &&
+        read.kind === "miss" &&
+        ![...this.sealedRuntimes.values()].some(
+          (runtime) =>
+            request.frameId &&
+            runtime.ownsSubstitutedKey(entry.sessionId, request.frameId),
+        ) &&
+        (!request.frameId ||
+          !(await this.handlerPorts(entry.sessionId).placeholderOrigin(
+            request.frameId,
+          )))
+      )
+        return { action: "continue" };
+      return { action: "fail", reason: "unsupported_encrypted_checkout" };
+    }
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" &&
@@ -4145,6 +4201,20 @@ function assertAttachOptions(options: AttachOptions): void {
     !/^\d{3,4}$/.test(options.placeholder.cvc)
   )
     throw new Error("Invalid placeholder CVC");
+  if (
+    options.processorProfiles !== undefined &&
+    (!Array.isArray(options.processorProfiles) ||
+      options.processorProfiles.some(
+        (pair) =>
+          !pair ||
+          typeof pair.profileId !== "string" ||
+          !pair.profileId.trim() ||
+          !["test", "live"].includes(pair.environment),
+      ))
+  )
+    throw new Error(
+      "processorProfiles must contain profileId and test/live environment pairs",
+    );
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }

@@ -1,3 +1,4 @@
+import type { ProcessorEnvironment } from "./psp-handler.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import nacl from "tweetnacl";
 
@@ -22,6 +23,7 @@ export interface SealedCapturedRequest extends SealedBinding {
 /** Pure wire description. It receives no transport, key material or lifecycle callbacks. */
 export interface SealedExchangeProtocol {
   readonly profileId: string;
+  readonly keyEnvironments: Readonly<Record<string, ProcessorEnvironment>>;
   readonly keySiblings: Readonly<Record<string, string>>;
   readonly keyPath: string;
   readonly tokenPath: string;

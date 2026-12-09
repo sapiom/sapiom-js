@@ -38,7 +38,12 @@ describe.each([false, true])(
       jest.restoreAllMocks();
       handlers.splice(0, handlers.length, ...originalHandlers);
     });
-    async function setup(enabled = true) {
+    async function setup(
+      enabled = true,
+      selection: import("./interceptor").AttachOptions["processorProfiles"] = [
+        { profileId: "bolt-sealed", environment: "test" },
+      ],
+    ) {
       pendingRelay = undefined;
       delayedKeyAck = undefined;
       refuse = false;
@@ -78,6 +83,7 @@ describe.each([false, true])(
           : []),
       );
       handle = await attachInterceptor(stub.url, {
+        processorProfiles: selection,
         placeholder: { ...placeholder, cvc: "123" },
         requestCorrelation: true,
         relay: {
@@ -356,6 +362,9 @@ describe.each([false, true])(
       handlers.splice(0, handlers.length, sealedHandler);
       await expect(
         attachInterceptor("ws://127.0.0.1:1", {
+          processorProfiles: [
+            { profileId: "bolt-sealed", environment: "test" },
+          ],
           placeholder: { ...placeholder, cvc: "123" },
           timeoutMs: 120_000,
           relay: { relay: async () => ({ outcome: "unknown" }) },
@@ -677,6 +686,45 @@ describe.each([false, true])(
             String(c.params.requestId).startsWith("unknown-"),
         ),
       ).toBe(false);
+    });
+    it("leaves unselected key and ordinary token traffic untouched but refuses a held placeholder submission", async () => {
+      await setup(true, []);
+      pause("ordinary-key", `${origin}/public_key`);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "ordinary-key",
+          ),
+        "ordinary key",
+      );
+      expect(fetch).not.toHaveBeenCalled();
+      pause("ordinary-token", `${origin}/token`, "unrelated");
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "ordinary-token",
+          ),
+        "ordinary token",
+      );
+      pause(
+        "held-unselected",
+        `${origin}/token`,
+        JSON.stringify({ number: placeholder.number }),
+      );
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "held-unselected",
+          ),
+        "held refused",
+      );
+      expect(requests).toHaveLength(0);
     });
     it("leaves key requests untouched when disabled", async () => {
       await setup(false);

@@ -16,6 +16,7 @@ const request: HeldRequest = {
 };
 it("declares delivery without performing I/O or registering itself", async () => {
   expect(await boltHandler.recognise(request, ports)).toEqual({
+    environment: "test",
     delivery: { kind: "sealed-exchange" },
     forwardHeaders: [
       "accept",

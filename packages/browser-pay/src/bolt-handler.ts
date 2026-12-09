@@ -14,6 +14,7 @@ export const boltHandler: PspHandler = Object.freeze({
     }
     // Claim malformed requests on the exact route too: runtime must refuse, never pass through.
     return {
+      environment: BOLT_EXCHANGE.keyEnvironments[new URL(request.url).hostname],
       delivery: { kind: "sealed-exchange" as const },
       forwardHeaders: [
         "accept",

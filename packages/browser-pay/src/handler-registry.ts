@@ -25,7 +25,8 @@ export async function recognisePsp(
         match ||
         !handler.profileId.trim() ||
         (recognised.delivery &&
-          handler.sealedExchange?.profileId !== handler.profileId)
+          handler.sealedExchange?.profileId !== handler.profileId) ||
+        !["test", "live"].includes(recognised.environment)
       )
         return { kind: "refused" };
       match = { kind: "matched", profileId: handler.profileId, recognised };

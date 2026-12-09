@@ -1,4 +1,10 @@
 import type { SealedExchangeProtocol } from "./sealed-exchange.js";
+export type ProcessorEnvironment = "test" | "live";
+export interface ProcessorProfileSelection {
+  readonly profileId: string;
+  readonly environment: ProcessorEnvironment;
+}
+
 /** Read-only request recognition; the interceptor owns every send and outcome. */
 export interface PspHandler {
   readonly profileId: string;
@@ -22,6 +28,7 @@ export interface HandlerPorts {
 }
 export interface Recognised {
   readonly delivery?: { readonly kind: "sealed-exchange" };
+  readonly environment: ProcessorEnvironment;
   readonly forwardHeaders: readonly string[];
   readonly origin?: string;
 }

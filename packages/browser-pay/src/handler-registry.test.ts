@@ -15,7 +15,9 @@ const ports: HandlerPorts = {
 const handler = (profileId: string, claimed: boolean): PspHandler => ({
   profileId,
   recognise: jest.fn(async () =>
-    claimed ? { forwardHeaders: ["content-type"] } : undefined,
+    claimed
+      ? { environment: "test" as const, forwardHeaders: ["content-type"] }
+      : undefined,
   ),
 });
 describe("processor recognition registry", () => {

@@ -22,6 +22,12 @@ export const BOLT_KEY_SIBLINGS: Readonly<Record<string, string>> =
 export const BOLT_EXCHANGE: SealedExchangeProtocol = Object.freeze({
   profileId: "bolt-sealed",
   keySiblings: BOLT_KEY_SIBLINGS,
+  keyEnvironments: Object.freeze({
+    "sandbox.bolttk.com": "test",
+    "tokenizer-sandbox.boltapp.com": "test",
+    "production.bolttk.com": "live",
+    "tokenizer.boltapp.com": "live",
+  }),
   keyPath: "/public_key",
   tokenPath: "/token",
   encodePlaceholder: (value: { number: string; cvc: string }) =>
