@@ -491,6 +491,11 @@ describe.each([false, true])(
             )
             .map((c) => c.params.body);
           expect(bodies[0]).toBe(bodies[1]);
+          await waitFor(
+            () =>
+              events.filter((event) => event.type === "relayed").length === 2,
+            "both fulfillment acknowledgements emitted",
+          );
           const terminal = events.filter((event) => event.type === "relayed");
           expect(terminal).toHaveLength(2);
           expect(
