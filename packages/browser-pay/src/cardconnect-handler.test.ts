@@ -41,12 +41,17 @@ describe("registered CardConnect relay protocol", () => {
   let field: { value: string; isConnected: boolean };
   let calls: RelayRequest[];
   let answer: () => Promise<RelayResponse>;
+  let activeOrigin = origin;
   async function arm(
     enabled = true,
     selection: Pick<AttachOptions, "processorProfiles"> = {
       processorProfiles: [{ profileId: "cardconnect", environment: "test" }],
     },
+    processorOrigin = origin,
+    merchantOrigin = "https://merchant.example",
   ) {
+    const origin = processorOrigin;
+    activeOrigin = origin;
     (PSP_HANDLERS as PspHandler[]).splice(
       0,
       PSP_HANDLERS.length,
@@ -72,10 +77,7 @@ describe("registered CardConnect relay protocol", () => {
         if (command.params.expression === "location.origin")
           return {
             result: {
-              value:
-                command.sessionId === "page"
-                  ? "https://merchant.example"
-                  : origin,
+              value: command.sessionId === "page" ? merchantOrigin : origin,
             },
           };
       }
@@ -118,7 +120,7 @@ describe("registered CardConnect relay protocol", () => {
       attemptTimeoutMs: 1000,
     });
     for (const [sessionId, type, href] of [
-      ["page", "page", "https://merchant.example"],
+      ["page", "page", merchantOrigin],
       ["frame", "iframe", origin + "/itoke/ajax-tokenizer.html"],
     ]) {
       stub.emit({
@@ -182,7 +184,7 @@ describe("registered CardConnect relay protocol", () => {
         resourceType: "XHR",
         request: {
           method: "POST",
-          url,
+          url: activeOrigin + "/cardsecure/api/v1/ccn/tokenize",
           headers: { "Content-Type": "application/json", Cookie: "private" },
           postData: body(seed),
         },
@@ -234,6 +236,48 @@ describe("registered CardConnect relay protocol", () => {
             c.params.requestId === "held",
         ),
       ).toBe(false);
+    },
+  );
+  it.each(["20294", "202911"])(
+    "accepts synthetic Insight live-frame shape with clear expiry %s",
+    async (expiry) => {
+      const live = "https://fts.cardconnect.com";
+      await arm(
+        true,
+        {
+          processorProfiles: [
+            { profileId: "cardconnect", environment: "live" },
+          ],
+        },
+        live,
+        "https://insight.org",
+      );
+      const payload = JSON.stringify({ ...JSON.parse(body()), expiry });
+      pause("insight", 1, {
+        request: {
+          method: "POST",
+          url: live + "/cardsecure/api/v1/ccn/tokenize",
+          headers: { "Content-Type": "application/json" },
+          postData: payload,
+        },
+      });
+      await settled("insight");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        profileId: "cardconnect",
+        pageOrigin: "https://insight.org",
+        request: {
+          url: live + "/cardsecure/api/v1/ccn/tokenize",
+          body: payload,
+        },
+      });
+      expect(JSON.parse(calls[0].request.body)).toMatchObject({
+        cvv: "000",
+        expiry,
+        source: "iToke",
+        encryptionhandler: "RSA_OAEP",
+        unique: false,
+      });
     },
   );
   it("does not use a legacy route or forward the original after selected backend refusal", async () => {
