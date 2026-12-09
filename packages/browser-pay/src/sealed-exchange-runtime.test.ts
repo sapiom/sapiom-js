@@ -149,6 +149,47 @@ describe("runtime-owned sealed exchange", () => {
     expect(() => capture.continue("{}")).toThrow("bolt_document");
     capture.release();
   });
+  it("retains key-substitution evidence when fulfillment acknowledgement is lost", async () => {
+    const provider = nacl.box.keyPair();
+    jest
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(b64(provider.publicKey)));
+    const send = jest.fn(async (method: string) => {
+      if (method === "Page.getFrameTree")
+        return { frameTree: { frame: { id: "frame", loaderId: "loader" } } };
+      if (method === "Fetch.getResponseBody")
+        return { body: b64(provider.publicKey) };
+      if (method === "Fetch.fulfillRequest")
+        throw new Error("lost acknowledgement");
+      return {};
+    });
+    runtime = new SealedExchangeRuntime(
+      { send } as unknown as Pick<CdpConnection, "send">,
+      BOLT_EXCHANGE,
+      placeholder,
+    );
+    const event: CdpEvent = {
+      method: "Fetch.requestPaused",
+      sessionId: "session",
+      params: {
+        requestId: "key",
+        frameId: "frame",
+        request: { url: keyUrl, method: "GET" },
+      },
+    };
+    await runtime.keyPause(event);
+    await runtime.keyPause({
+      ...event,
+      params: { ...event.params, responseStatusCode: 200 },
+    });
+    expect(runtime.ownsSubstitutedKey("session", "frame")).toBe(true);
+    runtime.event({
+      method: "Page.frameNavigated",
+      sessionId: "session",
+      params: { frame: { id: "frame", loaderId: "next" } },
+    });
+    expect(runtime.ownsSubstitutedKey("session", "frame")).toBe(false);
+  });
   it("refuses an undeclared sibling before network I/O", async () => {
     const f = await setup();
     runtime.close();
