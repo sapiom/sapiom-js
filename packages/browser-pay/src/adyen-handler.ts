@@ -4,7 +4,6 @@ import {
 } from "./adyen-blobs.js";
 import type { RelayRequest } from "./contract.js";
 import { adyenPayCandidate, bodyJweHashes } from "./detect.js";
-import type { PspHandler } from "./psp-handler.js";
 
 interface AdyenSendInput {
   clientKey: string;
@@ -30,7 +29,7 @@ type AdyenPreparation =
 
 export const adyenHandler = {
   recognise: adyenPayCandidate,
-  send({ clientKey, pay, isMerchantOrigin }): AdyenPreparation {
+  send({ clientKey, pay, isMerchantOrigin }: AdyenSendInput): AdyenPreparation {
     let adyen: NonNullable<RelayRequest["adyen"]> = { clientKey };
     if (pay) {
       const blobs = placeholderBlobHashes(pay.observedHashes);
@@ -60,4 +59,4 @@ export const adyenHandler = {
       headerPolicy: isMerchantOrigin() ? "merchant" : "adyen",
     };
   },
-} satisfies PspHandler<AdyenSendInput, AdyenPreparation>;
+};

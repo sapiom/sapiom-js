@@ -1,4 +1,4 @@
-name: CardConnect protocol
+name: PSP handler protocol
 on:
   pull_request:
     paths:
@@ -11,15 +11,16 @@ concurrency:
   cancel-in-progress: true
 jobs:
   protocol:
-    strategy:
-      matrix:
-        node: ["20.x", "22.x"]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [20, 22]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -28,4 +29,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
-      - run: pnpm --filter @sapiom/browser-pay exec jest --runInBand src/interceptor.cardconnect.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts src/interceptor.bolt.test.ts src/bolt.test.ts src/interceptor.protocol.test.ts src/flowers-handler.test.ts
+      - run: pnpm --filter @sapiom/browser-pay exec jest --runInBand src/handler-registry.test.ts src/interceptor.handlers.test.ts src/interceptor.handler-frames.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts

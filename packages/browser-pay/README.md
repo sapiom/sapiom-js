@@ -17,6 +17,12 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
 
+## Processor recognition
+
+Registered processor handlers only recognize held requests and select forwarded headers. The interceptor checks all handlers and refuses multiple claims; handlers cannot send, retry or fulfill requests. Frame membership and placeholder-origin checks use the interceptor's isolated-world contexts. Transport, duplicate waiters, correlation and request uncertainty remain shared. Adyen retains its existing secured-field path; unmatched requests retain generic handling.
+
+A changed ciphertext has a different request identity but retains the same injection and named profile. The backend's purchase admission remains authoritative after an unknown send; recognition never grants another dispatch or falls back to a different route after refusal.
+
 ## Adyen secured fields
 
 Encrypted payments require an iframe/target URL or network request to an exact HTTPS Adyen checkoutshopper host observed during the same attach, even if it carries no client key. Without that signal, a request that gives a value to `encryptedCardNumber`, `encryptedExpiryMonth`, `encryptedExpiryYear` or `encryptedSecurityCode` (case-insensitively, as a JSON member, a form field such as `paymentMethod[encryptedCardNumber]`, or a multipart part, including escaped or percent-encoded text) fails locally with `unsupported_encrypted_checkout` and the relay is not asked; plain card requests keep their existing flow.
@@ -156,12 +162,6 @@ Every host is a lowercase hostname, with no scheme, port, path or query. `typedF
 
 The report says the number was typed and no request was held. A checkout abandoned after typing, and a card sent over a WebSocket or from a worker, report the same as a card encrypted in the page.
 
-## Flowers continuation (opt-in)
-
-`flowersContinuation: true` holds Harry & David's exact tokenized `submitcart` POST and routes it to `flowers-order` with the original body, merchant headers and existing top-level `pageUrl`. It is off by default and requires the backend continuation consumer to be registered. The shared tokenizer remains on the ordinary generic route.
-
-The backend alone resolves the injection's accepted token and once-bound cart, validates the four partial placeholder fields and admits the bounded continuation. The SDK keeps no token evidence or separate send lifecycle. A refusal fails the held request; an unknown outcome is never resent. Enabling this option does not establish merchant acceptance or bypass merchant checkout restrictions.
-
 ## Relay contract
 
 `POST /v1/transactions/{transactionId}/payment/relay` with `x-api-key`. `transactionId` is only in the path. The JSON body is:
@@ -294,6 +294,8 @@ The relay records every request it is asked to send (host, path, header names, t
 
 Call `handle.on` after `attachInterceptor` resolves. Events emitted while attach was running, including a target that could not arm Fetch, are delivered to that first subscriber.
 
+The optional `logger` also receives `request body unreadable` with fixed fields: `reason` (`missing_network_id`, `command_failed`, `empty_body_reply`, `multipart_file_omitted`, `text_not_exact`), `source` (`inline`, `entries`, `network`, `none`), `recognition` (`before_match`, `after_match`), and `category` (`xhr`, `fetch`, `document`, `ping`, `unknown`, `other`). The category comes from CDP resource type; it does not identify payment traffic or a processor. `before_match` means the body could not be read before matching; `after_match` means the reader could not establish that a recognized candidate’s original bytes were preserved exactly. Decoded text containing U+FFFD is conservatively refused even when it could be a literal character. These diagnostics contain no request data or browser identifiers and do not change refusal behavior. A filtering logger must explicitly allow this event and its bounded fields.
+
 An optional `logger` receives `browser step failed` when arming `Fetch.enable` fails, and when a nested auto-attach, resume, `Target.getTargets`, existing-frame attach, or close fails.
 
 A request is relayed when the held placeholder number appears in the URL or body. An exact match counts, and so do digits split by spaces or dashes, including the URL-encoded and JSON-escaped forms of those separators. `placeholder` is `{ number, injectionRef }`. `injectionRef` is a UUID. Sapiom decides whether the number is valid when the relay receives it. A paused request that does not hold the placeholder is continued.
@@ -310,16 +312,10 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `examples/attach.ts` is the agent-side script. It is not published.
 
-## CardConnect candidate integration
+### Local request correlation
 
-`attachInterceptor` accepts `cardConnectMode: "test" | "live"` after the backend enables the matching CardConnect environment. It is off when omitted. This SDK option does not enable backend support or attest buyer authority.
+Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric `requestOrdinal` to `paused`, `failed`, `refused`, `relayed`, and `relayed_unfulfilled` request events and to `request body unreadable` logger fields. Ordinals start at one for each interceptor handle, increase for each new request pause, and are not CDP identifiers. Scope them to that handle; they are not globally unique. An exact duplicate notification while a request remains active retains its ordinal and produces no extra relay call. A later pause, including a redirect or reused CDP ID, gets a new ordinal.
 
-The handler recognizes CardConnect tokenization from an iframe while a field in that document still holds the typed placeholder. That check stays local; the relay receives the existing request envelope with `profileId: "cardconnect"`, without a `frame` property. Distinct ciphertext requests retain distinct idempotency keys; identical concurrent pauses share a relay flight. An unknown outcome stops further CardConnect sends for that attach, including newly encrypted copies. A new attach does not override the backend's durable outcome.
+`RelayCallOptions.requestOrdinal` identifies the original request that started a relay flight. Terminal events carry `relayRequestOrdinal` once a request has joined a flight: identical concurrent requests have distinct `requestOrdinal` values but share the original `relayRequestOrdinal` and one relay call. Polls keep the original ordinal. Map known request semantics in your in-process relay wrapper under that original ordinal; an unbound read failure remains unclassified. These fields never enter the backend relay DTO. Wrappers must forward the optional relay options to preserve correlation.
 
-## Bolt document session (default off)
-
-`attachInterceptor` registers Bolt only with `bolt: { environment: "sandbox" | "production", cvc: placeholderCvc }`. The CVC is the held placeholder CVC, never the real card. Attach before the page fetches its public key. The handler binds each key response to the CDP session/frame/loader and injection, verifies the same-environment sibling key, and acknowledges substitution only after Chrome fulfills the response. Navigation, context clearing and detach retire that document; cancellation must detach the interceptor. A token request without an observed substituted key fails. Disabled mode leaves key responses unchanged. Bolt requires `timeoutMs < 119000`; capture must leave that deadline plus one second within the key’s 120-second lifetime (64 seconds to capture with the default 55-second deadline). An expired key needs a fresh public-key fetch.
-
-`capture` verifies the exact sealed held placeholder by re-encryption, without opening arbitrary page ciphertext. The original sealed body and a document/request/key binding go through the existing authorized relay; the placeholder is never sent to Bolt. `continue` accepts only a matching token projection, reseals it to the page's original sender and destroys the substitute secret. Keys expire after two minutes. A changed request needs a new authorized lifecycle; identical capture retries retain one binding. The protected response handle never enters this SDK contract.
-
-The corresponding backend registration, verified protected reactor installation and live merchant acceptance remain separate release dependencies. This export alone does not enable Bolt checkout.
+`relayed` follows confirmed `Fetch.fulfillRequest`; `relayed_unfulfilled` means delivery to the page failed or is uncertain. Neither event establishes a merchant order. URLs on events remain origins only. Correlation is off by default and does not change relay, retry or fulfillment behavior.

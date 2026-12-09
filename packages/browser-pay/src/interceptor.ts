@@ -1,9 +1,3 @@
-import { BoltFetchHandler, type BoltMode } from "./bolt-handler.js";
-import {
-  cardConnectOrigin,
-  cardConnectHeader,
-  type CardConnectMode,
-} from "./cardconnect-handler.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -12,7 +6,6 @@ import {
   type AdyenEncryptedField,
 } from "./adyen-blobs.js";
 import { adyenHandler } from "./adyen-handler.js";
-import { flowersHandler } from "./flowers-handler.js";
 import { CdpCommandError, CdpConnection, type CdpEvent } from "./cdp.js";
 import {
   isAdyenActionResult,
@@ -34,6 +27,8 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
+import { recognisePsp } from "./handler-registry.js";
+import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
 import { silentLogger, type PayLogger } from "./logger.js";
@@ -51,9 +46,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
-  bolt?: BoltMode;
-  /** Opt-in route requiring the backend Flowers continuation consumer. */
-  flowersContinuation?: boolean;
+  /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
+  requestCorrelation?: boolean;
   relay: PaymentRelay;
   /** The one placeholder the agent was given for this checkout. */
   placeholder: HeldPlaceholder;
@@ -67,8 +61,6 @@ export interface AttachOptions {
    * cookies still exceeding the relay's value or header-count limit are omitted.
    */
   profileId?: string;
-  /** Opt-in only after the backend enables the matching CardConnect environment. */
-  cardConnectMode?: CardConnectMode;
   /**
    * How long to wait for a terminal relay outcome before failing the paused
    * request. Defaults to 55 seconds. Identical pauses share one poll,
@@ -98,6 +90,7 @@ export interface AttachOptions {
 export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
+  | "handler_conflict"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -147,7 +140,10 @@ export type RefusalReason = KnownRefusalReason | (string & {});
  * included. Challenge `pageId` is the owning top-level CDP target ID,
  * captured at request receipt; absent when the owning page is unknown.
  */
-export type InterceptorEvent =
+export type InterceptorEvent = {
+  requestOrdinal?: number;
+  relayRequestOrdinal?: number;
+} & (
   | { type: "challenge"; origin: string; pageId?: string }
   | {
       type: "challenge_prompt";
@@ -197,7 +193,8 @@ export type InterceptorEvent =
    * typed in; `reported` is true when the backend answered the report, also
    * when it already had one for this placeholder.
    */
-  | { type: "not_sent"; url: string; reported: boolean };
+  | { type: "not_sent"; url: string; reported: boolean }
+);
 
 type PublicRefusal = Omit<
   Extract<InterceptorEvent, { type: "refused" }>,
@@ -470,16 +467,16 @@ type ChallengeEntry =
     };
 
 interface Inflight {
+  requestOrdinal: number;
+  relayRequestOrdinal?: number;
   key: string;
   sessionId: string;
   requestId: string;
   phase: InflightPhase;
-  release?: () => void;
   challenge?: ChallengeRequest;
 }
 
 interface PausedRequest {
-  resourceType?: string;
   url: string;
   method: string;
   headers?: unknown;
@@ -488,9 +485,11 @@ interface PausedRequest {
   postDataEntries?: { bytes?: string }[];
   networkId?: string;
   frameId?: string;
+  resourceType?: string;
 }
 
 interface Flight {
+  requestOrdinal: number;
   promise: Promise<RelayResponse>;
   controller: AbortController;
   waiters: number;
@@ -570,8 +569,11 @@ class PaymentInterceptor {
   >();
   private readonly enabledSessions = new Set<string>();
   private readonly listeners = new Set<Listener>();
+  private requestSequence = 0;
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
+  private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -593,7 +595,6 @@ class PaymentInterceptor {
   private readonly adyenDetailsWatches = new Map<string, AdyenDetailsWatch>();
   /** Answers being read, handed to the page and reported; detach() waits for them. */
   private readonly answers = new Set<Promise<void>>();
-  private readonly bolt?: BoltFetchHandler;
   private adyenSeen = false;
   private unsupportedEncryptedCheckoutWarned = false;
   /** Per tab, the latest sha256 hex per field its secured fields encrypted. Never the blob. */
@@ -602,8 +603,6 @@ class PaymentInterceptor {
     Map<AdyenEncryptedField, string>
   >();
   private readonly watchedSessions = new Map<string, Promise<void>>();
-  private cardConnectUncertain = false;
-  private readonly watchFrames = new Map<string, Map<number, string>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
   private readonly handover = new HandoverEvidence();
@@ -630,13 +629,6 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
-    if (options.bolt)
-      this.bolt = new BoltFetchHandler(
-        connection,
-        options.bolt,
-        options.placeholder,
-        this.timeoutMs,
-      );
   }
 
   private get number(): string {
@@ -645,10 +637,7 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
-    this.connection.onClose(() => {
-      this.bolt?.close();
-      this.clearChallenges();
-    });
+    this.connection.onClose(() => this.clearChallenges());
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -670,7 +659,6 @@ class PaymentInterceptor {
   }
 
   private dispatch(event: CdpEvent): void {
-    this.bolt?.event(event);
     if (event.method === "Fetch.requestPaused") {
       this.onPaused(event);
       return;
@@ -1229,16 +1217,6 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
     const { requestId, request } = parsed;
-    if (
-      this.bolt?.key(request.url) &&
-      request.method !== "OPTIONS" &&
-      this.sessions.has(sessionId)
-    ) {
-      const answer = this.bolt.keyPause(event);
-      this.answers.add(answer);
-      void answer.finally(() => this.answers.delete(answer));
-      return;
-    }
     const response = responseStage(event.params);
     if (response) {
       const answer = this.onDetailsAnswer(
@@ -1258,6 +1236,9 @@ class PaymentInterceptor {
         type: "failed",
         url: request.url,
         reason: "unknown_session",
+        ...(this.options.requestCorrelation
+          ? { requestOrdinal: ++this.requestSequence }
+          : {}),
       });
       return;
     }
@@ -1286,13 +1267,13 @@ class PaymentInterceptor {
       key,
       sessionId,
       requestId,
+      requestOrdinal: ++this.requestSequence,
       phase: { status: "open" },
       challenge: this.reserveChallenge(request, sessionId),
     };
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
-      !this.bolt?.token(request.url) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1323,50 +1304,54 @@ class PaymentInterceptor {
     } catch {
       this.resolveChallenge(entry, undefined);
       await this.settle(entry, "fail");
-      this.emit({ type: "failed", url: request.url, reason: "network" });
-    } finally {
-      entry.release?.();
+      this.emit({
+        type: "failed",
+        url: request.url,
+        reason: "network",
+        ...this.requestCorrelation(entry),
+      });
     }
   }
 
-  private async cardConnectRequest(
-    sessionId: string,
-    request: PausedRequest,
-    body: string,
-  ): Promise<string | undefined> {
-    const origin = cardConnectOrigin(
-      this.options.cardConnectMode,
-      request,
-      body,
-    );
-    const session = this.sessions.get(sessionId);
-    if (!origin || !session || !request.frameId) return undefined;
-    if (!(session.type === "iframe" && request.frameId === session.targetId)) {
-      const result = await this.connection
-        .send("Page.getFrameTree", {}, sessionId)
-        .catch(() => null);
-      const tree =
-        isRecord(result) && isRecord(result.frameTree)
-          ? result.frameTree
-          : undefined;
-      if (
-        !tree ||
-        !Array.isArray(tree.childFrames) ||
-        !tree.childFrames.some((child) =>
-          frameTreeContains(child, request.frameId!),
-        )
-      )
+  private handlerPorts(sessionId: string): HandlerPorts {
+    return {
+      frameInSession: async (frameId) => {
+        const session = this.sessions.get(sessionId);
+        if (!session) return false;
+        if (session.type === "iframe" && frameId === session.targetId)
+          return true;
+        const result = await this.connection
+          .send("Page.getFrameTree", {}, sessionId)
+          .catch(() => null);
+        const tree =
+          isRecord(result) && isRecord(result.frameTree)
+            ? result.frameTree
+            : undefined;
+        return Boolean(
+          tree &&
+          Array.isArray(tree.childFrames) &&
+          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+        );
+      },
+      placeholderOrigin: async (frameId) => {
+        for (const [contextId, observedFrame] of this.watchFrames.get(
+          sessionId,
+        ) ?? []) {
+          if (observedFrame !== frameId) continue;
+          const origin = await placeholderHeldOrigin(
+            this.connection,
+            sessionId,
+            contextId,
+          );
+          if (
+            this.watchFrames.get(sessionId)?.get(contextId) === frameId &&
+            origin
+          )
+            return origin;
+        }
         return undefined;
-    }
-    for (const [contextId, frameId] of this.watchFrames.get(sessionId) ?? []) {
-      if (frameId !== request.frameId) continue;
-      if (
-        (await placeholderHeldOrigin(this.connection, sessionId, contextId)) ===
-        origin
-      )
-        return origin;
-    }
-    return undefined;
+      },
+    };
   }
 
   private async decide(
@@ -1374,7 +1359,11 @@ class PaymentInterceptor {
     request: PausedRequest,
     redirectWatch?: AdyenDetailsWatch,
   ): Promise<Decision> {
-    const read = await this.readHeld(entry.sessionId, request);
+    const read = await this.readHeld(
+      entry.sessionId,
+      request,
+      entry.requestOrdinal,
+    );
     this.resolveChallenge(
       entry,
       read.kind === "unreadable" || !entry.challenge
@@ -1384,17 +1373,6 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
-    const boltPreflight =
-      request.method === "OPTIONS" &&
-      read.body === "" &&
-      headerValue(
-        request.headers,
-        "access-control-request-method",
-      ).toUpperCase() === "POST";
-    const bolt = this.bolt?.token(request.url) === true && !boltPreflight;
-    const flowers =
-      this.options.flowersContinuation === true &&
-      flowersHandler.recognise(read.body, [], request.url);
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(
@@ -1402,30 +1380,48 @@ class PaymentInterceptor {
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
       );
-    const cardConnect =
-      read.kind === "miss" && !adyen
-        ? await this.cardConnectRequest(entry.sessionId, request, read.body)
-        : undefined;
+    const handler =
+      !adyen && !redirectWatch
+        ? await recognisePsp(
+            {
+              url: request.url,
+              method: request.method,
+              body: read.body,
+              frameId: request.frameId,
+              resourceType: request.resourceType,
+              observedHashes: [
+                ...(this.adyenBlobHashes
+                  .get(this.pageOf(entry.sessionId))
+                  ?.values() ?? []),
+              ],
+            },
+            this.handlerPorts(entry.sessionId),
+          )
+        : { kind: "none" as const };
+    if (handler.kind === "refused")
+      return { action: "fail", reason: "handler_conflict" };
     // A watched redirect already belongs to its original challenge.
     const details =
-      read.kind === "miss" && !adyen && !cardConnect && !redirectWatch
+      read.kind === "miss" &&
+      !adyen &&
+      handler.kind === "none" &&
+      !redirectWatch
         ? this.openDetailsCall(entry.sessionId, request)
         : undefined;
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (
-      read.kind === "miss" &&
-      !adyen &&
-      !cardConnect &&
-      !details &&
-      !bolt &&
-      !flowers
-    ) {
+    if (read.kind === "miss" && !adyen && handler.kind === "none" && !details) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
     if (!read.exact) {
+      this.reportBodyFailure(
+        request,
+        "text_not_exact",
+        "after_match",
+        entry.requestOrdinal,
+      );
       return { action: "fail", reason: "unreadable_body" };
     }
     if (this.closed) return { action: "fail", reason: "detached" };
@@ -1433,6 +1429,7 @@ class PaymentInterceptor {
     this.handover.held = true;
     this.emit({
       type: "paused",
+      ...this.requestCorrelation(entry),
       url: request.url,
       method: request.method,
       targetType,
@@ -1466,18 +1463,6 @@ class PaymentInterceptor {
       request.url,
       read.body,
     );
-    const sealed =
-      bolt && request.method === "POST"
-        ? await this.bolt!.capture(
-            entry.sessionId,
-            request.frameId,
-            request.url,
-            read.body,
-          )
-        : undefined;
-    if (bolt && !sealed)
-      return { action: "fail", reason: "destination_not_allowed" };
-    entry.release = sealed?.release;
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
@@ -1546,34 +1531,28 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
-    } else if (cardConnect) {
-      if (this.cardConnectUncertain)
-        return { action: "fail", reason: "unknown" };
-      route = { profileId: "cardconnect" };
-      forwarded = cardConnectHeader;
-    } else if (sealed) {
-      route = { profileId: "bolt-sealed" };
-      forwarded = profileHeader;
-    } else if (flowers) {
-      const prepared = flowersHandler.send({
-        method: request.method,
-        pageOrigin,
-      });
-      if (prepared.kind === "refused")
-        return { action: "fail", reason: prepared.reason };
-      route = { profileId: prepared.profileId };
-      forwarded = genericHeader;
+    } else if (handler.kind === "matched") {
+      route = { profileId: handler.profileId };
+      const names = new Set(
+        handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
+      );
+      forwarded = (name) => names.has(name);
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
       route = {};
     }
-    if (this.unknownKeys.has(idempotencyKey)) {
+    if (
+      this.unknownKeys.has(idempotencyKey) ||
+      (handler.kind === "matched" &&
+        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+    ) {
       return { action: "fail", reason: "unknown" };
     }
     const headers = forwardedHeaders(request.headers, forwarded);
+    if (headers && handler.kind === "matched" && handler.recognised.origin)
+      headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
-    if (cardConnect) headers.origin = cardConnect;
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
     if ((adyen || details) && headers.origin === undefined) {
       if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
@@ -1587,49 +1566,31 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
-    const decision = await this.awaitRelay({
-      injectionRef: this.options.placeholder.injectionRef,
-      ...route,
-      pageOrigin,
-      ...(pageUrl !== undefined ? { pageUrl } : {}),
-      request: {
-        method: request.method,
-        url: request.url,
-        headers,
-        body: sealed?.body ?? read.body,
-      },
-      idempotencyKey,
-    });
-    if (
-      cardConnect &&
-      decision.action === "fail" &&
-      decision.reason === "unknown"
-    )
-      this.cardConnectUncertain = true;
-    if (sealed && decision.action === "relayed") {
-      return {
-        ...decision,
-        response: {
-          ...decision.response,
-          headers: {
-            ...Object.fromEntries(
-              Object.entries(decision.response.headers).filter(
-                ([name]) =>
-                  ![
-                    "access-control-allow-origin",
-                    "access-control-allow-credentials",
-                    "content-type",
-                  ].includes(name.toLowerCase()),
-              ),
-            ),
-            "access-control-allow-origin":
-              headerValue(request.headers, "origin") || pageOrigin,
-            "access-control-allow-credentials": "true",
-            "content-type": "application/json",
-          },
-          body: sealed.continue(decision.response.body),
+    const decision = await this.awaitRelay(
+      {
+        injectionRef: this.options.placeholder.injectionRef,
+        ...route,
+        pageOrigin,
+        ...(pageUrl !== undefined ? { pageUrl } : {}),
+        request: {
+          method: request.method,
+          url: request.url,
+          headers,
+          body: read.body,
         },
-      };
+        idempotencyKey,
+      },
+      entry,
+    );
+    if (
+      handler.kind === "matched" &&
+      decision.action === "fail" &&
+      ["unknown", "relay_timeout", "relay_error"].includes(decision.reason)
+    ) {
+      const keys =
+        this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
+      keys.add(idempotencyKey);
+      this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
@@ -1643,10 +1604,7 @@ class PaymentInterceptor {
         adyen,
       );
       if (opened) {
-        return {
-          ...decision,
-          opening: { page, checkout, challenge: opened },
-        };
+        return { ...decision, opening: { page, checkout, challenge: opened } };
       }
     }
     return decision;
@@ -1943,11 +1901,17 @@ class PaymentInterceptor {
     return keys.size === 1 ? [...keys][0] : undefined;
   }
 
-  private async awaitRelay(relayRequest: RelayRequest): Promise<Decision> {
+  private async awaitRelay(
+    relayRequest: RelayRequest,
+    entry: Inflight,
+  ): Promise<Decision> {
     const { idempotencyKey } = relayRequest;
-    const flight = this.relayOnce(idempotencyKey, (signal) =>
-      this.pollRelay(relayRequest, signal),
+    const flight = this.relayOnce(
+      idempotencyKey,
+      entry.requestOrdinal,
+      (signal) => this.pollRelay(relayRequest, signal, entry.requestOrdinal),
     );
+    entry.relayRequestOrdinal = flight.requestOrdinal;
     let response: RelayResponse;
     try {
       response = await failAfter(flight.promise, this.timeoutMs);
@@ -1966,22 +1930,22 @@ class PaymentInterceptor {
   private async pollRelay(
     relayRequest: RelayRequest,
     signal: AbortSignal,
+    requestOrdinal: number,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
     let poll = 0;
     for (;;) {
       if (signal.aborted || this.closed) throw abortError(signal);
-      if (
-        this.unknownKeys.has(idempotencyKey) ||
-        (relayRequest.profileId === "cardconnect" && this.cardConnectUncertain)
-      ) {
+      if (this.unknownKeys.has(idempotencyKey)) {
         return { outcome: "unknown" };
       }
       try {
-        const response = await this.postAttempt(relayRequest, signal);
+        const response = await this.postAttempt(
+          relayRequest,
+          signal,
+          requestOrdinal,
+        );
         if (response.outcome === "unknown") {
-          if (relayRequest.profileId === "cardconnect")
-            this.cardConnectUncertain = true;
           this.unknownKeys.add(idempotencyKey);
         }
         if (!isRelayInProgress(response)) return response;
@@ -1998,6 +1962,7 @@ class PaymentInterceptor {
   private async postAttempt(
     relayRequest: RelayRequest,
     signal: AbortSignal,
+    requestOrdinal: number,
   ): Promise<RelayResponse> {
     const attempt = new AbortController();
     let timedOut = false;
@@ -2014,6 +1979,7 @@ class PaymentInterceptor {
     try {
       return await this.options.relay.relay(relayRequest, {
         signal: attempt.signal,
+        ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
       });
     } catch (error) {
       if (timedOut && !signal.aborted) throw new RelayTimeoutError();
@@ -2913,16 +2879,60 @@ class PaymentInterceptor {
     }
   }
 
+  private requestCorrelation(entry: Inflight): {
+    requestOrdinal?: number;
+    relayRequestOrdinal?: number;
+  } {
+    return this.options.requestCorrelation
+      ? {
+          requestOrdinal: entry.requestOrdinal,
+          ...(entry.relayRequestOrdinal !== undefined
+            ? { relayRequestOrdinal: entry.relayRequestOrdinal }
+            : {}),
+        }
+      : {};
+  }
+
+  private reportBodyFailure(
+    request: PausedRequest,
+    reason: BodyReadFailure,
+    recognition: "before_match" | "after_match",
+    requestOrdinal: number,
+  ): void {
+    const plan = postDataPlan(request);
+    this.safeWarn("request body unreadable", {
+      ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
+      reason,
+      source: plan === "fetch" ? "network" : plan === "empty" ? "none" : plan,
+      recognition,
+      category:
+        request.resourceType === "XHR"
+          ? "xhr"
+          : request.resourceType === "Fetch"
+            ? "fetch"
+            : request.resourceType === "Document"
+              ? "document"
+              : request.resourceType === "Ping"
+                ? "ping"
+                : request.resourceType === undefined
+                  ? "unknown"
+                  : "other",
+    });
+  }
+
   private async readHeld(
     sessionId: string,
     request: PausedRequest,
+    requestOrdinal: number,
   ): Promise<HeldRead> {
     const urlHeld = textHoldsPlaceholderNumber(request.url, this.number);
     if (urlHeld && this.closed) return { kind: "held", body: "", exact: true };
     if (postDataPlan(request) === "empty") {
       return { kind: urlHeld ? "held" : "miss", body: "", exact: true };
     }
-    const read = await readBody(this.connection, sessionId, request);
+    const read = await readBody(this.connection, sessionId, request, (reason) =>
+      this.reportBodyFailure(request, reason, "before_match", requestOrdinal),
+    );
     if (read === undefined) return { kind: "unreadable" };
     const { text: body, exact } = read;
     if (urlHeld || textHoldsPlaceholderNumber(body, this.number)) {
@@ -2977,21 +2987,37 @@ class PaymentInterceptor {
     }
     if (decision.action === "fail") {
       await this.settle(entry, "fail");
-      this.emit({ type: "failed", url, reason: decision.reason });
+      this.emit({
+        type: "failed",
+        url,
+        reason: decision.reason,
+        ...this.requestCorrelation(entry),
+      });
       return;
     }
     if (decision.action === "refused") {
       await this.settle(entry, "fail");
-      this.emit({ type: "refused", url, ...decision.refusal });
+      this.emit({
+        type: "refused",
+        url,
+        ...decision.refusal,
+        ...this.requestCorrelation(entry),
+      });
       return;
     }
     const fulfilment = await this.fulfil(entry, decision.response);
     if (decision.opening) this.settleOpening(decision.opening, fulfilment);
     this.emit(
       fulfilment === "fulfilled"
-        ? { type: "relayed", url, status: decision.response.status }
+        ? {
+            type: "relayed",
+            url,
+            status: decision.response.status,
+            ...this.requestCorrelation(entry),
+          }
         : {
             type: "relayed_unfulfilled",
+            ...this.requestCorrelation(entry),
             url,
             status: decision.response.status,
           },
@@ -3078,6 +3104,7 @@ class PaymentInterceptor {
 
   private relayOnce(
     key: string,
+    requestOrdinal: number,
     start: (signal: AbortSignal) => Promise<RelayResponse>,
   ): Flight {
     const existing = this.relayFlights.get(key);
@@ -3091,7 +3118,7 @@ class PaymentInterceptor {
       if (current?.controller === controller) this.relayFlights.delete(key);
     });
     void promise.catch(() => {});
-    const flight: Flight = { controller, waiters: 1, promise };
+    const flight: Flight = { controller, waiters: 1, promise, requestOrdinal };
     this.relayFlights.set(key, flight);
     return flight;
   }
@@ -3120,7 +3147,6 @@ class PaymentInterceptor {
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.bolt?.close();
     this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
@@ -3330,6 +3356,12 @@ function failAfter<T>(promise: Promise<T>, ms: number): Promise<T> {
   });
 }
 
+type BodyReadFailure =
+  | "missing_network_id"
+  | "command_failed"
+  | "empty_body_reply"
+  | "multipart_file_omitted"
+  | "text_not_exact";
 type PostDataPlan = "inline" | "entries" | "fetch" | "empty";
 
 // The entries' bytes come first: Chrome's inline postData is already decoded, lossily.
@@ -3363,6 +3395,7 @@ async function readBody(
   connection: CdpConnection,
   sessionId: string,
   request: PausedRequest,
+  reportFailure: (reason: BodyReadFailure) => void,
 ): Promise<{ text: string; exact: boolean } | undefined> {
   const plan = postDataPlan(request);
   if (plan === "empty") return { text: "", exact: true };
@@ -3376,7 +3409,10 @@ async function readBody(
       ),
     );
   }
-  if (!request.networkId) return undefined;
+  if (!request.networkId) {
+    reportFailure("missing_network_id");
+    return undefined;
+  }
   try {
     const result = await connection.send(
       "Network.getRequestPostData",
@@ -3384,16 +3420,21 @@ async function readBody(
       sessionId,
     );
     const postData = readStringField(result, "postData");
-    if (!postData) return undefined;
+    if (!postData) {
+      reportFailure("empty_body_reply");
+      return undefined;
+    }
     const body =
       isRecord(result) && result.base64Encoded === true
         ? utf8Text(Buffer.from(postData, "base64"))
         : decodedText(postData);
     if (isMultipart(request.headers) && multipartOmitsFileBytes(body.text)) {
+      reportFailure("multipart_file_omitted");
       return undefined;
     }
     return body;
   } catch {
+    reportFailure("command_failed");
     return undefined;
   }
 }
@@ -3989,14 +4030,6 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
-  if (options.bolt && (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000)
-    throw new Error("Bolt timeoutMs must be below 119000");
-  if (
-    options.bolt &&
-    (!["sandbox", "production"].includes(options.bolt.environment) ||
-      !/^\d{3,4}$/.test(options.bolt.cvc))
-  )
-    throw new Error("Invalid Bolt configuration");
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }

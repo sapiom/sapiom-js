@@ -1,0 +1,196 @@
+import { attachInterceptor, type InterceptorEvent } from "./interceptor";
+import { PSP_HANDLERS } from "./handler-registry";
+import type { PspHandler } from "./psp-handler";
+import type { RelayRequest, RelayResponse } from "./contract";
+import { startCdpStub, waitFor } from "../test/cdp-stub";
+import { stubPaymentRelay } from "../test/stub-relay";
+const number = "4242424242424242";
+const handlers = PSP_HANDLERS as PspHandler[];
+const good: RelayResponse = {
+  outcome: "relayed",
+  response: { status: 200, headers: {}, body: "{}" },
+};
+async function fixture(injectionRef = "purchase-one") {
+  const calls: {
+    request: RelayRequest;
+    resolve(value: RelayResponse): void;
+  }[] = [];
+  const events: InterceptorEvent[] = [];
+  const stub = await startCdpStub((command) => {
+    if (command.method === "Target.getTargets") return { targetInfos: [] };
+  });
+  const handle = await attachInterceptor(stub.url, {
+    requestCorrelation: true,
+    placeholder: { number, injectionRef },
+    relay: stubPaymentRelay(
+      (request) => new Promise((resolve) => calls.push({ request, resolve })),
+    ),
+  });
+  handle.on((event) => events.push(event));
+  stub.emit({
+    method: "Target.attachedToTarget",
+    params: {
+      sessionId: "page",
+      waitingForDebugger: true,
+      targetInfo: {
+        targetId: "page-target",
+        type: "page",
+        url: "https://merchant.example",
+      },
+    },
+  });
+  await waitFor(
+    () =>
+      stub.commands.some((c) => c.method === "Runtime.runIfWaitingForDebugger"),
+    "ready",
+  );
+  return {
+    calls,
+    events,
+    stub,
+    pause: (id: string, body: string) =>
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "page",
+        params: {
+          requestId: id,
+          resourceType: "XHR",
+          request: {
+            url: "https://processor.example/token",
+            method: "POST",
+            postData: body,
+            headers: { "content-type": "application/json", cookie: "private" },
+          },
+        },
+      }),
+    close: async () => {
+      await handle.detach();
+      await stub.close();
+    },
+  };
+}
+const recognised: PspHandler = {
+  profileId: "synthetic",
+  recognise: async (request) =>
+    request.url === "https://processor.example/token"
+      ? { forwardHeaders: ["content-type"] }
+      : undefined,
+};
+const terminal = (events: InterceptorEvent[]) =>
+  events.filter((e) => ["relayed", "failed", "refused"].includes(e.type));
+describe("shared handler transport", () => {
+  beforeEach(() => handlers.splice(0, handlers.length, recognised));
+  afterEach(() => handlers.splice(0));
+  it("deduplicates held requests and retains original correlation for both waiters", async () => {
+    const f = await fixture();
+    try {
+      f.pause("one", '{"encrypted":"same"}');
+      await waitFor(() => f.calls.length === 1, "call");
+      f.pause("two", '{"encrypted":"same"}');
+      await waitFor(
+        () => f.events.filter((e) => e.type === "paused").length === 2,
+        "waiters",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(f.calls).toHaveLength(1);
+      expect(f.calls[0].request).toMatchObject({
+        profileId: "synthetic",
+        request: { headers: { "content-type": "application/json" } },
+      });
+      expect(f.calls[0].request.request.headers).not.toHaveProperty("cookie");
+      f.calls[0].resolve(good);
+      await waitFor(() => terminal(f.events).length === 2, "fulfilled");
+      expect(terminal(f.events).map((e) => e.relayRequestOrdinal)).toEqual([
+        1, 1,
+      ]);
+    } finally {
+      await f.close();
+    }
+  });
+  it("refuses a second claimant even when plaintext would match the generic path", async () => {
+    handlers.push({ ...recognised, profileId: "second" });
+    const f = await fixture();
+    try {
+      f.pause("one", JSON.stringify({ number }));
+      await waitFor(() => terminal(f.events).length === 1, "refused");
+      expect(f.calls).toHaveLength(0);
+      expect(terminal(f.events)[0]).toMatchObject({
+        type: "failed",
+        reason: "handler_conflict",
+      });
+      expect(
+        f.stub.commands.filter((c) => c.method === "Fetch.continueRequest"),
+      ).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+  it("never falls back or sends an identical recognized request after unknown", async () => {
+    const f = await fixture();
+    try {
+      f.pause("one", '{"encrypted":"same"}');
+      await waitFor(() => f.calls.length === 1, "call");
+      f.calls[0].resolve({ outcome: "unknown" });
+      await waitFor(() => terminal(f.events).length === 1, "unknown");
+      f.pause("two", '{"encrypted":"same"}');
+      await waitFor(() => terminal(f.events).length === 2, "refused");
+      expect(f.calls).toHaveLength(1);
+      expect(
+        terminal(f.events).every(
+          (e) => e.type === "failed" && e.reason === "unknown",
+        ),
+      ).toBe(true);
+    } finally {
+      await f.close();
+    }
+  });
+  it("keeps changed ciphertext on its original injection/profile for authoritative admission after unknown", async () => {
+    const f = await fixture();
+    try {
+      f.pause("one", '{"encrypted":"first"}');
+      await waitFor(() => f.calls.length === 1, "first");
+      f.calls[0].resolve({ outcome: "unknown" });
+      await waitFor(() => terminal(f.events).length === 1, "unknown");
+      f.pause("two", '{"encrypted":"fresh"}');
+      await waitFor(() => f.calls.length === 2, "admission");
+      expect(f.calls[1].request.injectionRef).toBe(
+        f.calls[0].request.injectionRef,
+      );
+      expect(f.calls[1].request.profileId).toBe("synthetic");
+      expect(f.calls[1].request.idempotencyKey).not.toBe(
+        f.calls[0].request.idempotencyKey,
+      );
+      f.calls[1].resolve({
+        outcome: "refused",
+        reason: "already_relayed",
+        retryable: false,
+      });
+      await waitFor(() => terminal(f.events).length === 2, "refused");
+      expect(terminal(f.events)[1].type).toBe("refused");
+      expect(f.calls).toHaveLength(2);
+      expect(
+        f.stub.commands.some((c) => c.method === "Fetch.continueRequest"),
+      ).toBe(false);
+    } finally {
+      await f.close();
+    }
+  });
+  it("leaves an independent purchase usable after another purchase is unknown", async () => {
+    const first = await fixture();
+    const second = await fixture("purchase-two");
+    try {
+      first.pause("one", '{"encrypted":"same"}');
+      await waitFor(() => first.calls.length === 1, "first");
+      first.calls[0].resolve({ outcome: "unknown" });
+      await waitFor(() => terminal(first.events).length === 1, "unknown");
+      second.pause("two", '{"encrypted":"same"}');
+      await waitFor(() => second.calls.length === 1, "independent");
+      second.calls[0].resolve(good);
+      await waitFor(() => terminal(second.events).length === 1, "success");
+      expect(terminal(second.events)[0].type).toBe("relayed");
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+});
