@@ -235,6 +235,10 @@ Refusal, nothing forwarded. `retryable`, `requestId` and `message` are optional.
 - `stale_generation`
 - `checkout_mismatch`
 
+### Checkouts that send the card more than once
+
+Some checkouts send the card to their processor in more than one request, for example one when the buyer continues past the card form and another when the buyer places the order. The interceptor keeps no count of sends. Relayable held requests that differ in method, URL, or body have different idempotency keys, and each is posted to the relay on its own; the relay alone decides whether a later one is sent. The relay may refuse a later request with a reason such as `already_relayed` or `checkout_mismatch`, and only that request fails; an earlier request the relay answered stays fulfilled. Requests identical in method, URL, and body share one key, as before: overlapping ones share one relay call, and after an `unknown` outcome an identical request fails without another relay call within the same interceptor instance. A new attachment has fresh local state; durable admission remains the backend’s responsibility. Requests that fail local validation, such as an oversized non-Cookie header, fail before any relay call.
+
 ### Refusal event
 
 On the `refused` event, a reason passes through when it matches `/^[a-z]+(_[a-z]+)*$/` and is at most 48 characters. The SDK replaces every other reason with `unrecognized`. `httpPaymentRelay().relay()` still returns the reason, `requestId` and `message` the relay sent, after it drops a non-boolean `retryable`, a `requestId` or `message` that is empty or not a string, and any other key.
