@@ -261,8 +261,12 @@ describe("shared handler transport", () => {
       // Pause events precede the asynchronous page-origin reads and flight join.
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(f.calls).toHaveLength(2);
-      f.calls[0].resolve(good);
       f.calls[1].resolve(good);
+      await waitFor(() => terminal(f.events).length === 2, "second flight first");
+      expect(terminal(f.events).map((e) => e.relayRequestOrdinal)).toEqual([
+        2, 2,
+      ]);
+      f.calls[0].resolve(good);
       await waitFor(() => terminal(f.events).length === 4, "four terminals");
       expect(f.calls.map((call) => call.request.profileId)).toEqual([
         "alpha",
