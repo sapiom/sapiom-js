@@ -290,6 +290,8 @@ export class SealedExchangeRuntime {
       },
       body: envelope,
       continue: (answer: string) => {
+        if (typeof answer !== "string" || Buffer.byteLength(answer) > 8192)
+          throw new Error("bolt_continuation");
         if (
           released ||
           this.closed ||

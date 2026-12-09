@@ -109,6 +109,14 @@ describe("runtime-owned sealed exchange", () => {
       f.calls.filter((c) => c.method === "Fetch.continueRequest"),
     ).toHaveLength(1);
   });
+  it("rejects an oversized continuation before parsing or retaining it", async () => {
+    const f = await setup();
+    const capture = await runtime.capture("session", "frame", tokenUrl, f.body);
+    expect(() => capture.continue(" ".repeat(8193))).toThrow(
+      "bolt_continuation",
+    );
+    capture.release();
+  });
   it("invalidates captured continuations on document retirement", async () => {
     const f = await setup();
     const capture = await runtime.capture("session", "frame", tokenUrl, f.body);
