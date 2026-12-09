@@ -186,6 +186,11 @@ async function exercise(
       (warning) => warning.message === "request body unreadable",
     );
     if (behavior === "fail") {
+      // The command reaches the stub before Chrome's reply settles the SDK event.
+      await waitFor(
+        () => events.some((event) => event.type === "failed"),
+        "body-read failure acknowledged",
+      );
       expect(events).toContainEqual(
         expect.objectContaining({ type: "failed", reason: "unreadable_body" }),
       );
