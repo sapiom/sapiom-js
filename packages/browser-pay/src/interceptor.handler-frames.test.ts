@@ -1,0 +1,316 @@
+import { PSP_HANDLERS } from "./handler-registry";
+import type { PspHandler } from "./psp-handler";
+import { createContext, runInContext, type Context } from "node:vm";
+import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
+import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
+import { attachInterceptor, type InterceptorHandle } from "./interceptor";
+import { httpPaymentRelay } from "./relay";
+import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
+import type { RelayRequest, RelayResponse } from "./contract";
+
+const origin = "https://processor.example";
+const url = origin + "/token";
+const number = "4242424242424242";
+const token = {
+  outcome: "relayed" as const,
+  response: {
+    status: 200,
+    headers: { "content-type": "application/json" },
+    body: '{"errorcode":0,"token":"tok_test"}',
+  },
+};
+const body = (seed = 1) =>
+  JSON.stringify({
+    account: Buffer.alloc(256, seed).toString("base64"),
+    source: "iToke",
+    encryptionhandler: "RSA_OAEP",
+    unique: false,
+    cvv: "000",
+    expiry: "20294",
+  });
+
+describe("opt-in handler frame relay protocol", () => {
+  let stub: CdpStub;
+  let handle: InterceptorHandle;
+  let world: Context;
+  let field: { value: string; isConnected: boolean };
+  let calls: RelayRequest[];
+  let answer: () => Promise<RelayResponse>;
+  async function arm(enabled = true) {
+    (PSP_HANDLERS as PspHandler[]).splice(
+      0,
+      PSP_HANDLERS.length,
+      ...(enabled
+        ? ([
+            {
+              profileId: "synthetic",
+              recognise: async (request, ports) => {
+                if (
+                  request.url !== url ||
+                  request.method !== "POST" ||
+                  !["XHR", "Fetch"].includes(request.resourceType ?? "") ||
+                  !request.frameId
+                )
+                  return undefined;
+                if (
+                  !(await ports.frameInSession(request.frameId)) ||
+                  (await ports.placeholderOrigin(request.frameId)) !== origin
+                )
+                  return undefined;
+                return { forwardHeaders: ["content-type"], origin };
+              },
+            },
+          ] satisfies PspHandler[])
+        : []),
+    );
+    calls = [];
+    answer = async () => token;
+    const listeners: ((event: unknown) => void)[] = [];
+    stub = await startCdpStub((command) => {
+      if (command.method === "Target.getTargets") return { targetInfos: [] };
+      if (command.method === "Page.getFrameTree")
+        return {
+          frameTree: {
+            frame: { id: "target-page" },
+            childFrames: [{ frame: { id: "in-process-card" } }],
+          },
+        };
+      if (command.method === "Runtime.evaluate") {
+        if (command.params.expression === HELD_PLACEHOLDER_ORIGIN)
+          return {
+            result: { value: runInContext(HELD_PLACEHOLDER_ORIGIN, world) },
+          };
+        if (command.params.expression === "location.origin")
+          return {
+            result: {
+              value:
+                command.sessionId === "page"
+                  ? "https://merchant.example"
+                  : origin,
+            },
+          };
+      }
+      return undefined;
+    });
+    const relay = httpPaymentRelay({
+      baseUrl: "https://api.sapiom.test",
+      apiKey: "sk_test_fixture",
+      transactionId: "11111111-1111-4111-8111-111111111111",
+      fetchImpl: async (_input, init) => {
+        const sent = JSON.parse(init?.body as string) as RelayRequest;
+        if (String(_input).endsWith("/payment/handover-report"))
+          return new Response('{"recorded":true}');
+        expect(String(_input)).toContain("/payment/relay");
+        expect(Object.keys(sent).sort()).toEqual([
+          "idempotencyKey",
+          "injectionRef",
+          "pageOrigin",
+          "pageUrl",
+          "profileId",
+          "request",
+        ]);
+        expect(sent).not.toHaveProperty("frame");
+        expect(sent.request.headers).not.toHaveProperty("cookie");
+        calls.push(sent);
+        return new Response(JSON.stringify(await answer()), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    handle = await attachInterceptor(stub.url, {
+      placeholder: {
+        number,
+        injectionRef: "22222222-2222-4222-8222-222222222222",
+      },
+      relay,
+      timeoutMs: 2000,
+      attemptTimeoutMs: 1000,
+    });
+    for (const [sessionId, type, href] of [
+      ["page", "page", "https://merchant.example"],
+      ["frame", "iframe", origin + "/itoke/ajax-tokenizer.html"],
+    ]) {
+      stub.emit({
+        method: "Target.attachedToTarget",
+        ...(sessionId === "frame" ? { sessionId: "page" } : {}),
+        params: {
+          sessionId,
+          waitingForDebugger: true,
+          targetInfo: { targetId: "target-" + sessionId, type, url: href },
+        },
+      });
+    }
+    await waitFor(
+      () =>
+        ["page", "frame"].every((id) =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Runtime.runIfWaitingForDebugger" &&
+              c.sessionId === id,
+          ),
+        ),
+      "targets ready",
+    );
+    stub.emit({
+      method: "Runtime.executionContextCreated",
+      sessionId: "frame",
+      params: {
+        context: {
+          id: 7,
+          name: ADYEN_WATCH_WORLD,
+          auxData: { isDefault: false, frameId: "target-frame" },
+        },
+      },
+    });
+    world = createContext({
+      location: { origin },
+      [TYPED_BINDING]: () => undefined,
+      document: {
+        addEventListener: (name: string, fn: (event: unknown) => void) => {
+          if (name === "input") listeners.push(fn);
+        },
+      },
+    });
+    const installed = stub.commands.find(
+      (c) =>
+        c.method === "Page.addScriptToEvaluateOnNewDocument" &&
+        c.sessionId === "frame",
+    );
+    runInContext(installed!.params.source as string, world);
+    field = { value: number, isConnected: true };
+    for (const listener of listeners)
+      listener({ target: field, composedPath: () => [field] });
+  }
+  function pause(id: string, seed = 1, extra: Record<string, unknown> = {}) {
+    stub.emit({
+      method: "Fetch.requestPaused",
+      sessionId: "frame",
+      params: {
+        requestId: id,
+        frameId: "target-frame",
+        resourceType: "XHR",
+        request: {
+          method: "POST",
+          url,
+          headers: { "Content-Type": "application/json", Cookie: "private" },
+          postData: body(seed),
+        },
+        ...extra,
+      },
+    });
+  }
+  const settled = (id: string, method = "Fetch.fulfillRequest") =>
+    waitFor(
+      () =>
+        stub.commands.some(
+          (c) => c.method === method && c.params.requestId === id,
+        ),
+      `${id} ${method}`,
+    );
+  afterEach(async () => {
+    (PSP_HANDLERS as PspHandler[]).splice(0);
+    await handle?.detach();
+    await stub?.close();
+  });
+  it("sends the current strict envelope and preserves repeated fresh ciphertext as distinct attempts", async () => {
+    await arm();
+    pause("first");
+    await settled("first");
+    pause("second", 2);
+    await settled("second");
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({
+      profileId: "synthetic",
+      pageOrigin: "https://merchant.example",
+    });
+    expect(calls[0].idempotencyKey).not.toBe(calls[1].idempotencyKey);
+    expect(JSON.stringify(calls)).not.toContain(number);
+  });
+  it("coalesces identical concurrent pauses under the same idempotency key", async () => {
+    await arm();
+    let resolve!: (value: RelayResponse) => void;
+    answer = () =>
+      new Promise((r) => {
+        resolve = r;
+      });
+    pause("same-one");
+    await waitFor(() => calls.length === 1, "first relay");
+    pause("same-two");
+    await new Promise((r) => setTimeout(r, 30));
+    resolve(token);
+    await settled("same-one");
+    await settled("same-two");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("recognizes an in-process child by its frame context but never the top-level document", async () => {
+    await arm();
+    for (const [id, frameId] of [
+      [8, "in-process-card"],
+      [9, "target-page"],
+    ] as const)
+      stub.emit({
+        method: "Runtime.executionContextCreated",
+        sessionId: "page",
+        params: {
+          context: {
+            id,
+            name: ADYEN_WATCH_WORLD,
+            auxData: { isDefault: false, frameId },
+          },
+        },
+      });
+    const emit = (id: string, frameId: string) =>
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "page",
+        params: {
+          requestId: id,
+          frameId,
+          resourceType: "XHR",
+          request: {
+            method: "POST",
+            url,
+            headers: { "Content-Type": "application/json" },
+            postData: body(),
+          },
+        },
+      });
+    emit("child", "in-process-card");
+    await settled("child");
+    emit("top", "target-page");
+    await settled("top", "Fetch.continueRequest");
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    "off",
+    "overwritten",
+    "removed",
+    "navigation",
+    "wrong-frame",
+    "document",
+  ] as const)("continues untouched for %s", async (reason) => {
+    await arm(reason !== "off");
+    if (reason === "overwritten") field.value = "4111111111111111";
+    if (reason === "removed") field.isConnected = false;
+    if (reason === "navigation")
+      stub.emit({
+        method: "Runtime.executionContextsCleared",
+        sessionId: "frame",
+        params: {},
+      });
+    pause(
+      "ordinary",
+      1,
+      reason === "wrong-frame"
+        ? { frameId: "other" }
+        : reason === "document"
+          ? { resourceType: "Document" }
+          : {},
+    );
+    await settled("ordinary", "Fetch.continueRequest");
+    expect(calls).toHaveLength(0);
+  });
+});
