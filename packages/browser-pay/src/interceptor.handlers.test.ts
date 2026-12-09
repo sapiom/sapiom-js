@@ -10,10 +10,11 @@ const good: RelayResponse = {
   outcome: "relayed",
   response: { status: 200, headers: {}, body: "{}" },
 };
-async function fixture(injectionRef = "purchase-one") {
+async function fixture(injectionRef = "purchase-one", timeoutMs?: number) {
   const calls: {
     request: RelayRequest;
     resolve(value: RelayResponse): void;
+    reject(error: Error): void;
   }[] = [];
   const events: InterceptorEvent[] = [];
   const stub = await startCdpStub((command) => {
@@ -21,9 +22,13 @@ async function fixture(injectionRef = "purchase-one") {
   });
   const handle = await attachInterceptor(stub.url, {
     requestCorrelation: true,
+    ...(timeoutMs ? { timeoutMs, attemptTimeoutMs: timeoutMs } : {}),
     placeholder: { number, injectionRef },
     relay: stubPaymentRelay(
-      (request) => new Promise((resolve) => calls.push({ request, resolve })),
+      (request) =>
+        new Promise((resolve, reject) =>
+          calls.push({ request, resolve, reject }),
+        ),
     ),
   });
   handle.on((event) => events.push(event));
@@ -144,6 +149,40 @@ describe("shared handler transport", () => {
       await f.close();
     }
   });
+  it.each(["timeout", "network"] as const)(
+    "does not start a second identical flight after %s",
+    async (reason) => {
+      const f = await fixture(
+        "purchase-one",
+        reason === "timeout" ? 150 : undefined,
+      );
+      try {
+        f.pause("one", '{"encrypted":"same"}');
+        await waitFor(() => f.calls.length === 1, "first call");
+        if (reason === "network")
+          f.calls[0].reject(
+            new Error("synthetic nonretryable transport failure"),
+          );
+        await waitFor(() => terminal(f.events).length === 1, "first failure");
+        expect(terminal(f.events)[0]).toMatchObject({ type: "failed", reason });
+        f.pause("two", '{"encrypted":"same"}');
+        await waitFor(
+          () => terminal(f.events).length === 2,
+          "duplicate refused",
+        );
+        expect(f.calls).toHaveLength(1);
+        expect(terminal(f.events)[1]).toMatchObject({
+          type: "failed",
+          reason: "unknown",
+        });
+        expect(
+          f.stub.commands.some((c) => c.method === "Fetch.continueRequest"),
+        ).toBe(false);
+      } finally {
+        await f.close();
+      }
+    },
+  );
   it("keeps changed ciphertext on its original injection/profile for authoritative admission after unknown", async () => {
     const f = await fixture();
     try {

@@ -1585,7 +1585,7 @@ class PaymentInterceptor {
     if (
       handler.kind === "matched" &&
       decision.action === "fail" &&
-      ["unknown", "relay_timeout", "relay_error"].includes(decision.reason)
+      ["unknown", "timeout", "network"].includes(decision.reason)
     ) {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
