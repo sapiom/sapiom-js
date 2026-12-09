@@ -136,6 +136,9 @@ describe("shared handler transport", () => {
         () => f.events.filter((e) => e.type === "paused").length === 4,
         "four pauses",
       );
+      // Pause events precede the asynchronous page-origin reads and flight join.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(f.calls).toHaveLength(2);
       f.calls[0].resolve(good);
       f.calls[1].resolve(good);
       await waitFor(() => terminal(f.events).length === 4, "four terminals");
