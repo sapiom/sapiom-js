@@ -262,7 +262,10 @@ describe("shared handler transport", () => {
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(f.calls).toHaveLength(2);
       f.calls[1].resolve(good);
-      await waitFor(() => terminal(f.events).length === 2, "second flight first");
+      await waitFor(
+        () => terminal(f.events).length === 2,
+        "second flight first",
+      );
       expect(terminal(f.events).map((e) => e.relayRequestOrdinal)).toEqual([
         2, 2,
       ]);
