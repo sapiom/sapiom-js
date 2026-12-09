@@ -1,10 +1,27 @@
-/** Internal capture seam. The interceptor owns request state and transport. */
-export interface PspHandler<SendInput, Preparation> {
+import type { SealedExchangeProtocol } from "./sealed-exchange.js";
+/** Read-only request recognition; the interceptor owns every send and outcome. */
+export interface PspHandler {
+  readonly profileId: string;
+  readonly sealedExchange?: SealedExchangeProtocol;
   recognise(
-    body: string,
-    observedHashes: Iterable<string>,
-    url: string,
-  ): boolean;
-  /** Prepare existing relay context or a refusal; do not send the request. */
-  send?(input: SendInput): Preparation;
+    request: HeldRequest,
+    ports: HandlerPorts,
+  ): Promise<Recognised | undefined>;
+}
+export interface HeldRequest {
+  readonly url: string;
+  readonly method: string;
+  readonly body: string;
+  readonly frameId: string | undefined;
+  readonly resourceType: string | undefined;
+  readonly observedHashes: Iterable<string>;
+}
+export interface HandlerPorts {
+  frameInSession(frameId: string): Promise<boolean>;
+  placeholderOrigin(frameId: string): Promise<string | undefined>;
+}
+export interface Recognised {
+  readonly delivery?: { readonly kind: "sealed-exchange" };
+  readonly forwardHeaders: readonly string[];
+  readonly origin?: string;
 }

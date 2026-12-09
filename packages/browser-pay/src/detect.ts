@@ -4,6 +4,8 @@ import { ADYEN_RESULT_CODES, type AdyenResultCode } from "./contract.js";
 import { isRecord } from "./guards.js";
 
 export interface HeldPlaceholder {
+  /** Optional stand-in CVC only; never a real card CVC, persisted or logged by the SDK. */
+  cvc?: string;
   number: string;
   injectionRef: string;
 }

@@ -2,6 +2,8 @@ import type { CdpConnection } from "./cdp.js";
 import { isRecord } from "./guards.js";
 
 export const TYPED_BINDING = "__sapiomTyped";
+export const HELD_PLACEHOLDER_ORIGIN =
+  'typeof globalThis.__sapiomTypedHolds === "function" && globalThis.__sapiomTypedHolds() === true ? location.origin : null';
 const ORIGIN_READ_TIMEOUT_MS = 2_000;
 
 /** The only payload the watch script sends: a field's value never crosses CDP. */
@@ -28,15 +30,26 @@ export function typedWatchScript(number: string): string {
   if (typeof send !== "function") return;
   try { delete globalThis[config.binding]; } catch {}
   let sent = false;
+  const fields = new Set();
+  globalThis.__sapiomTypedHolds = () => {
+    for (const field of fields) {
+      try {
+        if (field.isConnected === true && typeof field.value === "string" && field.value.replace(/\\D/g, "") === config.digits) return true;
+      } catch {}
+    }
+    return false;
+  };
   const onValue = (event) => {
     try {
-      if (sent) return;
       // Inside an open shadow root the document sees the host as the target.
       const path = event.composedPath();
       const field = path.length > 0 ? path[0] : event.target;
       const value = field ? field.value : undefined;
       if (typeof value !== "string") return;
       if (value.replace(/\\D/g, "") !== config.digits) return;
+      for (const kept of fields) if (kept.isConnected !== true) fields.delete(kept);
+      if (fields.size < 8) fields.add(field);
+      if (sent) return;
       sent = true;
       send(config.payload);
     } catch {}
@@ -74,4 +87,24 @@ export async function typedFrameUrl(
   return typeof origin === "string" && /^https?:\/\//.test(origin)
     ? origin
     : targetUrl;
+}
+
+export async function placeholderHeldOrigin(
+  connection: CdpConnection,
+  sessionId: string,
+  contextId: number,
+): Promise<string | undefined> {
+  const response = await connection
+    .send(
+      "Runtime.evaluate",
+      { expression: HELD_PLACEHOLDER_ORIGIN, contextId, returnByValue: true },
+      sessionId,
+      ORIGIN_READ_TIMEOUT_MS,
+    )
+    .catch(() => null);
+  const value =
+    isRecord(response) && isRecord(response.result)
+      ? response.result.value
+      : undefined;
+  return typeof value === "string" ? value : undefined;
 }

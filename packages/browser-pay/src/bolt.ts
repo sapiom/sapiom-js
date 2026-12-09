@@ -1,319 +1,47 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import nacl from "tweetnacl";
+import {
+  SealedDocumentSession,
+  sealedEndpoint,
+  type SealedExchangeProtocol,
+  type SealedDocument,
+} from "./sealed-exchange.js";
+export type {
+  SealedDocument as BoltDocument,
+  SealedBinding as BoltBinding,
+  SealedContinuation as BoltContinuation,
+  SealedCapturedRequest as BoltCapturedRequest,
+} from "./sealed-exchange.js";
 
-export interface BoltDocument {
-  sessionId: string;
-  frameId: string;
-  loaderId: string;
-  injectionRef: string;
-}
-export interface BoltBinding {
-  documentId: string;
-  requestHash: string;
-  recipientKey: string;
-}
-export interface BoltContinuation extends BoltBinding {
-  token: string;
-}
-export interface BoltCapturedRequest extends BoltBinding {
-  url: string;
-  body: string;
-}
-export const BOLT_KEY_SIBLINGS: Readonly<Record<string, string>> = {
-  "production.bolttk.com": "tokenizer.boltapp.com",
-  "tokenizer.boltapp.com": "production.bolttk.com",
-  "sandbox.bolttk.com": "tokenizer-sandbox.boltapp.com",
-  "tokenizer-sandbox.boltapp.com": "sandbox.bolttk.com",
-};
-
+export const BOLT_KEY_SIBLINGS: Readonly<Record<string, string>> =
+  Object.freeze({
+    "production.bolttk.com": "tokenizer.boltapp.com",
+    "tokenizer.boltapp.com": "production.bolttk.com",
+    "sandbox.bolttk.com": "tokenizer-sandbox.boltapp.com",
+    "tokenizer-sandbox.boltapp.com": "sandbox.bolttk.com",
+  });
+/** Pure Bolt wire rules; shared runtime owns all keys, transport and lifecycle. */
+export const BOLT_EXCHANGE: SealedExchangeProtocol = Object.freeze({
+  profileId: "bolt-sealed",
+  keySiblings: BOLT_KEY_SIBLINGS,
+  keyPath: "/public_key",
+  tokenPath: "/token",
+  encodePlaceholder: (value: { number: string; cvc: string }) =>
+    JSON.stringify({ cc: value.number, cvv: value.cvc }),
+  encodeToken: (token: string) => JSON.stringify({ token }),
+});
 export function boltEndpoint(raw: string, path: "/public_key" | "/token"): URL {
-  let url: URL;
   try {
-    url = new URL(raw);
+    return sealedEndpoint(
+      BOLT_EXCHANGE,
+      raw,
+      path === "/public_key" ? "key" : "token",
+    );
   } catch {
     throw new Error("bolt_destination");
   }
-  if (
-    url.protocol !== "https:" ||
-    !BOLT_KEY_SIBLINGS[url.hostname] ||
-    url.port ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash ||
-    url.pathname !== path
-  )
-    throw new Error("bolt_destination");
-  return url;
 }
-function bytes(value: unknown, length?: number): Buffer {
-  if (typeof value !== "string" || value.length > 8192)
-    throw new Error("bolt_encoding");
-  const decoded = Buffer.from(value, "base64");
-  if (
-    decoded.toString("base64") !== value ||
-    (length !== undefined && decoded.length !== length)
-  )
-    throw new Error("bolt_encoding");
-  return decoded;
-}
-function documentId(scope: BoltDocument): string {
-  if (
-    [scope.sessionId, scope.frameId, scope.loaderId, scope.injectionRef].some(
-      (value) => typeof value !== "string" || !value || value.length > 256,
-    )
-  )
-    throw new Error("bolt_document");
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        scope.sessionId,
-        scope.frameId,
-        scope.loaderId,
-        scope.injectionRef,
-      ]),
-    )
-    .digest("hex");
-}
-
-/** The interceptor must retire this instance on navigation, detach, or purchase cancellation. */
-export class BoltDocumentSession {
-  private readonly id: string;
-  private readonly secret: Uint8Array;
-  private readonly publicKey: Uint8Array;
-  private readonly expiresAt: number;
-  private readonly expiryTimer: ReturnType<typeof setTimeout>;
-  private state: "new" | "prepared" | "key" | "captured" | "closed" = "new";
-  private origin?: string;
-  private recipientKey?: string;
-  private captured?: {
-    binding: BoltCapturedRequest;
-    sender: Buffer;
-    nonce: Buffer;
-  };
-
-  constructor(
-    private readonly scope: BoltDocument,
-    private readonly now = Date.now,
-  ) {
-    this.scope = { ...scope };
-    this.id = documentId(scope);
-    const pair = nacl.box.keyPair();
-    this.secret = pair.secretKey;
-    this.publicKey = pair.publicKey;
-    this.expiresAt = now() + 120_000;
-    this.expiryTimer = setTimeout(() => this.close(), 120_000);
-    this.expiryTimer.unref();
-  }
-
-  get remainingMs(): number {
-    return this.state === "closed"
-      ? 0
-      : Math.max(0, this.expiresAt - this.now());
-  }
-
-  documentEvent(
-    method: string,
-    sessionId: string,
-    frameId?: string,
-    loaderId?: string,
-  ): void {
-    if (sessionId !== this.scope.sessionId) return;
-    if (
-      method === "Target.detachedFromTarget" ||
-      method === "Runtime.executionContextsCleared" ||
-      (frameId === this.scope.frameId &&
-        (method === "Page.frameDetached" ||
-          (method === "Page.frameNavigated" &&
-            loaderId !== this.scope.loaderId)))
-    )
-      this.close();
-  }
-
-  private check(scope: BoltDocument): void {
-    if (
-      this.state === "closed" ||
-      this.now() >= this.expiresAt ||
-      documentId(scope) !== this.id
-    ) {
-      this.close();
-      throw new Error("bolt_document");
-    }
-  }
-
-  keyResponse(
-    scope: BoltDocument,
-    response: { url: string; status: number; body: string },
-    sibling: { url: string; status: number; body: string },
-  ): string {
-    this.check(scope);
-    try {
-      const endpoint = boltEndpoint(response.url, "/public_key");
-      const siblingUrl = boltEndpoint(sibling.url, "/public_key");
-      if (
-        response.status !== 200 ||
-        sibling.status !== 200 ||
-        siblingUrl.hostname !== BOLT_KEY_SIBLINGS[endpoint.hostname]
-      )
-        throw new Error("bolt_key");
-      const key = response.body.trim();
-      const siblingKey = sibling.body.trim();
-      bytes(key, 32);
-      bytes(siblingKey, 32);
-      if (
-        key !== siblingKey ||
-        (this.origin && this.origin !== endpoint.origin) ||
-        (this.recipientKey && this.recipientKey !== key) ||
-        this.state === "captured"
-      ) {
-        this.close();
-        throw new Error("bolt_key");
-      }
-      this.origin = endpoint.origin;
-      this.recipientKey = key;
-      this.state = "prepared";
-      return Buffer.from(this.publicKey).toString("base64");
-    } catch {
-      this.close();
-      throw new Error("bolt_key");
-    }
-  }
-
-  keyFulfilled(scope: BoltDocument, publicKey: string): void {
-    this.check(scope);
-    if (
-      this.state !== "prepared" ||
-      publicKey !== Buffer.from(this.publicKey).toString("base64")
-    ) {
-      this.close();
-      throw new Error("bolt_key");
-    }
-    this.state = "key";
-  }
-
-  capture(
-    scope: BoltDocument,
-    url: string,
-    body: string,
-    placeholder: { number: string; cvc: string },
-  ): BoltCapturedRequest {
-    this.check(scope);
-    const endpoint = boltEndpoint(url, "/token");
-    if (
-      endpoint.origin !== this.origin ||
-      !this.recipientKey ||
-      (this.state !== "key" && this.state !== "captured") ||
-      body.length > 8192
-    )
-      throw new Error("bolt_unobserved_key");
-    const requestHash = createHash("sha256")
-      .update(`POST\0${endpoint.href}\0${body}`)
-      .digest("hex");
-    if (this.captured) {
-      if (this.captured.binding.requestHash !== requestHash)
-        throw new Error("bolt_duplicate");
-      return { ...this.captured.binding };
-    }
-    if (
-      !/^\d{13,19}$/.test(placeholder.number) ||
-      !/^\d{3,4}$/.test(placeholder.cvc)
-    )
-      throw new Error("bolt_placeholder");
-    let parsed;
-    try {
-      parsed = JSON.parse(body);
-    } catch {
-      throw new Error("bolt_request");
-    }
-    if (
-      !parsed ||
-      Object.keys(parsed).sort().join() !== "nonce,payload,public_key"
-    )
-      throw new Error("bolt_request");
-    const nonce = bytes(parsed.nonce, 24);
-    const sender = bytes(parsed.public_key, 32);
-    const payload = bytes(parsed.payload);
-    // Re-encryption compares only the held placeholder; arbitrary page ciphertext is never opened.
-    const expected = Buffer.from(
-      nacl.box(
-        Buffer.from(
-          JSON.stringify({ cc: placeholder.number, cvv: placeholder.cvc }),
-        ),
-        nonce,
-        sender,
-        this.secret,
-      ),
-    );
-    if (
-      payload.length !== expected.length ||
-      !timingSafeEqual(payload, expected)
-    )
-      throw new Error("bolt_placeholder");
-    const binding = {
-      documentId: this.id,
-      requestHash,
-      recipientKey: this.recipientKey,
-      url: endpoint.href,
-      body,
-    };
-    this.captured = { binding, sender, nonce };
-    this.state = "captured";
-    return { ...binding };
-  }
-
-  /** Only the authenticated relay receives this stand-in key; it never encrypted a real card. */
-  relayEnvelope(scope: BoltDocument): string {
-    this.check(scope);
-    if (this.state !== "captured" || !this.captured)
-      throw new Error("bolt_request");
-    return JSON.stringify({
-      version: 1,
-      document: {
-        sessionId: scope.sessionId,
-        frameId: scope.frameId,
-        loaderId: scope.loaderId,
-        injectionRef: scope.injectionRef,
-      },
-      sealedBody: this.captured.binding.body,
-      requestHash: this.captured.binding.requestHash,
-      recipientKey: this.captured.binding.recipientKey,
-      standInSecret: Buffer.from(this.secret).toString("base64"),
-    });
-  }
-
-  continue(scope: BoltDocument, answer: BoltContinuation): string {
-    this.check(scope);
-    const capture = this.captured;
-    if (
-      !capture ||
-      this.state !== "captured" ||
-      answer.documentId !== this.id ||
-      answer.requestHash !== capture.binding.requestHash ||
-      answer.recipientKey !== this.recipientKey ||
-      typeof answer.token !== "string" ||
-      !/^[A-Za-z0-9_-]{1,2048}$/.test(answer.token)
-    ) {
-      this.close();
-      throw new Error("bolt_continuation");
-    }
-    const nonce = nacl.randomBytes(24);
-    const payload = nacl.box(
-      Buffer.from(JSON.stringify({ token: answer.token })),
-      nonce,
-      capture.sender,
-      this.secret,
-    );
-    this.close();
-    return JSON.stringify({
-      payload: Buffer.from(payload).toString("base64"),
-      nonce: Buffer.from(nonce).toString("base64"),
-    });
-  }
-
-  close(): void {
-    clearTimeout(this.expiryTimer);
-    this.secret.fill(0);
-    this.captured = undefined;
-    this.state = "closed";
+/** Backward-compatible standalone API; this does not register a browser handler. */
+export class BoltDocumentSession extends SealedDocumentSession {
+  constructor(scope: SealedDocument, now = Date.now) {
+    super(scope, BOLT_EXCHANGE, now);
   }
 }

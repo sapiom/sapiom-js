@@ -224,3 +224,11 @@ describe("Bolt document continuation", () => {
     ).toThrow("bolt_key");
   });
 });
+
+it("preserves the destination refusal code for malformed token URLs", () => {
+  const f = fixture();
+  expect(() =>
+    f.session.capture(scope, "not a URL", f.seal(), placeholder),
+  ).toThrow("bolt_destination");
+  f.session.close();
+});
