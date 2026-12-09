@@ -288,6 +288,8 @@ The relay records every request it is asked to send (host, path, header names, t
 
 Call `handle.on` after `attachInterceptor` resolves. Events emitted while attach was running, including a target that could not arm Fetch, are delivered to that first subscriber.
 
+The optional `logger` also receives `request body unreadable` with fixed fields: `reason` (`missing_network_id`, `command_failed`, `empty_body_reply`, `multipart_file_omitted`, `text_not_exact`), `source` (`inline`, `entries`, `network`, `none`), `recognition` (`before_match`, `after_match`), and `category` (`xhr`, `fetch`, `document`, `ping`, `unknown`, `other`). The category comes from CDP resource type; it does not identify payment traffic or a processor. `before_match` means the body could not be read before matching; `after_match` means the reader could not establish that a recognized candidate’s original bytes were preserved exactly. Decoded text containing U+FFFD is conservatively refused even when it could be a literal character. These diagnostics contain no request data or browser identifiers and do not change refusal behavior. A filtering logger must explicitly allow this event and its bounded fields.
+
 An optional `logger` receives `browser step failed` when arming `Fetch.enable` fails, and when a nested auto-attach, resume, `Target.getTargets`, existing-frame attach, or close fails.
 
 A request is relayed when the held placeholder number appears in the URL or body. An exact match counts, and so do digits split by spaces or dashes, including the URL-encoded and JSON-escaped forms of those separators. `placeholder` is `{ number, injectionRef }`. `injectionRef` is a UUID. Sapiom decides whether the number is valid when the relay receives it. A paused request that does not hold the placeholder is continued.
@@ -304,8 +306,10 @@ Child iframes are auto-attached with `waitForDebuggerOnStart`. `Fetch.enable` ru
 
 `examples/attach.ts` is the agent-side script. It is not published.
 
-## CardConnect candidate integration
+### Local request correlation
 
-`attachInterceptor` accepts `cardConnectMode: "test" | "live"` after the backend enables the matching CardConnect environment. It is off when omitted. This SDK option does not enable backend support or attest buyer authority.
+Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric `requestOrdinal` to `paused`, `failed`, `refused`, `relayed`, and `relayed_unfulfilled` request events and to `request body unreadable` logger fields. Ordinals start at one for each interceptor handle, increase for each new request pause, and are not CDP identifiers. Scope them to that handle; they are not globally unique. An exact duplicate notification while a request remains active retains its ordinal and produces no extra relay call. A later pause, including a redirect or reused CDP ID, gets a new ordinal.
 
-The handler recognizes CardConnect tokenization from an iframe while a field in that document still holds the typed placeholder. That check stays local; the relay receives the existing request envelope with `profileId: "cardconnect"`, without a `frame` property. Distinct ciphertext requests retain distinct idempotency keys; identical concurrent pauses share a relay flight. An unknown outcome stops further CardConnect sends for that attach, including newly encrypted copies. A new attach does not override the backend's durable outcome.
+`RelayCallOptions.requestOrdinal` identifies the original request that started a relay flight. Terminal events carry `relayRequestOrdinal` once a request has joined a flight: identical concurrent requests have distinct `requestOrdinal` values but share the original `relayRequestOrdinal` and one relay call. Polls keep the original ordinal. Map known request semantics in your in-process relay wrapper under that original ordinal; an unbound read failure remains unclassified. These fields never enter the backend relay DTO. Wrappers must forward the optional relay options to preserve correlation.
+
+`relayed` follows confirmed `Fetch.fulfillRequest`; `relayed_unfulfilled` means delivery to the page failed or is uncertain. Neither event establishes a merchant order. URLs on events remain origins only. Correlation is off by default and does not change relay, retry or fulfillment behavior.

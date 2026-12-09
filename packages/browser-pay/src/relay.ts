@@ -24,6 +24,8 @@ import {
 } from "./contract.js";
 
 export interface RelayCallOptions {
+  /** SDK-local correlation only; httpPaymentRelay never puts this in the wire request. */
+  requestOrdinal?: number;
   signal?: AbortSignal;
 }
 
