@@ -1814,6 +1814,8 @@ describe("interceptor CDP decisions", () => {
         () => events.some((event) => event.type === "paused"),
         "paused",
       );
+      // Paused is emitted before the asynchronous origin reads and relay start.
+      await waitFor(() => signal !== undefined, "relay started before detach");
       await handle.detach();
       const methods = stub.commands.map((command) => command.method);
       expect(methods.indexOf("Fetch.failRequest")).toBeGreaterThan(-1);
