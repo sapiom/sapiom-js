@@ -1,5 +1,7 @@
+import { SealedDocumentSession } from "./sealed-exchange";
+import type { InterceptorEvent } from "./interceptor";
 import nacl from "tweetnacl";
-import { BoltDocumentSession, BOLT_EXCHANGE, boltEndpoint } from "./bolt";
+import { BOLT_EXCHANGE, boltEndpoint } from "./bolt";
 import { PSP_HANDLERS } from "./handler-registry";
 import type { PspHandler } from "./psp-handler";
 const handlers = PSP_HANDLERS as PspHandler[];
@@ -48,6 +50,9 @@ describe.each([false, true])(
     let loader: string;
     let pendingRelay: Promise<void> | undefined;
     let refuse = false;
+    let uncertain = false;
+    let events: InterceptorEvent[];
+    let relayOrdinals: (number | undefined)[];
     let delayedKeyAck: Promise<object> | undefined;
     afterEach(async () => {
       await handle?.detach();
@@ -59,6 +64,9 @@ describe.each([false, true])(
       pendingRelay = undefined;
       delayedKeyAck = undefined;
       refuse = false;
+      uncertain = false;
+      events = [];
+      relayOrdinals = [];
       processor = nacl.box.keyPair();
       requests = [];
       loader = "loader-1";
@@ -93,10 +101,13 @@ describe.each([false, true])(
       );
       handle = await attachInterceptor(stub.url, {
         placeholder: { ...placeholder, cvc: "123" },
+        requestCorrelation: true,
         relay: {
-          async relay(request) {
+          async relay(request, options) {
             requests.push(request);
+            relayOrdinals.push(options?.requestOrdinal);
             await pendingRelay;
+            if (uncertain) return { outcome: "unknown" };
             if (refuse)
               return { outcome: "refused", reason: "card_fields_invalid" };
             const envelope = JSON.parse(request.request.body);
@@ -130,6 +141,7 @@ describe.each([false, true])(
           },
         },
       });
+      handle.on((event) => events.push(event));
       stub.emit({
         method: "Target.attachedToTarget",
         params: {
@@ -433,7 +445,7 @@ describe.each([false, true])(
         const substitute = await key();
         const card = sealed(substitute);
         const captured = jest.spyOn(
-          BoltDocumentSession.prototype,
+          SealedDocumentSession.prototype,
           "relayEnvelope",
         );
         let complete!: () => void;
@@ -447,7 +459,7 @@ describe.each([false, true])(
           "both captures share send",
         );
         if (navigate) {
-          const closed = jest.spyOn(BoltDocumentSession.prototype, "close");
+          const closed = jest.spyOn(SealedDocumentSession.prototype, "close");
           stub.emit({
             method: "Page.frameNavigated",
             sessionId: "session",
@@ -479,6 +491,15 @@ describe.each([false, true])(
             )
             .map((c) => c.params.body);
           expect(bodies[0]).toBe(bodies[1]);
+          const terminal = events.filter((event) => event.type === "relayed");
+          expect(terminal).toHaveLength(2);
+          expect(
+            new Set(terminal.map((event) => event.requestOrdinal)).size,
+          ).toBe(2);
+          expect(terminal.map((event) => event.relayRequestOrdinal)).toEqual([
+            relayOrdinals[0],
+            relayOrdinals[0],
+          ]);
           const fresh = await key("after-duplicates");
           expect(fresh).not.toBe(substitute);
         }
@@ -522,7 +543,10 @@ describe.each([false, true])(
         pause("token", `${origin}/token`, sealed(substitute).body);
         await waitFor(() => requests.length === 1, "token in flight");
         if (acknowledgement) {
-          const ack = jest.spyOn(BoltDocumentSession.prototype, "keyFulfilled");
+          const ack = jest.spyOn(
+            SealedDocumentSession.prototype,
+            "keyFulfilled",
+          );
           acknowledge();
           await waitFor(
             () => ack.mock.calls.length > 0,
@@ -635,6 +659,41 @@ describe.each([false, true])(
         expect(requests).toHaveLength(0);
       },
     );
+    it("never sends an identical request or falls through after an unknown relay outcome", async () => {
+      await setup();
+      const substitute = await key();
+      const card = sealed(substitute);
+      uncertain = true;
+      pause("unknown-first", `${origin}/token`, card.body);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "unknown-first",
+          ),
+        "first unknown",
+      );
+      pause("unknown-again", `${origin}/token`, card.body);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "unknown-again",
+          ),
+        "duplicate unknown",
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0].profileId).toBe("bolt-sealed");
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            String(c.params.requestId).startsWith("unknown-"),
+        ),
+      ).toBe(false);
+    });
     it("leaves key requests untouched when disabled", async () => {
       await setup(false);
       pause("key", `${origin}/public_key`);
