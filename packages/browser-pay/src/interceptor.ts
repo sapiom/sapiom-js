@@ -1,4 +1,9 @@
 import {
+  SealedExchangeRuntime,
+  selectSealedExchange,
+} from "./sealed-exchange-runtime.js";
+import type { SealedExchangeProtocol } from "./sealed-exchange.js";
+import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
   adyenBlobWatchScript,
@@ -27,7 +32,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { PSP_HANDLERS, recognisePsp } from "./handler-registry.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
@@ -467,6 +472,7 @@ type ChallengeEntry =
     };
 
 interface Inflight {
+  release?: () => void;
   requestOrdinal: number;
   relayRequestOrdinal?: number;
   key: string;
@@ -605,6 +611,14 @@ class PaymentInterceptor {
   private readonly watchedSessions = new Map<string, Promise<void>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
+  private readonly sealedProtocols: readonly SealedExchangeProtocol[] =
+    PSP_HANDLERS.flatMap((handler) =>
+      handler.sealedExchange ? [handler.sealedExchange] : [],
+    );
+  private readonly sealedRuntimes = new Map<
+    SealedExchangeProtocol,
+    SealedExchangeRuntime
+  >();
   private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
@@ -629,6 +643,18 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
+    if (options.placeholder.cvc)
+      for (const protocol of this.sealedProtocols) {
+        this.sealedRuntimes.set(
+          protocol,
+          new SealedExchangeRuntime(
+            connection,
+            protocol,
+            { ...options.placeholder, cvc: options.placeholder.cvc },
+            this.timeoutMs,
+          ),
+        );
+      }
   }
 
   private get number(): string {
@@ -637,7 +663,10 @@ class PaymentInterceptor {
 
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
-    this.connection.onClose(() => this.clearChallenges());
+    this.connection.onClose(() => {
+      for (const runtime of this.sealedRuntimes.values()) runtime.close();
+      this.clearChallenges();
+    });
     await this.connection.send("Target.setAutoAttach", {
       autoAttach: true,
       waitForDebuggerOnStart: true,
@@ -659,6 +688,7 @@ class PaymentInterceptor {
   }
 
   private dispatch(event: CdpEvent): void {
+    for (const runtime of this.sealedRuntimes.values()) runtime.event(event);
     if (event.method === "Fetch.requestPaused") {
       this.onPaused(event);
       return;
@@ -1217,6 +1247,23 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
     const { requestId, request } = parsed;
+    const keyRoute = selectSealedExchange(request.url, this.sealedProtocols);
+    if (
+      keyRoute.kind !== "none" &&
+      request.method !== "OPTIONS" &&
+      this.sessions.has(sessionId)
+    ) {
+      const runtime =
+        keyRoute.kind === "matched"
+          ? this.sealedRuntimes.get(keyRoute.protocol)
+          : undefined;
+      const answer = runtime
+        ? runtime.keyPause(event)
+        : failRequest(this.connection, sessionId, requestId);
+      this.answers.add(answer);
+      void answer.finally(() => this.answers.delete(answer));
+      return;
+    }
     const response = responseStage(event.params);
     if (response) {
       const answer = this.onDetailsAnswer(
@@ -1274,6 +1321,9 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
+      ![...this.sealedRuntimes.values()].some((runtime) =>
+        runtime.token(request.url),
+      ) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1310,6 +1360,8 @@ class PaymentInterceptor {
         reason: "network",
         ...this.requestCorrelation(entry),
       });
+    } finally {
+      entry.release?.();
     }
   }
 
@@ -1549,6 +1601,32 @@ class PaymentInterceptor {
     ) {
       return { action: "fail", reason: "unknown" };
     }
+    const sealedProtocol =
+      handler.kind === "matched" &&
+      handler.recognised.delivery?.kind === "sealed-exchange"
+        ? this.sealedProtocols.filter(
+            (protocol) => protocol.profileId === handler.profileId,
+          )
+        : [];
+    if (sealedProtocol.length > 1)
+      return { action: "fail", reason: "handler_conflict" };
+    const sealedRuntime =
+      sealedProtocol[0] && this.sealedRuntimes.get(sealedProtocol[0]);
+    if (
+      handler.kind === "matched" &&
+      handler.recognised.delivery &&
+      (!sealedRuntime || request.method !== "POST")
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
+    const sealed = sealedRuntime
+      ? await sealedRuntime.capture(
+          entry.sessionId,
+          request.frameId,
+          request.url,
+          read.body,
+        )
+      : undefined;
+    entry.release = sealed?.release;
     const headers = forwardedHeaders(request.headers, forwarded);
     if (headers && handler.kind === "matched" && handler.recognised.origin)
       headers.origin = handler.recognised.origin;
@@ -1576,7 +1654,7 @@ class PaymentInterceptor {
           method: request.method,
           url: request.url,
           headers,
-          body: read.body,
+          body: sealed?.body ?? read.body,
         },
         idempotencyKey,
       },
@@ -1591,6 +1669,31 @@ class PaymentInterceptor {
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
       keys.add(idempotencyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
+    }
+    if (sealed && decision.action === "relayed") {
+      return {
+        ...decision,
+        response: {
+          ...decision.response,
+          headers: {
+            ...Object.fromEntries(
+              Object.entries(decision.response.headers).filter(
+                ([name]) =>
+                  ![
+                    "access-control-allow-origin",
+                    "access-control-allow-credentials",
+                    "content-type",
+                  ].includes(name.toLowerCase()),
+              ),
+            ),
+            "access-control-allow-origin":
+              headerValue(request.headers, "origin") || pageOrigin,
+            "access-control-allow-credentials": "true",
+            "content-type": "application/json",
+          },
+          body: sealed.continue(decision.response.body),
+        },
+      };
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
@@ -3147,6 +3250,7 @@ class PaymentInterceptor {
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    for (const runtime of this.sealedRuntimes.values()) runtime.close();
     this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
@@ -4030,6 +4134,17 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
+  if (
+    options.placeholder.cvc &&
+    PSP_HANDLERS.some((handler) => handler.sealedExchange) &&
+    (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000
+  )
+    throw new Error("Sealed exchange timeoutMs must be below 119000");
+  if (
+    options.placeholder.cvc !== undefined &&
+    !/^\d{3,4}$/.test(options.placeholder.cvc)
+  )
+    throw new Error("Invalid placeholder CVC");
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }

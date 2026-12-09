@@ -1,6 +1,8 @@
+import type { SealedExchangeProtocol } from "./sealed-exchange.js";
 /** Read-only request recognition; the interceptor owns every send and outcome. */
 export interface PspHandler {
   readonly profileId: string;
+  readonly sealedExchange?: SealedExchangeProtocol;
   recognise(
     request: HeldRequest,
     ports: HandlerPorts,
@@ -19,6 +21,7 @@ export interface HandlerPorts {
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
+  readonly delivery?: { readonly kind: "sealed-exchange" };
   readonly forwardHeaders: readonly string[];
   readonly origin?: string;
 }

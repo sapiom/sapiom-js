@@ -20,7 +20,7 @@ export const BOLT_KEY_SIBLINGS: Readonly<Record<string, string>> =
   });
 /** Pure Bolt wire rules; shared runtime owns all keys, transport and lifecycle. */
 export const BOLT_EXCHANGE: SealedExchangeProtocol = Object.freeze({
-  profileId: "bolt",
+  profileId: "bolt-sealed",
   keySiblings: BOLT_KEY_SIBLINGS,
   keyPath: "/public_key",
   tokenPath: "/token",
