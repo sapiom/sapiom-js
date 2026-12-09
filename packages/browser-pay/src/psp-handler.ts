@@ -1,3 +1,9 @@
+export type ProcessorEnvironment = "test" | "live";
+export interface ProcessorProfileSelection {
+  readonly profileId: string;
+  readonly environment: ProcessorEnvironment;
+}
+
 /** Read-only request recognition; the interceptor owns every send and outcome. */
 export interface PspHandler {
   readonly profileId: string;
@@ -19,6 +25,7 @@ export interface HandlerPorts {
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
+  readonly environment: ProcessorEnvironment;
   readonly forwardHeaders: readonly string[];
   readonly origin?: string;
 }

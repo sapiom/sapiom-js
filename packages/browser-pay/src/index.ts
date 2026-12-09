@@ -37,3 +37,8 @@ export type {
   PageLike,
   OrderScreenshotCdpPage,
 } from "./order-screenshot.js";
+
+export type {
+  ProcessorEnvironment,
+  ProcessorProfileSelection,
+} from "./psp-handler.js";

@@ -1,4 +1,8 @@
-import { attachInterceptor, type InterceptorEvent } from "./interceptor";
+import {
+  attachInterceptor,
+  type AttachOptions,
+  type InterceptorEvent,
+} from "./interceptor";
 import { PSP_HANDLERS } from "./handler-registry";
 import type { PspHandler } from "./psp-handler";
 import type { RelayRequest, RelayResponse } from "./contract";
@@ -10,7 +14,16 @@ const good: RelayResponse = {
   outcome: "relayed",
   response: { status: 200, headers: {}, body: "{}" },
 };
-async function fixture(injectionRef = "purchase-one", timeoutMs?: number) {
+async function fixture(
+  injectionRef = "purchase-one",
+  timeoutMs?: number,
+  config: Pick<AttachOptions, "processorProfiles" | "profileId"> = {
+    processorProfiles: ["synthetic", "alpha", "beta"].map((profileId) => ({
+      profileId,
+      environment: "test",
+    })),
+  },
+) {
   const calls: {
     request: RelayRequest;
     resolve(value: RelayResponse): void;
@@ -23,6 +36,7 @@ async function fixture(injectionRef = "purchase-one", timeoutMs?: number) {
   const handle = await attachInterceptor(stub.url, {
     requestCorrelation: true,
     ...(timeoutMs ? { timeoutMs, attemptTimeoutMs: timeoutMs } : {}),
+    ...config,
     placeholder: { number, injectionRef },
     relay: stubPaymentRelay(
       (request) =>
@@ -78,7 +92,7 @@ const recognised: PspHandler = {
   profileId: "synthetic",
   recognise: async (request) =>
     request.url === "https://processor.example/token"
-      ? { forwardHeaders: ["content-type"] }
+      ? { environment: "test" as const, forwardHeaders: ["content-type"] }
       : undefined,
 };
 const terminal = (events: InterceptorEvent[]) =>
@@ -86,6 +100,114 @@ const terminal = (events: InterceptorEvent[]) =>
 describe("shared handler transport", () => {
   beforeEach(() => handlers.splice(0, handlers.length, recognised));
   afterEach(() => handlers.splice(0));
+  it.each([
+    ["omitted", {}, false],
+    ["empty", { processorProfiles: [] }, false],
+    [
+      "opposite",
+      { processorProfiles: [{ profileId: "synthetic", environment: "live" }] },
+      false,
+    ],
+    [
+      "selected",
+      { processorProfiles: [{ profileId: "synthetic", environment: "test" }] },
+      true,
+    ],
+  ] as const)(
+    "handles %s selection after recognition",
+    async (_name, config, selected) => {
+      handlers.splice(0, handlers.length, {
+        ...recognised,
+        recognise: async (request) =>
+          request.body === "owned"
+            ? { environment: "test", forwardHeaders: [] }
+            : undefined,
+      });
+      const f = await fixture("selection", undefined, config);
+      try {
+        f.pause("ordinary", "unrelated");
+        await waitFor(
+          () =>
+            f.stub.commands.some(
+              (c) =>
+                c.method === "Fetch.continueRequest" &&
+                c.params.requestId === "ordinary",
+            ),
+          "ordinary traffic continued",
+        );
+        f.pause("owned", "owned");
+        if (selected) {
+          await waitFor(() => f.calls.length === 1, "selected relay");
+          f.calls[0].resolve(good);
+        }
+        await waitFor(() => terminal(f.events).length === 1, "owned terminal");
+        expect(f.calls).toHaveLength(selected ? 1 : 0);
+        expect(terminal(f.events)[0]).toMatchObject(
+          selected
+            ? { type: "relayed" }
+            : { type: "failed", reason: "unsupported_encrypted_checkout" },
+        );
+        expect(
+          f.stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "owned",
+          ),
+        ).toBe(false);
+      } finally {
+        await f.close();
+      }
+    },
+  );
+  it("copies both the selected pair and array at attachment", async () => {
+    const pairs: { profileId: string; environment: "test" | "live" }[] = [
+      { profileId: "synthetic", environment: "test" },
+    ];
+    const f = await fixture("copy", undefined, { processorProfiles: pairs });
+    pairs[0].profileId = "other";
+    pairs[0].environment = "live";
+    pairs.splice(0);
+    try {
+      f.pause("owned", "owned");
+      await waitFor(() => f.calls.length === 1, "copied selection");
+      f.calls[0].resolve(good);
+      await waitFor(() => terminal(f.events).length === 1, "relayed");
+      expect(terminal(f.events)[0].type).toBe("relayed");
+    } finally {
+      await f.close();
+    }
+  });
+  it("cannot enable an omitted selection by mutating the caller array later", async () => {
+    const pairs: { profileId: string; environment: "test" | "live" }[] = [];
+    const f = await fixture("copy-empty", undefined, {
+      processorProfiles: pairs,
+    });
+    pairs.push({ profileId: "synthetic", environment: "test" });
+    try {
+      f.pause("owned", "owned");
+      await waitFor(() => terminal(f.events).length === 1, "refused");
+      expect(f.calls).toHaveLength(0);
+    } finally {
+      await f.close();
+    }
+  });
+  it("preserves independent legacy profile routing and never uses it after recognized refusal", async () => {
+    handlers.splice(0);
+    const f = await fixture("legacy", undefined, { profileId: "legacy" });
+    try {
+      f.pause("plain", JSON.stringify({ number }));
+      await waitFor(() => f.calls.length === 1, "legacy relay");
+      expect(f.calls[0].request.profileId).toBe("legacy");
+      f.calls[0].resolve(good);
+      await waitFor(() => terminal(f.events).length === 1, "legacy terminal");
+      handlers.push(recognised);
+      f.pause("owned", "owned");
+      await waitFor(() => terminal(f.events).length === 2, "unsupported");
+      expect(f.calls).toHaveLength(1);
+    } finally {
+      await f.close();
+    }
+  });
   it("deduplicates held requests and retains original correlation for both waiters", async () => {
     const f = await fixture();
     try {
@@ -120,7 +242,7 @@ describe("shared handler transport", () => {
         profileId,
         recognise: async (request: import("./psp-handler").HeldRequest) =>
           request.body === profileId
-            ? { forwardHeaders: ["content-type"] }
+            ? { environment: "test" as const, forwardHeaders: ["content-type"] }
             : undefined,
       })),
     );

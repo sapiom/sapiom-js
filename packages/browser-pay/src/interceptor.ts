@@ -1,3 +1,7 @@
+import type {
+  ProcessorProfileSelection,
+  ProcessorEnvironment,
+} from "./psp-handler.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -46,6 +50,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
+  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
   relay: PaymentRelay;
@@ -605,6 +611,7 @@ class PaymentInterceptor {
   private readonly watchedSessions = new Map<string, Promise<void>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
+  private readonly processorProfiles: readonly ProcessorProfileSelection[];
   private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
@@ -629,6 +636,19 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
+    this.processorProfiles = (options.processorProfiles ?? []).map((pair) => ({
+      ...pair,
+    }));
+  }
+
+  private processorSelected(
+    profileId: string,
+    environment: ProcessorEnvironment,
+  ): boolean {
+    return this.processorProfiles.some(
+      (pair) =>
+        pair.profileId === profileId && pair.environment === environment,
+    );
   }
 
   private get number(): string {
@@ -1400,6 +1420,11 @@ class PaymentInterceptor {
         : { kind: "none" as const };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
+    if (
+      handler.kind === "matched" &&
+      !this.processorSelected(handler.profileId, handler.recognised.environment)
+    )
+      return { action: "fail", reason: "unsupported_encrypted_checkout" };
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" &&
@@ -4030,6 +4055,20 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
+  if (
+    options.processorProfiles !== undefined &&
+    (!Array.isArray(options.processorProfiles) ||
+      options.processorProfiles.some(
+        (pair) =>
+          !pair ||
+          typeof pair.profileId !== "string" ||
+          !pair.profileId.trim() ||
+          !["test", "live"].includes(pair.environment),
+      ))
+  )
+    throw new Error(
+      "processorProfiles must contain profileId and test/live environment pairs",
+    );
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }

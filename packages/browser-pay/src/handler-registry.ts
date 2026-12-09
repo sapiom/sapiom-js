@@ -22,7 +22,12 @@ export async function recognisePsp(
     try {
       const recognised = await handler.recognise(request, ports);
       if (!recognised) continue;
-      if (match || !handler.profileId.trim()) return { kind: "refused" };
+      if (
+        match ||
+        !handler.profileId.trim() ||
+        !["test", "live"].includes(recognised.environment)
+      )
+        return { kind: "refused" };
       match = { kind: "matched", profileId: handler.profileId, recognised };
     } catch {
       return { kind: "refused" };
