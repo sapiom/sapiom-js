@@ -3,7 +3,7 @@ name: Test
 on:
   pull_request:
     types: [opened, synchronize, reopened, stacked]
-    branches: [main]
+    branches: [main, cardconnect-sdk-protocol, bolt-document-session]
   push:
     branches: [main]
 

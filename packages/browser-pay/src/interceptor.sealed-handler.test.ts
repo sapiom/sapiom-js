@@ -1,10 +1,13 @@
+import { SealedDocumentSession } from "./sealed-exchange";
+import type { InterceptorEvent } from "./interceptor";
 import nacl from "tweetnacl";
-import { BoltDocumentSession } from "./bolt";
-import {
-  attachInterceptor,
-  type InterceptorEvent,
-  type InterceptorHandle,
-} from "./interceptor";
+import { boltHandler } from "./bolt-handler";
+import { PSP_HANDLERS } from "./handler-registry";
+import type { PspHandler } from "./psp-handler";
+const handlers = PSP_HANDLERS as PspHandler[];
+const originalHandlers = [...handlers];
+const sealedHandler = boltHandler;
+import { attachInterceptor, type InterceptorHandle } from "./interceptor";
 import type { RelayRequest } from "./contract";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 
@@ -25,20 +28,29 @@ describe.each([false, true])(
     let loader: string;
     let pendingRelay: Promise<void> | undefined;
     let refuse = false;
+    let uncertain = false;
+    let events: InterceptorEvent[];
+    let relayOrdinals: (number | undefined)[];
     let delayedKeyAck: Promise<object> | undefined;
     afterEach(async () => {
       await handle?.detach();
       await stub?.close();
       jest.restoreAllMocks();
+      handlers.splice(0, handlers.length, ...originalHandlers);
     });
-    let events: InterceptorEvent[];
-    let relayOrdinals: (number | undefined)[];
-    async function setup(enabled = true, correlation = false) {
-      events = [];
-      relayOrdinals = [];
+    async function setup(
+      enabled = true,
+      selection: import("./interceptor").AttachOptions["processorProfiles"] = [
+        { profileId: "bolt-sealed", environment: "test" },
+      ],
+      timeoutMs?: number,
+    ) {
       pendingRelay = undefined;
       delayedKeyAck = undefined;
       refuse = false;
+      uncertain = false;
+      events = [];
+      relayOrdinals = [];
       processor = nacl.box.keyPair();
       requests = [];
       loader = "loader-1";
@@ -63,20 +75,25 @@ describe.each([false, true])(
           return { result: { type: "string", value: "https://shop.example" } };
         return undefined;
       });
-      handle = await attachInterceptor(stub.url, {
-        requestCorrelation: correlation,
+      handlers.splice(
+        0,
+        handlers.length,
+        ...(enabled ? [sealedHandler] : []),
         ...(siblings
-          ? { cardConnectMode: "test" as const, flowersContinuation: true }
-          : {}),
-        placeholder,
-        ...(enabled
-          ? { bolt: { environment: "sandbox" as const, cvc: "123" } }
-          : {}),
+          ? [{ profileId: "unrelated", recognise: async () => undefined }]
+          : []),
+      );
+      handle = await attachInterceptor(stub.url, {
+        processorProfiles: selection,
+        timeoutMs,
+        placeholder: { ...placeholder, cvc: "123" },
+        requestCorrelation: true,
         relay: {
           async relay(request, options) {
-            relayOrdinals.push(options?.requestOrdinal);
             requests.push(request);
+            relayOrdinals.push(options?.requestOrdinal);
             await pendingRelay;
+            if (uncertain) return { outcome: "unknown" };
             if (refuse)
               return { outcome: "refused", reason: "card_fields_invalid" };
             const envelope = JSON.parse(request.request.body);
@@ -343,15 +360,18 @@ describe.each([false, true])(
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(requests).toEqual([]);
     });
-    it("rejects unusable Bolt timeout configuration before attaching", async () => {
+    it("rejects unusable sealed-exchange timeout configuration before attaching", async () => {
+      handlers.splice(0, handlers.length, sealedHandler);
       await expect(
         attachInterceptor("ws://127.0.0.1:1", {
-          placeholder,
-          bolt: { environment: "sandbox", cvc: "123" },
+          processorProfiles: [
+            { profileId: "bolt-sealed", environment: "test" },
+          ],
+          placeholder: { ...placeholder, cvc: "123" },
           timeoutMs: 120_000,
           relay: { relay: async () => ({ outcome: "unknown" }) },
         }),
-      ).rejects.toThrow("Bolt timeoutMs must be below 119000");
+      ).rejects.toThrow("Sealed exchange timeoutMs must be below 119000");
     });
     it("refreshes a key whose remaining lifetime cannot cover the relay window", async () => {
       let now = Date.now();
@@ -410,11 +430,11 @@ describe.each([false, true])(
     it.each([false, true])(
       "settles duplicate waiters once (navigation=%s)",
       async (navigate) => {
-        await setup(true, true);
+        await setup();
         const substitute = await key();
         const card = sealed(substitute);
         const captured = jest.spyOn(
-          BoltDocumentSession.prototype,
+          SealedDocumentSession.prototype,
           "relayEnvelope",
         );
         let complete!: () => void;
@@ -428,7 +448,7 @@ describe.each([false, true])(
           "both captures share send",
         );
         if (navigate) {
-          const closed = jest.spyOn(BoltDocumentSession.prototype, "close");
+          const closed = jest.spyOn(SealedDocumentSession.prototype, "close");
           stub.emit({
             method: "Page.frameNavigated",
             sessionId: "session",
@@ -450,11 +470,12 @@ describe.each([false, true])(
             ),
           "both waiters settled",
         );
+        expect(requests).toHaveLength(1);
         const terminalType = navigate ? "failed" : "relayed";
         await waitFor(
           () =>
             events.filter((event) => event.type === terminalType).length === 2,
-          "correlated duplicate terminals",
+          "both correlated terminal acknowledgements",
         );
         const terminal = events.filter((event) => event.type === terminalType);
         expect(
@@ -465,7 +486,6 @@ describe.each([false, true])(
           relayOrdinals[0],
         ]);
         expect(relayOrdinals).toEqual([expect.any(Number)]);
-        expect(requests).toHaveLength(1);
         if (!navigate) {
           const bodies = stub.commands
             .filter(
@@ -518,7 +538,10 @@ describe.each([false, true])(
         pause("token", `${origin}/token`, sealed(substitute).body);
         await waitFor(() => requests.length === 1, "token in flight");
         if (acknowledgement) {
-          const ack = jest.spyOn(BoltDocumentSession.prototype, "keyFulfilled");
+          const ack = jest.spyOn(
+            SealedDocumentSession.prototype,
+            "keyFulfilled",
+          );
           acknowledge();
           await waitFor(
             () => ack.mock.calls.length > 0,
@@ -631,6 +654,144 @@ describe.each([false, true])(
         expect(requests).toHaveLength(0);
       },
     );
+    it("never sends an identical request or falls through after an unknown relay outcome", async () => {
+      await setup();
+      const substitute = await key();
+      const card = sealed(substitute);
+      uncertain = true;
+      pause("unknown-first", `${origin}/token`, card.body);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "unknown-first",
+          ),
+        "first unknown",
+      );
+      pause("unknown-again", `${origin}/token`, card.body);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "unknown-again",
+          ),
+        "duplicate unknown",
+      );
+      expect(requests).toHaveLength(1);
+      expect(requests[0].profileId).toBe("bolt-sealed");
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            String(c.params.requestId).startsWith("unknown-"),
+        ),
+      ).toBe(false);
+    });
+    it("refuses unselected-token fallback after a rejected key acknowledgement without blocking another document", async () => {
+      await setup();
+      let rejectAck!: (error: Error) => void;
+      delayedKeyAck = new Promise((_resolve, reject) => {
+        rejectAck = reject;
+      });
+      const substitute = await key("delayed-key");
+      rejectAck(new Error("acknowledgement lost"));
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "delayed-key",
+          ),
+        "key acknowledgement failed",
+      );
+      pause(
+        "owned-opposite",
+        "https://production.bolttk.com/token",
+        sealed(substitute).body,
+      );
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "owned-opposite",
+          ),
+        "owned ciphertext refused",
+      );
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "session",
+        params: {
+          requestId: "independent",
+          frameId: "other-document",
+          request: {
+            url: "https://production.bolttk.com/token",
+            method: "POST",
+            postData: "ordinary",
+            hasPostData: true,
+            headers: {},
+          },
+        },
+      });
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "independent",
+          ),
+        "independent document continues",
+      );
+      expect(requests).toHaveLength(0);
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "owned-opposite",
+        ),
+      ).toBe(false);
+    });
+    it("leaves unselected key and ordinary token traffic untouched but refuses a held placeholder submission", async () => {
+      await setup(true, [], 120_000);
+      pause("ordinary-key", `${origin}/public_key`);
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "ordinary-key",
+          ),
+        "ordinary key",
+      );
+      expect(fetch).not.toHaveBeenCalled();
+      pause("ordinary-token", `${origin}/token`, "unrelated");
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "ordinary-token",
+          ),
+        "ordinary token",
+      );
+      pause(
+        "held-unselected",
+        `${origin}/token`,
+        JSON.stringify({ number: placeholder.number }),
+      );
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "held-unselected",
+          ),
+        "held refused",
+      );
+      expect(requests).toHaveLength(0);
+    });
     it("leaves key requests untouched when disabled", async () => {
       await setup(false);
       pause("key", `${origin}/public_key`);

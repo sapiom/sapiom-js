@@ -1,9 +1,12 @@
-import { BoltFetchHandler, type BoltMode } from "./bolt-handler.js";
+import type {
+  ProcessorProfileSelection,
+  ProcessorEnvironment,
+} from "./psp-handler.js";
 import {
-  cardConnectOrigin,
-  cardConnectHeader,
-  type CardConnectMode,
-} from "./cardconnect-handler.js";
+  SealedExchangeRuntime,
+  selectSealedExchange,
+} from "./sealed-exchange-runtime.js";
+import type { SealedExchangeProtocol } from "./sealed-exchange.js";
 import {
   ADYEN_BLOB_BINDING,
   ADYEN_WATCH_WORLD,
@@ -12,7 +15,6 @@ import {
   type AdyenEncryptedField,
 } from "./adyen-blobs.js";
 import { adyenHandler } from "./adyen-handler.js";
-import { flowersHandler } from "./flowers-handler.js";
 import { CdpCommandError, CdpConnection, type CdpEvent } from "./cdp.js";
 import {
   isAdyenActionResult,
@@ -34,6 +36,8 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
+import { PSP_HANDLERS, recognisePsp } from "./handler-registry.js";
+import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
 import { silentLogger, type PayLogger } from "./logger.js";
@@ -51,9 +55,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
-  bolt?: BoltMode;
-  /** Opt-in route requiring the backend Flowers continuation consumer. */
-  flowersContinuation?: boolean;
+  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
   relay: PaymentRelay;
@@ -69,8 +72,6 @@ export interface AttachOptions {
    * cookies still exceeding the relay's value or header-count limit are omitted.
    */
   profileId?: string;
-  /** Opt-in only after the backend enables the matching CardConnect environment. */
-  cardConnectMode?: CardConnectMode;
   /**
    * How long to wait for a terminal relay outcome before failing the paused
    * request. Defaults to 55 seconds. Identical pauses share one poll,
@@ -100,6 +101,7 @@ export interface AttachOptions {
 export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
+  | "handler_conflict"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -476,13 +478,13 @@ type ChallengeEntry =
     };
 
 interface Inflight {
+  release?: () => void;
   requestOrdinal: number;
   relayRequestOrdinal?: number;
   key: string;
   sessionId: string;
   requestId: string;
   phase: InflightPhase;
-  release?: () => void;
   challenge?: ChallengeRequest;
 }
 
@@ -582,6 +584,8 @@ class PaymentInterceptor {
   private requestSequence = 0;
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
+  private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -603,7 +607,6 @@ class PaymentInterceptor {
   private readonly adyenDetailsWatches = new Map<string, AdyenDetailsWatch>();
   /** Answers being read, handed to the page and reported; detach() waits for them. */
   private readonly answers = new Set<Promise<void>>();
-  private readonly bolt?: BoltFetchHandler;
   private adyenSeen = false;
   private unsupportedEncryptedCheckoutWarned = false;
   /** Per tab, the latest sha256 hex per field its secured fields encrypted. Never the blob. */
@@ -612,10 +615,17 @@ class PaymentInterceptor {
     Map<AdyenEncryptedField, string>
   >();
   private readonly watchedSessions = new Map<string, Promise<void>>();
-  private cardConnectUncertain = false;
-  private readonly watchFrames = new Map<string, Map<number, string>>();
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
+  private readonly sealedProtocols: readonly SealedExchangeProtocol[] =
+    PSP_HANDLERS.flatMap((handler) =>
+      handler.sealedExchange ? [handler.sealedExchange] : [],
+    );
+  private readonly sealedRuntimes = new Map<
+    SealedExchangeProtocol,
+    SealedExchangeRuntime
+  >();
+  private readonly processorProfiles: readonly ProcessorProfileSelection[];
   private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
@@ -640,13 +650,31 @@ class PaymentInterceptor {
     this.attemptTimeoutMs =
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.logger = options.logger ?? silentLogger;
-    if (options.bolt)
-      this.bolt = new BoltFetchHandler(
-        connection,
-        options.bolt,
-        options.placeholder,
-        this.timeoutMs,
-      );
+    this.processorProfiles = (options.processorProfiles ?? []).map((pair) => ({
+      ...pair,
+    }));
+    if (options.placeholder.cvc)
+      for (const protocol of this.sealedProtocols) {
+        this.sealedRuntimes.set(
+          protocol,
+          new SealedExchangeRuntime(
+            connection,
+            protocol,
+            { ...options.placeholder, cvc: options.placeholder.cvc },
+            this.timeoutMs,
+          ),
+        );
+      }
+  }
+
+  private processorSelected(
+    profileId: string,
+    environment: ProcessorEnvironment,
+  ): boolean {
+    return this.processorProfiles.some(
+      (pair) =>
+        pair.profileId === profileId && pair.environment === environment,
+    );
   }
 
   private get number(): string {
@@ -656,7 +684,7 @@ class PaymentInterceptor {
   async start(): Promise<InterceptorHandle> {
     this.connection.onEvent((event) => this.dispatch(event));
     this.connection.onClose(() => {
-      this.bolt?.close();
+      for (const runtime of this.sealedRuntimes.values()) runtime.close();
       this.clearChallenges();
     });
     await this.connection.send("Target.setAutoAttach", {
@@ -680,7 +708,7 @@ class PaymentInterceptor {
   }
 
   private dispatch(event: CdpEvent): void {
-    this.bolt?.event(event);
+    for (const runtime of this.sealedRuntimes.values()) runtime.event(event);
     if (event.method === "Fetch.requestPaused") {
       this.onPaused(event);
       return;
@@ -1239,12 +1267,35 @@ class PaymentInterceptor {
     const parsed = parsePaused(event.params);
     if (!sessionId || !parsed) return;
     const { requestId, request } = parsed;
+    const keyRoute = selectSealedExchange(request.url, this.sealedProtocols);
     if (
-      this.bolt?.key(request.url) &&
+      keyRoute.kind !== "none" &&
       request.method !== "OPTIONS" &&
       this.sessions.has(sessionId)
     ) {
-      const answer = this.bolt.keyPause(event);
+      const runtime =
+        keyRoute.kind === "matched" &&
+        this.processorSelected(
+          keyRoute.protocol.profileId,
+          keyRoute.protocol.keyEnvironments[new URL(request.url).hostname],
+        )
+          ? this.sealedRuntimes.get(keyRoute.protocol)
+          : undefined;
+      if (
+        keyRoute.kind === "matched" &&
+        !this.processorSelected(
+          keyRoute.protocol.profileId,
+          keyRoute.protocol.keyEnvironments[new URL(request.url).hostname],
+        )
+      ) {
+        void this.connection
+          .send("Fetch.continueRequest", { requestId }, sessionId)
+          .catch(() => {});
+        return;
+      }
+      const answer = runtime
+        ? runtime.keyPause(event)
+        : failRequest(this.connection, sessionId, requestId);
       this.answers.add(answer);
       void answer.finally(() => this.answers.delete(answer));
       return;
@@ -1306,7 +1357,9 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
-      !this.bolt?.token(request.url) &&
+      ![...this.sealedRuntimes.values()].some((runtime) =>
+        runtime.token(request.url),
+      ) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1348,44 +1401,45 @@ class PaymentInterceptor {
     }
   }
 
-  private async cardConnectRequest(
-    sessionId: string,
-    request: PausedRequest,
-    body: string,
-  ): Promise<string | undefined> {
-    const origin = cardConnectOrigin(
-      this.options.cardConnectMode,
-      request,
-      body,
-    );
-    const session = this.sessions.get(sessionId);
-    if (!origin || !session || !request.frameId) return undefined;
-    if (!(session.type === "iframe" && request.frameId === session.targetId)) {
-      const result = await this.connection
-        .send("Page.getFrameTree", {}, sessionId)
-        .catch(() => null);
-      const tree =
-        isRecord(result) && isRecord(result.frameTree)
-          ? result.frameTree
-          : undefined;
-      if (
-        !tree ||
-        !Array.isArray(tree.childFrames) ||
-        !tree.childFrames.some((child) =>
-          frameTreeContains(child, request.frameId!),
-        )
-      )
+  private handlerPorts(sessionId: string): HandlerPorts {
+    return {
+      frameInSession: async (frameId) => {
+        const session = this.sessions.get(sessionId);
+        if (!session) return false;
+        if (session.type === "iframe" && frameId === session.targetId)
+          return true;
+        const result = await this.connection
+          .send("Page.getFrameTree", {}, sessionId)
+          .catch(() => null);
+        const tree =
+          isRecord(result) && isRecord(result.frameTree)
+            ? result.frameTree
+            : undefined;
+        return Boolean(
+          tree &&
+          Array.isArray(tree.childFrames) &&
+          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+        );
+      },
+      placeholderOrigin: async (frameId) => {
+        for (const [contextId, observedFrame] of this.watchFrames.get(
+          sessionId,
+        ) ?? []) {
+          if (observedFrame !== frameId) continue;
+          const origin = await placeholderHeldOrigin(
+            this.connection,
+            sessionId,
+            contextId,
+          );
+          if (
+            this.watchFrames.get(sessionId)?.get(contextId) === frameId &&
+            origin
+          )
+            return origin;
+        }
         return undefined;
-    }
-    for (const [contextId, frameId] of this.watchFrames.get(sessionId) ?? []) {
-      if (frameId !== request.frameId) continue;
-      if (
-        (await placeholderHeldOrigin(this.connection, sessionId, contextId)) ===
-        origin
-      )
-        return origin;
-    }
-    return undefined;
+      },
+    };
   }
 
   private async decide(
@@ -1407,17 +1461,6 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
-    const boltPreflight =
-      request.method === "OPTIONS" &&
-      read.body === "" &&
-      headerValue(
-        request.headers,
-        "access-control-request-method",
-      ).toUpperCase() === "POST";
-    const bolt = this.bolt?.token(request.url) === true && !boltPreflight;
-    const flowers =
-      this.options.flowersContinuation === true &&
-      flowersHandler.recognise(read.body, [], request.url);
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(
@@ -1425,26 +1468,58 @@ class PaymentInterceptor {
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
       );
-    const cardConnect =
-      read.kind === "miss" && !adyen
-        ? await this.cardConnectRequest(entry.sessionId, request, read.body)
-        : undefined;
+    const handler =
+      !adyen && !redirectWatch
+        ? await recognisePsp(
+            {
+              url: request.url,
+              method: request.method,
+              body: read.body,
+              frameId: request.frameId,
+              resourceType: request.resourceType,
+              observedHashes: [
+                ...(this.adyenBlobHashes
+                  .get(this.pageOf(entry.sessionId))
+                  ?.values() ?? []),
+              ],
+            },
+            this.handlerPorts(entry.sessionId),
+          )
+        : { kind: "none" as const };
+    if (handler.kind === "refused")
+      return { action: "fail", reason: "handler_conflict" };
+    if (
+      handler.kind === "matched" &&
+      !this.processorSelected(handler.profileId, handler.recognised.environment)
+    ) {
+      if (
+        handler.recognised.delivery?.kind === "sealed-exchange" &&
+        read.kind === "miss" &&
+        ![...this.sealedRuntimes.values()].some(
+          (runtime) =>
+            request.frameId &&
+            runtime.ownsSubstitutedKey(entry.sessionId, request.frameId),
+        ) &&
+        (!request.frameId ||
+          !(await this.handlerPorts(entry.sessionId).placeholderOrigin(
+            request.frameId,
+          )))
+      )
+        return { action: "continue" };
+      return { action: "fail", reason: "unsupported_encrypted_checkout" };
+    }
     // A watched redirect already belongs to its original challenge.
     const details =
-      read.kind === "miss" && !adyen && !cardConnect && !redirectWatch
+      read.kind === "miss" &&
+      !adyen &&
+      handler.kind === "none" &&
+      !redirectWatch
         ? this.openDetailsCall(entry.sessionId, request)
         : undefined;
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (
-      read.kind === "miss" &&
-      !adyen &&
-      !cardConnect &&
-      !details &&
-      !bolt &&
-      !flowers
-    ) {
+    if (read.kind === "miss" && !adyen && handler.kind === "none" && !details) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
@@ -1496,18 +1571,6 @@ class PaymentInterceptor {
       request.url,
       read.body,
     );
-    const sealed =
-      bolt && request.method === "POST"
-        ? await this.bolt!.capture(
-            entry.sessionId,
-            request.frameId,
-            request.url,
-            read.body,
-          )
-        : undefined;
-    if (bolt && !sealed)
-      return { action: "fail", reason: "destination_not_allowed" };
-    entry.release = sealed?.release;
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
@@ -1576,34 +1639,54 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
-    } else if (cardConnect) {
-      if (this.cardConnectUncertain)
-        return { action: "fail", reason: "unknown" };
-      route = { profileId: "cardconnect" };
-      forwarded = cardConnectHeader;
-    } else if (sealed) {
-      route = { profileId: "bolt-sealed" };
-      forwarded = profileHeader;
-    } else if (flowers) {
-      const prepared = flowersHandler.send({
-        method: request.method,
-        pageOrigin,
-      });
-      if (prepared.kind === "refused")
-        return { action: "fail", reason: prepared.reason };
-      route = { profileId: prepared.profileId };
-      forwarded = genericHeader;
+    } else if (handler.kind === "matched") {
+      route = { profileId: handler.profileId };
+      const names = new Set(
+        handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
+      );
+      forwarded = (name) => names.has(name);
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
       route = {};
     }
-    if (this.unknownKeys.has(idempotencyKey)) {
+    if (
+      this.unknownKeys.has(idempotencyKey) ||
+      (handler.kind === "matched" &&
+        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+    ) {
       return { action: "fail", reason: "unknown" };
     }
+    const sealedProtocol =
+      handler.kind === "matched" &&
+      handler.recognised.delivery?.kind === "sealed-exchange"
+        ? this.sealedProtocols.filter(
+            (protocol) => protocol.profileId === handler.profileId,
+          )
+        : [];
+    if (sealedProtocol.length > 1)
+      return { action: "fail", reason: "handler_conflict" };
+    const sealedRuntime =
+      sealedProtocol[0] && this.sealedRuntimes.get(sealedProtocol[0]);
+    if (
+      handler.kind === "matched" &&
+      handler.recognised.delivery &&
+      (!sealedRuntime || request.method !== "POST")
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
+    const sealed = sealedRuntime
+      ? await sealedRuntime.capture(
+          entry.sessionId,
+          request.frameId,
+          request.url,
+          read.body,
+        )
+      : undefined;
+    entry.release = sealed?.release;
     const headers = forwardedHeaders(request.headers, forwarded);
+    if (headers && handler.kind === "matched" && handler.recognised.origin)
+      headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
-    if (cardConnect) headers.origin = cardConnect;
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
     if ((adyen || details) && headers.origin === undefined) {
       if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
@@ -1634,11 +1717,15 @@ class PaymentInterceptor {
       entry,
     );
     if (
-      cardConnect &&
+      handler.kind === "matched" &&
       decision.action === "fail" &&
-      decision.reason === "unknown"
-    )
-      this.cardConnectUncertain = true;
+      ["unknown", "timeout", "network"].includes(decision.reason)
+    ) {
+      const keys =
+        this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
+      keys.add(idempotencyKey);
+      this.handlerUnknownKeys.set(handler.profileId, keys);
+    }
     if (sealed && decision.action === "relayed") {
       return {
         ...decision,
@@ -1676,10 +1763,7 @@ class PaymentInterceptor {
         adyen,
       );
       if (opened) {
-        return {
-          ...decision,
-          opening: { page, checkout, challenge: opened },
-        };
+        return { ...decision, opening: { page, checkout, challenge: opened } };
       }
     }
     return decision;
@@ -2011,10 +2095,7 @@ class PaymentInterceptor {
     let poll = 0;
     for (;;) {
       if (signal.aborted || this.closed) throw abortError(signal);
-      if (
-        this.unknownKeys.has(idempotencyKey) ||
-        (relayRequest.profileId === "cardconnect" && this.cardConnectUncertain)
-      ) {
+      if (this.unknownKeys.has(idempotencyKey)) {
         return { outcome: "unknown" };
       }
       try {
@@ -2024,8 +2105,6 @@ class PaymentInterceptor {
           requestOrdinal,
         );
         if (response.outcome === "unknown") {
-          if (relayRequest.profileId === "cardconnect")
-            this.cardConnectUncertain = true;
           this.unknownKeys.add(idempotencyKey);
         }
         if (!isRelayInProgress(response)) return response;
@@ -3227,7 +3306,7 @@ class PaymentInterceptor {
   private async detach(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.bolt?.close();
+    for (const runtime of this.sealedRuntimes.values()) runtime.close();
     this.clearChallenges();
     this.buffering = false;
     this.backlog = null;
@@ -4111,14 +4190,42 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 }
 
 function assertAttachOptions(options: AttachOptions): void {
-  if (options.bolt && (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000)
-    throw new Error("Bolt timeoutMs must be below 119000");
   if (
-    options.bolt &&
-    (!["sandbox", "production"].includes(options.bolt.environment) ||
-      !/^\d{3,4}$/.test(options.bolt.cvc))
+    options.placeholder.cvc &&
+    Array.isArray(options.processorProfiles) &&
+    PSP_HANDLERS.some(
+      (handler) =>
+        handler.sealedExchange &&
+        options.processorProfiles!.some(
+          (pair) =>
+            pair.profileId === handler.profileId &&
+            Object.values(handler.sealedExchange!.keyEnvironments).includes(
+              pair.environment,
+            ),
+        ),
+    ) &&
+    (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000
   )
-    throw new Error("Invalid Bolt configuration");
+    throw new Error("Sealed exchange timeoutMs must be below 119000");
+  if (
+    options.placeholder.cvc !== undefined &&
+    !/^\d{3,4}$/.test(options.placeholder.cvc)
+  )
+    throw new Error("Invalid placeholder CVC");
+  if (
+    options.processorProfiles !== undefined &&
+    (!Array.isArray(options.processorProfiles) ||
+      options.processorProfiles.some(
+        (pair) =>
+          !pair ||
+          typeof pair.profileId !== "string" ||
+          !pair.profileId.trim() ||
+          !["test", "live"].includes(pair.environment),
+      ))
+  )
+    throw new Error(
+      "processorProfiles must contain profileId and test/live environment pairs",
+    );
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
   }

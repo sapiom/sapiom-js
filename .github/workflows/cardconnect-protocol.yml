@@ -1,4 +1,4 @@
-name: CardConnect protocol
+name: PSP handler protocol
 on:
   pull_request:
     paths:
@@ -11,11 +11,11 @@ concurrency:
   cancel-in-progress: true
 jobs:
   protocol:
-    strategy:
-      matrix:
-        node: ["20.x", "22.x"]
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        node: [20, 22]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -29,9 +29,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
-      - run: pnpm --filter @sapiom/browser-pay exec jest --runInBand src/interceptor.cardconnect.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts src/interceptor.bolt.test.ts src/bolt.test.ts src/interceptor.protocol.test.ts src/flowers-handler.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts
+      - working-directory: packages/browser-pay
+        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/bolt.test.ts src/sealed-exchange-runtime.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
       - name: Pack assembled SDK for offline acceptance
-        if: matrix.node == '22.x'
+        if: matrix.node == 22
         run: |
           mkdir -p "$RUNNER_TEMP/assembled-browser-pay"
           pnpm --filter @sapiom/browser-pay pack --pack-destination "$RUNNER_TEMP/assembled-browser-pay"
@@ -39,8 +40,9 @@ jobs:
           cp "$GITHUB_WORKSPACE/packages/browser-pay/test/cdp-stub.ts" ./cdp-stub.ts
           sha256sum *.tgz cdp-stub.ts > SHA256SUMS
           git -C "$GITHUB_WORKSPACE" rev-parse HEAD > SOURCE_SHA
+          sha256sum --check SHA256SUMS
       - name: Retain tested package
-        if: matrix.node == '22.x'
+        if: matrix.node == 22
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: assembled-browser-pay-${{ github.event.pull_request.head.sha }}
