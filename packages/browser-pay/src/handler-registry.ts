@@ -1,3 +1,4 @@
+import { cardConnectHandler } from "./cardconnect-handler.js";
 import type {
   HandlerPorts,
   HeldRequest,
@@ -5,7 +6,7 @@ import type {
   Recognised,
 } from "./psp-handler.js";
 
-export const PSP_HANDLERS: readonly PspHandler[] = [];
+export const PSP_HANDLERS: readonly PspHandler[] = [cardConnectHandler];
 export type HandlerMatch =
   | { kind: "none" }
   | { kind: "refused" }
