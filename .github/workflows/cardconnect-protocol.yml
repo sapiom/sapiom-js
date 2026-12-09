@@ -30,4 +30,4 @@ jobs:
       - run: pnpm --filter @sapiom/analytics-core build
       - run: pnpm --filter @sapiom/browser-pay build
       - working-directory: packages/browser-pay
-        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
+        run: pnpm exec jest --runInBand --runTestsByPath src/*handler*.test.ts src/bolt.test.ts src/sealed-exchange-runtime.test.ts src/interceptor.correlation.test.ts src/interceptor.body-diagnostics.test.ts src/typed-watch.test.ts src/interceptor.psp-parity.test.ts src/interceptor.relay-in-progress.test.ts
