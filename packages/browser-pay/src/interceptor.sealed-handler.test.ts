@@ -712,6 +712,70 @@ describe.each([false, true])(
         ),
       ).toBe(false);
     });
+    it("refuses unselected-token fallback after a rejected key acknowledgement without blocking another document", async () => {
+      await setup();
+      let rejectAck!: (error: Error) => void;
+      delayedKeyAck = new Promise((_resolve, reject) => {
+        rejectAck = reject;
+      });
+      const substitute = await key("delayed-key");
+      rejectAck(new Error("acknowledgement lost"));
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "delayed-key",
+          ),
+        "key acknowledgement failed",
+      );
+      pause(
+        "owned-opposite",
+        "https://production.bolttk.com/token",
+        sealed(substitute).body,
+      );
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.failRequest" &&
+              c.params.requestId === "owned-opposite",
+          ),
+        "owned ciphertext refused",
+      );
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "session",
+        params: {
+          requestId: "independent",
+          frameId: "other-document",
+          request: {
+            url: "https://production.bolttk.com/token",
+            method: "POST",
+            postData: "ordinary",
+            hasPostData: true,
+            headers: {},
+          },
+        },
+      });
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "independent",
+          ),
+        "independent document continues",
+      );
+      expect(requests).toHaveLength(0);
+      expect(
+        stub.commands.some(
+          (c) =>
+            c.method === "Fetch.continueRequest" &&
+            c.params.requestId === "owned-opposite",
+        ),
+      ).toBe(false);
+    });
     it("leaves unselected key and ordinary token traffic untouched but refuses a held placeholder submission", async () => {
       await setup(true, [], 120_000);
       pause("ordinary-key", `${origin}/public_key`);
