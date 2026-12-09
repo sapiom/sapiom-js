@@ -57,7 +57,11 @@ describe("opt-in handler frame relay protocol", () => {
                   (await ports.placeholderOrigin(request.frameId)) !== origin
                 )
                   return undefined;
-                return { forwardHeaders: ["content-type"], origin };
+                return {
+                  environment: "test" as const,
+                  forwardHeaders: ["content-type"],
+                  origin,
+                };
               },
             },
           ] satisfies PspHandler[])
@@ -119,6 +123,9 @@ describe("opt-in handler frame relay protocol", () => {
       },
     });
     handle = await attachInterceptor(stub.url, {
+      processorProfiles: ["synthetic", "alpha", "beta", "synthetic-frame"].map(
+        (profileId) => ({ profileId, environment: "test" as const }),
+      ),
       placeholder: {
         number,
         injectionRef: "22222222-2222-4222-8222-222222222222",

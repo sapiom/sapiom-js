@@ -45,3 +45,7 @@ export type {
   BoltCapturedRequest,
   BoltContinuation,
 } from "./bolt.js";
+export type {
+  ProcessorEnvironment,
+  ProcessorProfileSelection,
+} from "./psp-handler.js";

@@ -33,6 +33,7 @@ interface ActiveDocument {
   scope: SealedDocument;
   session: SealedDocumentSession;
   active: number;
+  substituted: boolean;
   continuation?: { answer: string; body: string; expiresAt: number };
 }
 
@@ -167,6 +168,7 @@ export class SealedExchangeRuntime {
           scope,
           session: new SealedDocumentSession(scope, this.protocol),
           active: 0,
+          substituted: false,
         };
         this.documents.set(documentKey, document);
         this.keys.set(id, document);
@@ -243,6 +245,7 @@ export class SealedExchangeRuntime {
         },
         sessionId,
       );
+      document.substituted = true;
       document.session.keyFulfilled(scope, substitute);
     } catch {
       this.keys.delete(id);
@@ -257,6 +260,10 @@ export class SealedExchangeRuntime {
     } finally {
       if (responseStage) this.keys.delete(id);
     }
+  }
+
+  ownsSubstitutedKey(sessionId: string, frameId: string): boolean {
+    return this.documents.get(`${sessionId}\0${frameId}`)?.substituted === true;
   }
 
   async capture(
