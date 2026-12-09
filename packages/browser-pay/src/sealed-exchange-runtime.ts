@@ -231,6 +231,8 @@ export class SealedExchangeRuntime {
         { url: url.href, status: 200, body },
         { url: siblingUrl, status: 200, body: siblingBody },
       );
+      // A missing acknowledgement does not prove Chrome failed to install this key.
+      document.substituted = true;
       await this.connection.send(
         "Fetch.fulfillRequest",
         {
@@ -245,7 +247,6 @@ export class SealedExchangeRuntime {
         },
         sessionId,
       );
-      document.substituted = true;
       document.session.keyFulfilled(scope, substitute);
     } catch {
       this.keys.delete(id);
