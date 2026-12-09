@@ -27,6 +27,8 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
+import { recognisePsp } from "./handler-registry.js";
+import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
 import { silentLogger, type PayLogger } from "./logger.js";
@@ -37,7 +39,11 @@ import {
   RelayTimeoutError,
   type PaymentRelay,
 } from "./relay.js";
-import { TYPED_BINDING, typedWatchScript } from "./typed-watch.js";
+import {
+  TYPED_BINDING,
+  typedWatchScript,
+  placeholderHeldOrigin,
+} from "./typed-watch.js";
 
 export interface AttachOptions {
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
@@ -84,6 +90,7 @@ export interface AttachOptions {
 export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
+  | "handler_conflict"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -565,6 +572,8 @@ class PaymentInterceptor {
   private requestSequence = 0;
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
+  private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -781,6 +790,7 @@ class PaymentInterceptor {
     this.enabledSessions.delete(sessionId);
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
+    this.watchFrames.delete(sessionId);
     this.adyenBlobHashes.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
@@ -984,12 +994,25 @@ class PaymentInterceptor {
       }
       const ids = this.watchContexts.get(sessionId) ?? new Set<number>();
       ids.add(context.id);
+      if (
+        isRecord(context.auxData) &&
+        typeof context.auxData.frameId === "string"
+      ) {
+        const frames =
+          this.watchFrames.get(sessionId) ?? new Map<number, string>();
+        frames.set(context.id, context.auxData.frameId);
+        this.watchFrames.set(sessionId, frames);
+      }
       this.watchContexts.set(sessionId, ids);
     } else if (event.method === "Runtime.executionContextDestroyed") {
       const id = event.params.executionContextId;
-      if (typeof id === "number") this.watchContexts.get(sessionId)?.delete(id);
+      if (typeof id === "number") {
+        this.watchContexts.get(sessionId)?.delete(id);
+        this.watchFrames.get(sessionId)?.delete(id);
+      }
     } else if (event.method === "Runtime.executionContextsCleared") {
       this.watchContexts.delete(sessionId);
+      this.watchFrames.delete(sessionId);
     }
   }
 
@@ -1290,6 +1313,47 @@ class PaymentInterceptor {
     }
   }
 
+  private handlerPorts(sessionId: string): HandlerPorts {
+    return {
+      frameInSession: async (frameId) => {
+        const session = this.sessions.get(sessionId);
+        if (!session) return false;
+        if (session.type === "iframe" && frameId === session.targetId)
+          return true;
+        const result = await this.connection
+          .send("Page.getFrameTree", {}, sessionId)
+          .catch(() => null);
+        const tree =
+          isRecord(result) && isRecord(result.frameTree)
+            ? result.frameTree
+            : undefined;
+        return Boolean(
+          tree &&
+          Array.isArray(tree.childFrames) &&
+          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+        );
+      },
+      placeholderOrigin: async (frameId) => {
+        for (const [contextId, observedFrame] of this.watchFrames.get(
+          sessionId,
+        ) ?? []) {
+          if (observedFrame !== frameId) continue;
+          const origin = await placeholderHeldOrigin(
+            this.connection,
+            sessionId,
+            contextId,
+          );
+          if (
+            this.watchFrames.get(sessionId)?.get(contextId) === frameId &&
+            origin
+          )
+            return origin;
+        }
+        return undefined;
+      },
+    };
+  }
+
   private async decide(
     entry: Inflight,
     request: PausedRequest,
@@ -1316,15 +1380,38 @@ class PaymentInterceptor {
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
       );
+    const handler =
+      !adyen && !redirectWatch
+        ? await recognisePsp(
+            {
+              url: request.url,
+              method: request.method,
+              body: read.body,
+              frameId: request.frameId,
+              resourceType: request.resourceType,
+              observedHashes: [
+                ...(this.adyenBlobHashes
+                  .get(this.pageOf(entry.sessionId))
+                  ?.values() ?? []),
+              ],
+            },
+            this.handlerPorts(entry.sessionId),
+          )
+        : { kind: "none" as const };
+    if (handler.kind === "refused")
+      return { action: "fail", reason: "handler_conflict" };
     // A watched redirect already belongs to its original challenge.
     const details =
-      read.kind === "miss" && !adyen && !redirectWatch
+      read.kind === "miss" &&
+      !adyen &&
+      handler.kind === "none" &&
+      !redirectWatch
         ? this.openDetailsCall(entry.sessionId, request)
         : undefined;
     if (details && !details.relay) {
       return { action: "awaitAdyenResult", challenge: details.challenge };
     }
-    if (read.kind === "miss" && !adyen && !details) {
+    if (read.kind === "miss" && !adyen && handler.kind === "none" && !details) {
       return { action: "continue" };
     }
     // Bytes that aren't UTF-8 were replaced when read: relaying the text would change them.
@@ -1444,15 +1531,27 @@ class PaymentInterceptor {
       route = { profileId: ADYEN_CHECKOUT_PROFILE, adyen: prepared.adyen };
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
+    } else if (handler.kind === "matched") {
+      route = { profileId: handler.profileId };
+      const names = new Set(
+        handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
+      );
+      forwarded = (name) => names.has(name);
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
       route = {};
     }
-    if (this.unknownKeys.has(idempotencyKey)) {
+    if (
+      this.unknownKeys.has(idempotencyKey) ||
+      (handler.kind === "matched" &&
+        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+    ) {
       return { action: "fail", reason: "unknown" };
     }
     const headers = forwardedHeaders(request.headers, forwarded);
+    if (headers && handler.kind === "matched" && handler.recognised.origin)
+      headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
     if ((adyen || details) && headers.origin === undefined) {
@@ -1483,6 +1582,16 @@ class PaymentInterceptor {
       },
       entry,
     );
+    if (
+      handler.kind === "matched" &&
+      decision.action === "fail" &&
+      ["unknown", "relay_timeout", "relay_error"].includes(decision.reason)
+    ) {
+      const keys =
+        this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
+      keys.add(idempotencyKey);
+      this.handlerUnknownKeys.set(handler.profileId, keys);
+    }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
       // before the fulfil returns.

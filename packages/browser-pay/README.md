@@ -17,6 +17,12 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
 
+## Processor recognition
+
+Registered processor handlers only recognize held requests and select forwarded headers. The interceptor checks all handlers and refuses multiple claims; handlers cannot send, retry or fulfill requests. Frame membership and placeholder-origin checks use the interceptor's isolated-world contexts. Transport, duplicate waiters, correlation and request uncertainty remain shared. Adyen retains its existing secured-field path; unmatched requests retain generic handling.
+
+A changed ciphertext has a different request identity but retains the same injection and named profile. The backend's purchase admission remains authoritative after an unknown send; recognition never grants another dispatch or falls back to a different route after refusal.
+
 ## Adyen secured fields
 
 Encrypted payments require an iframe/target URL or network request to an exact HTTPS Adyen checkoutshopper host observed during the same attach, even if it carries no client key. Without that signal, a request that gives a value to `encryptedCardNumber`, `encryptedExpiryMonth`, `encryptedExpiryYear` or `encryptedSecurityCode` (case-insensitively, as a JSON member, a form field such as `paymentMethod[encryptedCardNumber]`, or a multipart part, including escaped or percent-encoded text) fails locally with `unsupported_encrypted_checkout` and the relay is not asked; plain card requests keep their existing flow.

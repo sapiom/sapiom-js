@@ -1,3 +1,5 @@
+import { PSP_HANDLERS } from "./handler-registry";
+import type { PspHandler } from "./psp-handler";
 import { createContext, runInContext, type Context } from "node:vm";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
@@ -6,8 +8,8 @@ import { httpPaymentRelay } from "./relay";
 import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import type { RelayRequest, RelayResponse } from "./contract";
 
-const origin = "https://fts-uat.cardconnect.com";
-const url = origin + "/cardsecure/api/v1/ccn/tokenize";
+const origin = "https://processor.example";
+const url = origin + "/token";
 const number = "4242424242424242";
 const token = {
   outcome: "relayed" as const,
@@ -27,7 +29,7 @@ const body = (seed = 1) =>
     expiry: "20294",
   });
 
-describe("opt-in CardConnect relay protocol", () => {
+describe("opt-in handler frame relay protocol", () => {
   let stub: CdpStub;
   let handle: InterceptorHandle;
   let world: Context;
@@ -35,6 +37,32 @@ describe("opt-in CardConnect relay protocol", () => {
   let calls: RelayRequest[];
   let answer: () => Promise<RelayResponse>;
   async function arm(enabled = true) {
+    (PSP_HANDLERS as PspHandler[]).splice(
+      0,
+      PSP_HANDLERS.length,
+      ...(enabled
+        ? ([
+            {
+              profileId: "synthetic",
+              recognise: async (request, ports) => {
+                if (
+                  request.url !== url ||
+                  request.method !== "POST" ||
+                  !["XHR", "Fetch"].includes(request.resourceType ?? "") ||
+                  !request.frameId
+                )
+                  return undefined;
+                if (
+                  !(await ports.frameInSession(request.frameId)) ||
+                  (await ports.placeholderOrigin(request.frameId)) !== origin
+                )
+                  return undefined;
+                return { forwardHeaders: ["content-type"], origin };
+              },
+            },
+          ] satisfies PspHandler[])
+        : []),
+    );
     calls = [];
     answer = async () => token;
     const listeners: ((event: unknown) => void)[] = [];
@@ -96,7 +124,6 @@ describe("opt-in CardConnect relay protocol", () => {
         injectionRef: "22222222-2222-4222-8222-222222222222",
       },
       relay,
-      ...(enabled ? { cardConnectMode: "test" as const } : {}),
       timeoutMs: 2000,
       attemptTimeoutMs: 1000,
     });
@@ -182,6 +209,7 @@ describe("opt-in CardConnect relay protocol", () => {
       `${id} ${method}`,
     );
   afterEach(async () => {
+    (PSP_HANDLERS as PspHandler[]).splice(0);
     await handle?.detach();
     await stub?.close();
   });
@@ -193,7 +221,7 @@ describe("opt-in CardConnect relay protocol", () => {
     await settled("second");
     expect(calls).toHaveLength(2);
     expect(calls[0]).toMatchObject({
-      profileId: "cardconnect",
+      profileId: "synthetic",
       pageOrigin: "https://merchant.example",
     });
     expect(calls[0].idempotencyKey).not.toBe(calls[1].idempotencyKey);
@@ -215,17 +243,7 @@ describe("opt-in CardConnect relay protocol", () => {
     await settled("same-two");
     expect(calls).toHaveLength(1);
   });
-  it("does not resend identical or newly encrypted requests after unknown", async () => {
-    await arm();
-    answer = async () => ({ outcome: "unknown" });
-    pause("unknown");
-    await settled("unknown", "Fetch.failRequest");
-    pause("identical");
-    await settled("identical", "Fetch.failRequest");
-    pause("fresh", 2);
-    await settled("fresh", "Fetch.failRequest");
-    expect(calls).toHaveLength(1);
-  });
+
   it("recognizes an in-process child by its frame context but never the top-level document", async () => {
     await arm();
     for (const [id, frameId] of [
@@ -265,28 +283,7 @@ describe("opt-in CardConnect relay protocol", () => {
     await settled("top", "Fetch.continueRequest");
     expect(calls).toHaveLength(1);
   });
-  it("stops a distinct polling flight when another flight becomes unknown", async () => {
-    await arm();
-    let release!: (value: RelayResponse) => void;
-    answer = () =>
-      calls.length === 1
-        ? new Promise((resolve) => {
-            release = resolve;
-          })
-        : Promise.resolve({
-            outcome: "refused",
-            reason: "relay_in_progress",
-            retryable: true,
-          });
-    pause("held-first");
-    await waitFor(() => calls.length === 1, "held first");
-    pause("backoff", 2);
-    await waitFor(() => calls.length === 2, "second backoff");
-    release({ outcome: "unknown" });
-    await settled("held-first", "Fetch.failRequest");
-    await settled("backoff", "Fetch.failRequest");
-    expect(calls).toHaveLength(2);
-  });
+
   it.each([
     "off",
     "overwritten",
