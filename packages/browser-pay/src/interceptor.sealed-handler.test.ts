@@ -1,34 +1,12 @@
 import { SealedDocumentSession } from "./sealed-exchange";
 import type { InterceptorEvent } from "./interceptor";
 import nacl from "tweetnacl";
-import { BOLT_EXCHANGE, boltEndpoint } from "./bolt";
+import { boltHandler } from "./bolt-handler";
 import { PSP_HANDLERS } from "./handler-registry";
 import type { PspHandler } from "./psp-handler";
 const handlers = PSP_HANDLERS as PspHandler[];
 const originalHandlers = [...handlers];
-// Fixture-only pure provider. No production registry entry is added by this mechanism.
-const sealedHandler: PspHandler = {
-  profileId: "bolt-sealed",
-  sealedExchange: BOLT_EXCHANGE,
-  async recognise(request) {
-    if (request.method === "OPTIONS") return;
-    try {
-      boltEndpoint(request.url, "/token");
-    } catch {
-      return;
-    }
-    return {
-      delivery: { kind: "sealed-exchange" },
-      forwardHeaders: [
-        "accept",
-        "content-type",
-        "origin",
-        "referer",
-        "user-agent",
-      ],
-    };
-  },
-};
+const sealedHandler = boltHandler;
 import { attachInterceptor, type InterceptorHandle } from "./interceptor";
 import type { RelayRequest } from "./contract";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";

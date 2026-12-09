@@ -1,11 +1,11 @@
 import { BOLT_EXCHANGE, boltEndpoint } from "./bolt.js";
-import type { PspHandler } from "./psp-handler.js";
+import type { PspHandler, HeldRequest } from "./psp-handler.js";
 
 /** Inactive provider definition. The shared runtime alone owns key exchange and dispatch. */
 export const boltHandler: PspHandler = Object.freeze({
   profileId: "bolt-sealed",
   sealedExchange: BOLT_EXCHANGE,
-  async recognise(request) {
+  async recognise(request: HeldRequest) {
     if (request.method === "OPTIONS") return;
     try {
       boltEndpoint(request.url, "/token");
