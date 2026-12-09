@@ -66,6 +66,7 @@ describe.each([false, true])(
       selection: import("./interceptor").AttachOptions["processorProfiles"] = [
         { profileId: "bolt-sealed", environment: "test" },
       ],
+      timeoutMs?: number,
     ) {
       pendingRelay = undefined;
       delayedKeyAck = undefined;
@@ -107,6 +108,7 @@ describe.each([false, true])(
       );
       handle = await attachInterceptor(stub.url, {
         processorProfiles: selection,
+        timeoutMs,
         placeholder: { ...placeholder, cvc: "123" },
         requestCorrelation: true,
         relay: {
@@ -711,7 +713,7 @@ describe.each([false, true])(
       ).toBe(false);
     });
     it("leaves unselected key and ordinary token traffic untouched but refuses a held placeholder submission", async () => {
-      await setup(true, []);
+      await setup(true, [], 120_000);
       pause("ordinary-key", `${origin}/public_key`);
       await waitFor(
         () =>

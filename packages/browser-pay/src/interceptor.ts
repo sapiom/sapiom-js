@@ -4192,7 +4192,18 @@ function assertPositiveDuration(name: string, value: number | undefined): void {
 function assertAttachOptions(options: AttachOptions): void {
   if (
     options.placeholder.cvc &&
-    PSP_HANDLERS.some((handler) => handler.sealedExchange) &&
+    Array.isArray(options.processorProfiles) &&
+    PSP_HANDLERS.some(
+      (handler) =>
+        handler.sealedExchange &&
+        options.processorProfiles!.some(
+          (pair) =>
+            pair.profileId === handler.profileId &&
+            Object.values(handler.sealedExchange!.keyEnvironments).includes(
+              pair.environment,
+            ),
+        ),
+    ) &&
     (options.timeoutMs ?? DEFAULT_TIMEOUT_MS) >= 119_000
   )
     throw new Error("Sealed exchange timeoutMs must be below 119000");
