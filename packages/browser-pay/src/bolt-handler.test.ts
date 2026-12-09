@@ -48,3 +48,42 @@ it("leaves preflight to ordinary browser transport but claims malformed token re
     await boltHandler.recognise({ ...request, method: "GET", body: "" }, ports),
   ).toMatchObject({ delivery: { kind: "sealed-exchange" } });
 });
+
+it.each(["production.bolttk.com", "tokenizer.boltapp.com"])(
+  "fits synthetic Lucky Brand retained live token route %s without registering it",
+  async (host) => {
+    expect(
+      await boltHandler.recognise(
+        {
+          ...request,
+          url: `https://${host}/token`,
+          resourceType: "Fetch",
+          body: JSON.stringify({
+            public_key: "synthetic",
+            nonce: "synthetic",
+            payload: "synthetic",
+          }),
+        },
+        ports,
+      ),
+    ).toMatchObject({
+      environment: "live",
+      delivery: { kind: "sealed-exchange" },
+    });
+    expect(
+      boltHandler.sealedExchange?.encodePlaceholder({
+        number: "4242424242424242",
+        cvc: "123",
+      }),
+    ).toBe('{"cc":"4242424242424242","cvv":"123"}');
+    expect(PSP_HANDLERS).not.toContain(boltHandler);
+  },
+);
+it("does not expand trust to the additional retained Lucky Brand fallback host", async () => {
+  expect(
+    await boltHandler.recognise(
+      { ...request, url: "https://tokenizer.bolt.com/token" },
+      ports,
+    ),
+  ).toBeUndefined();
+});
