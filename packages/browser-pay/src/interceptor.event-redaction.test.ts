@@ -488,61 +488,11 @@ describe("interceptor event redaction", () => {
     }
   });
 
-  it("preserves known refusal reasons and sanitizes custom reasons in events and logs", async () => {
-    const stub = await startCdp();
-    const warnings: Warning[] = [];
-    let calls = 0;
-    try {
-      const { handle, events } = await attachArmed(
-        stub,
-        stubPaymentRelay(async () => {
-          calls += 1;
-          return calls === 1
-            ? { outcome: "refused", reason: "total_changed" }
-            : {
-                outcome: "refused",
-                reason: "bad synthtoken https://x/?session=synthqueryvalue",
-              };
-        }),
-        loggerFor(warnings),
-      );
-
-      emitPause(stub, "known-refusal", checkoutUrl(PLACEHOLDER_FORMS[1]));
-      await waitFor(
-        () => events.filter((event) => event.type === "refused").length === 1,
-        "known refusal",
-      );
-      emitPause(stub, "custom-refusal", checkoutUrl(PLACEHOLDER_FORMS[2]));
-      await waitFor(
-        () => events.filter((event) => event.type === "refused").length === 2,
-        "custom refusal",
-      );
-
-      expect(events).toContainEqual({
-        type: "refused",
-        url: ORIGIN,
-        reason: "total_changed",
-      });
-      expect(events).toContainEqual({
-        type: "refused",
-        url: ORIGIN,
-        reason: "unrecognized",
-      });
-      expect(warnings.map((warning) => warning.fields)).toEqual([
-        { reason: "total_changed" },
-        { reason: "unrecognized" },
-      ]);
-      assertNoMarkers(events);
-      assertNoMarkers(warnings);
-      await handle.detach();
-    } finally {
-      await stub.close();
-    }
-  });
-
   it("passes a code-shaped reason through and replaces any other shape", async () => {
     const cases: Array<[string, string]> = [
+      ["total_changed", "total_changed"],
       ["future_reason", "future_reason"],
+      ["bad synthtoken https://x/?session=synthqueryvalue", "unrecognized"],
       ["a".repeat(48), "a".repeat(48)],
       ["a".repeat(49), "unrecognized"],
       ["reason2", "unrecognized"],
