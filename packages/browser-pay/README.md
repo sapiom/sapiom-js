@@ -17,6 +17,12 @@ An agent that gives up before paying cancels the purchase, which revokes the pla
 
 The agent types the placeholder into the checkout's own card fields. Card vaults put hidden decoy inputs next to the real ones, so target each real field by its frame and name. At a Shopify checkout each field is the one input without `data-honeypot-field` in its own `checkout.pci.shopifyinc.com` frame (`/number-`, `/expiry-`, `/verification_value-`, `/name-` in the frame path; input `name` `number`, `expiry`, `verification_value`, `name`). Focus it with `element.focus()` and type with `page.keyboard.type`: an overlay can intercept a click on the expiry.
 
+## Processor recognition
+
+Registered processor handlers only recognize held requests and select forwarded headers. The interceptor checks all handlers and refuses multiple claims; handlers cannot send, retry or fulfill requests. Frame membership and placeholder-origin checks use the interceptor's isolated-world contexts. Transport, duplicate waiters, correlation and request uncertainty remain shared. Adyen retains its existing secured-field path; unmatched requests retain generic handling.
+
+A changed ciphertext has a different request identity but retains the same injection and named profile. The backend's purchase admission remains authoritative after an unknown send; recognition never grants another dispatch or falls back to a different route after refusal.
+
 ## Adyen secured fields
 
 Encrypted payments require an iframe/target URL or network request to an exact HTTPS Adyen checkoutshopper host observed during the same attach, even if it carries no client key. Without that signal, a request that gives a value to `encryptedCardNumber`, `encryptedExpiryMonth`, `encryptedExpiryYear` or `encryptedSecurityCode` (case-insensitively, as a JSON member, a form field such as `paymentMethod[encryptedCardNumber]`, or a multipart part, including escaped or percent-encoded text) fails locally with `unsupported_encrypted_checkout` and the relay is not asked; plain card requests keep their existing flow.
@@ -290,3 +296,7 @@ Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric 
 `RelayCallOptions.requestOrdinal` identifies the original request that started a relay flight. Terminal events carry `relayRequestOrdinal` once a request has joined a flight: identical concurrent requests have distinct `requestOrdinal` values but share the original `relayRequestOrdinal` and one relay call. Polls keep the original ordinal. Map known request semantics in your in-process relay wrapper under that original ordinal; an unbound read failure remains unclassified. These fields never enter the backend relay DTO. Wrappers must forward the optional relay options to preserve correlation.
 
 `relayed` follows confirmed `Fetch.fulfillRequest`; `relayed_unfulfilled` means delivery to the page failed or is uncertain. Neither event establishes a merchant order. URLs on events remain origins only. Correlation is off by default and does not change relay, retry or fulfillment behavior.
+
+### Selecting registered processors
+
+`processorProfiles: [{ profileId: "cardconnect", environment: "test" }]` selects caller-known released processor/environment pairs. Environments are `test` or `live`. Omitted/empty selection enables no new registered processors. This setting is copied at attachment and never sent as backend authorization. Ordinary unrelated traffic continues; positively recognized held-placeholder traffic for an unselected environment fails as `unsupported_encrypted_checkout` before relay. Recognition still checks all handlers and refuses ambiguity. There is no fallback after relay refusal or uncertainty. The existing `profileId` route override and generic/Adyen behavior are independent.
