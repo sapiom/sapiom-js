@@ -5,8 +5,6 @@ export type {
   InterceptorEvent,
   InterceptorHandle,
   InterceptorTarget,
-  KnownRefusalReason,
-  RefusalReason,
 } from "./interceptor.js";
 
 export { httpPaymentRelay, reportOrder, RelayHttpError } from "./relay.js";

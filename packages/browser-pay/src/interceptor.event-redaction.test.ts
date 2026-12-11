@@ -1,16 +1,12 @@
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import type { Duplex } from "node:stream";
 import { CdpConnection } from "./cdp.js";
 import { textHoldsPlaceholderNumber } from "./detect";
-import type { KnownRefusalReason } from "./index";
 import type { PayLogger } from "./logger";
 import {
   attachInterceptor,
-  KNOWN_REFUSAL_REASONS,
   type InterceptorEvent,
   type InterceptorHandle,
 } from "./interceptor";
@@ -367,21 +363,6 @@ function refusedEvents(events: InterceptorEvent[]): InterceptorEvent[] {
   return events.filter((event) => event.type === "refused");
 }
 
-function knownReasonBullets(readme: string): string[] {
-  const lines = readme.split(/\r?\n/);
-  const start = lines.findIndex(
-    (line) => line.trim() === "### Known refusal reasons",
-  );
-  if (start < 0) return [];
-  const bullets: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.startsWith("#")) break;
-    const match = /^-\s+`([^`]+)`\s*$/.exec(line);
-    if (match?.[1]) bullets.push(match[1]);
-  }
-  return bullets;
-}
-
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 3_000;
   while (!predicate()) {
@@ -507,61 +488,11 @@ describe("interceptor event redaction", () => {
     }
   });
 
-  it("preserves known refusal reasons and sanitizes custom reasons in events and logs", async () => {
-    const stub = await startCdp();
-    const warnings: Warning[] = [];
-    let calls = 0;
-    try {
-      const { handle, events } = await attachArmed(
-        stub,
-        stubPaymentRelay(async () => {
-          calls += 1;
-          return calls === 1
-            ? { outcome: "refused", reason: "total_changed" }
-            : {
-                outcome: "refused",
-                reason: "bad synthtoken https://x/?session=synthqueryvalue",
-              };
-        }),
-        loggerFor(warnings),
-      );
-
-      emitPause(stub, "known-refusal", checkoutUrl(PLACEHOLDER_FORMS[1]));
-      await waitFor(
-        () => events.filter((event) => event.type === "refused").length === 1,
-        "known refusal",
-      );
-      emitPause(stub, "custom-refusal", checkoutUrl(PLACEHOLDER_FORMS[2]));
-      await waitFor(
-        () => events.filter((event) => event.type === "refused").length === 2,
-        "custom refusal",
-      );
-
-      expect(events).toContainEqual({
-        type: "refused",
-        url: ORIGIN,
-        reason: "total_changed",
-      });
-      expect(events).toContainEqual({
-        type: "refused",
-        url: ORIGIN,
-        reason: "unrecognized",
-      });
-      expect(warnings.map((warning) => warning.fields)).toEqual([
-        { reason: "total_changed" },
-        { reason: "unrecognized" },
-      ]);
-      assertNoMarkers(events);
-      assertNoMarkers(warnings);
-      await handle.detach();
-    } finally {
-      await stub.close();
-    }
-  });
-
   it("passes a code-shaped reason through and replaces any other shape", async () => {
     const cases: Array<[string, string]> = [
+      ["total_changed", "total_changed"],
       ["future_reason", "future_reason"],
+      ["bad synthtoken https://x/?session=synthqueryvalue", "unrecognized"],
       ["a".repeat(48), "a".repeat(48)],
       ["a".repeat(49), "unrecognized"],
       ["reason2", "unrecognized"],
@@ -689,20 +620,6 @@ describe("interceptor event redaction", () => {
     ]);
     assertNoMarkers(events);
     assertNoMarkers(warnings);
-  });
-
-  it("passes every listed reason except relay_in_progress through unchanged", async () => {
-    const reasons = KNOWN_REFUSAL_REASONS.filter(
-      (reason) => reason !== "relay_in_progress",
-    );
-    const { events } = await captureRefusals(
-      reasons.map((reason) => ({ outcome: "refused", reason })),
-    );
-    expect(
-      refusedEvents(events).map((event) =>
-        event.type === "refused" ? event.reason : "",
-      ),
-    ).toEqual([...reasons]);
   });
 
   it("omits a requestId that contains the held placeholder", async () => {
@@ -861,15 +778,6 @@ describe("interceptor event redaction", () => {
       { reason: "checkout_mismatch" },
       { reason: "checkout_mismatch" },
     ]);
-  });
-
-  it("lists known refusal reasons in the README in array order", () => {
-    const readme = readFileSync(
-      path.join(__dirname, "..", "README.md"),
-      "utf8",
-    );
-    const listed: readonly KnownRefusalReason[] = KNOWN_REFUSAL_REASONS;
-    expect(knownReasonBullets(readme)).toEqual([...listed]);
   });
 
   it("uses origin-only URLs for network and unknown failures", async () => {
