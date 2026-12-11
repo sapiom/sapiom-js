@@ -4,9 +4,22 @@ import type {
   VaultSecretResponse,
 } from "../types/vault.js";
 import type { HttpClient } from "./HttpClient.js";
+import {
+  readVault,
+  type VaultReadOptions,
+  type VaultReadRetryConfig,
+  validateVaultReadRetry,
+} from "./vault-read-retry.js";
 
 export class VaultAPI {
-  constructor(private readonly httpClient: HttpClient) {}
+  constructor(
+    private readonly httpClient: HttpClient,
+    private readonly readRetry: VaultReadRetryConfig | false = {
+      budgetMs: 120_000,
+    },
+  ) {
+    validateVaultReadRetry(readRetry);
+  }
 
   /**
    * Get all secrets stored under a ref.
@@ -14,11 +27,19 @@ export class VaultAPI {
    * @param ref - External ref for the secret set
    * @returns A flat map of secret key to value
    */
-  async getAll(ref: string): Promise<Record<string, string>> {
-    return await this.httpClient.request<Record<string, string>>({
-      method: "GET",
-      url: `/v2/secrets/${encodeURIComponent(ref)}`,
-    });
+  async getAll(
+    ref: string,
+    options?: VaultReadOptions,
+  ): Promise<Record<string, string>> {
+    return await readVault<Record<string, string>>(
+      this.httpClient,
+      this.readRetry,
+      options,
+      {
+        method: "GET",
+        url: `/v2/secrets/${encodeURIComponent(ref)}`,
+      },
+    );
   }
 
   /**
@@ -33,12 +54,18 @@ export class VaultAPI {
   async getMany(
     ref: string,
     keys: string[],
+    options?: VaultReadOptions,
   ): Promise<Record<string, string>> {
-    return await this.httpClient.request<Record<string, string>>({
-      method: "GET",
-      url: `/v2/secrets/${encodeURIComponent(ref)}`,
-      params: { keys: keys.join(",") },
-    });
+    return await readVault<Record<string, string>>(
+      this.httpClient,
+      this.readRetry,
+      options,
+      {
+        method: "GET",
+        url: `/v2/secrets/${encodeURIComponent(ref)}`,
+        params: { keys: keys.join(",") },
+      },
+    );
   }
 
   /**
@@ -48,14 +75,24 @@ export class VaultAPI {
    * @param key - Secret key to retrieve
    * @returns The secret value, or null when the key is absent
    */
-  async get(ref: string, key: string): Promise<string | null> {
+  async get(
+    ref: string,
+    key: string,
+    options?: VaultReadOptions,
+  ): Promise<string | null> {
     try {
-      const response = await this.httpClient.request<VaultSecretResponse>({
-        method: "GET",
-        url: `/v2/secrets/${encodeURIComponent(ref)}/${encodeURIComponent(key)}`,
-      });
+      const response = await readVault<VaultSecretResponse>(
+        this.httpClient,
+        this.readRetry,
+        options,
+        {
+          method: "GET",
+          url: `/v2/secrets/${encodeURIComponent(ref)}/${encodeURIComponent(key)}`,
+        },
+      );
       return response.value;
     } catch (error) {
+      options?.signal?.throwIfAborted();
       if (this.isNotFoundError(error)) {
         return null;
       }

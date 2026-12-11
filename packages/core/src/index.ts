@@ -135,3 +135,8 @@ export type {
 
 // Default export for convenience
 export { SapiomClient as default } from "./client/SapiomClient.js";
+
+export type {
+  VaultReadRetryConfig,
+  VaultReadOptions,
+} from "./client/vault-read-retry.js";

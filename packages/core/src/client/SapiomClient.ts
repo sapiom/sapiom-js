@@ -6,6 +6,8 @@ import { IdentityManager } from "./IdentityManager.js";
 import { TransactionAPI } from "./TransactionAPI.js";
 import { VaultAPI } from "./VaultAPI.js";
 
+import type { VaultReadRetryConfig } from "./vault-read-retry.js";
+
 const DEFAULT_SERVICES_DOMAIN = "services.sapiom.ai";
 
 /**
@@ -46,6 +48,9 @@ export interface SapiomClientConfig {
    * Default: 3 attempts with 200ms base delay (exponential backoff).
    */
   retry?: RetryConfig;
+
+  /** Vault reads only: total retry budget (default 120 seconds), or false for one attempt. */
+  vaultReadRetry?: VaultReadRetryConfig | false;
 
   /**
    * Enable proactive timer-based identity token refresh for long-running servers.
@@ -135,7 +140,7 @@ export class SapiomClient {
       backgroundRefresh: config.backgroundRefresh,
     });
     this.transactions = new TransactionAPI(this.httpClient);
-    this.vault = new VaultAPI(this.vaultHttpClient);
+    this.vault = new VaultAPI(this.vaultHttpClient, config.vaultReadRetry);
   }
 
   /**

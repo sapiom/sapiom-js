@@ -21,6 +21,7 @@ export interface HttpRequestConfig {
   timeoutMs?: number;
   /** Disable automatic replay when an operation can have an uncertain remote outcome. */
   retry?: false;
+  signal?: AbortSignal;
 }
 
 /**
@@ -29,6 +30,33 @@ export interface HttpRequestConfig {
 export interface RetryConfig {
   maxAttempts: number;
   baseDelayMs: number;
+}
+
+export class HttpResponseError extends Error {
+  constructor(
+    public readonly status: number,
+    body: unknown,
+  ) {
+    super(`Request failed with status ${status}: ${JSON.stringify(body)}`);
+  }
+}
+
+export class HttpBodyError extends TypeError {
+  constructor(
+    message: string,
+    public readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
+export class HttpTimeoutError extends Error {
+  constructor(
+    timeout: number,
+    public readonly status?: number,
+  ) {
+    super(`Request timeout after ${timeout}ms`);
+  }
 }
 
 const DEFAULT_RETRY: RetryConfig = {
@@ -148,13 +176,14 @@ export class HttpClient {
         return await this.executeRequest<T>(configWithHeaders);
       } catch (error) {
         lastError = error;
+        if (config.signal?.aborted) throw error;
         if (!this.isRetryable(error)) {
           throw error;
         }
         if (attempt < maxAttempts - 1) {
           const base = this.retry.baseDelayMs * Math.pow(2, attempt);
           const delay = Math.random() * base; // full jitter: spreads retries across [0, base]
-          await new Promise((resolve) => setTimeout(resolve, delay));
+          await waitForRetry(delay, config.signal);
         }
       }
     }
@@ -172,6 +201,14 @@ export class HttpClient {
 
     // Timeouts are NOT safe to retry (server may have processed)
     if (error.message.includes("Request timeout")) return false;
+
+    // A 2xx response may already have committed a write. Do not replay it.
+    if (
+      error instanceof HttpBodyError &&
+      error.status >= 200 &&
+      error.status < 300
+    )
+      return false;
 
     // Check HTTP status from error message
     const statusMatch = error.message.match(/Request failed with status (\d+)/);
@@ -215,7 +252,11 @@ export class HttpClient {
       ...config.headers,
     };
 
+    config.signal?.throwIfAborted();
     const controller = new AbortController();
+    const abort = () => controller.abort();
+    config.signal?.addEventListener("abort", abort, { once: true });
+    let responseStatus: number | undefined;
     const timeout = config.timeoutMs ?? this.timeout;
     const timeoutId = setTimeout(() => controller.abort(), timeout);
 
@@ -233,23 +274,30 @@ export class HttpClient {
         this.policy,
       );
 
+      responseStatus = response.status;
       if (!response.ok) {
         const errorData = await this.parseResponse(response);
-        throw new Error(
-          `Request failed with status ${response.status}: ${JSON.stringify(errorData)}`,
-        );
+        throw new HttpResponseError(response.status, errorData);
       }
 
       const responseData = await this.parseResponse(response);
 
       return responseData as T;
     } catch (error: any) {
+      if (config.signal?.aborted) throw config.signal.reason;
       if (error.name === "AbortError") {
-        throw new Error(`Request timeout after ${timeout}ms`);
+        throw new HttpTimeoutError(timeout, responseStatus);
+      }
+      if (error?.name === "TypeError" && responseStatus !== undefined) {
+        if (responseStatus >= 400 && responseStatus < 500) {
+          throw new HttpResponseError(responseStatus, {});
+        }
+        throw new HttpBodyError(error.message, responseStatus);
       }
       throw error;
     } finally {
       clearTimeout(timeoutId);
+      config.signal?.removeEventListener("abort", abort);
     }
   }
 
@@ -296,7 +344,8 @@ export class HttpClient {
       try {
         return await response.json();
       } catch (error: any) {
-        if (error?.name === "AbortError") throw error;
+        if (error?.name === "AbortError" || error?.name === "TypeError")
+          throw error;
         // Invalid JSON, return empty object
         return {};
       }
@@ -388,4 +437,21 @@ export class HttpClient {
 
     return `${this.versionPrefix}${pathname}`;
   }
+}
+
+export function waitForRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const finish = () => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    };
+    const timer = setTimeout(finish, ms);
+    const abort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }
