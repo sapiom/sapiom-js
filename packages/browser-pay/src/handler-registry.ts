@@ -7,10 +7,22 @@ import type {
   Recognised,
 } from "./psp-handler.js";
 
+import { worldpayEprotectHandler } from "./worldpay-eprotect-handler.js";
+
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
+  worldpayEprotectHandler,
 ];
+export function isPspCandidateUrl(value: string): boolean {
+  return PSP_HANDLERS.some((handler) => {
+    try {
+      return handler.candidateUrl?.(value) === true;
+    } catch {
+      return true;
+    }
+  });
+}
 export type HandlerMatch =
   | { kind: "none" }
   | { kind: "refused" }

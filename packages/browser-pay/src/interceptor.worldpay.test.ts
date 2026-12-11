@@ -1,0 +1,368 @@
+import { createContext, runInContext, type Context } from "node:vm";
+import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
+import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
+import type { RelayRequest, RelayResponse } from "./contract";
+import { PSP_HANDLERS } from "./handler-registry";
+import {
+  attachInterceptor,
+  type InterceptorEvent,
+  type InterceptorHandle,
+} from "./interceptor";
+import type { PspHandler } from "./psp-handler";
+import { httpPaymentRelay } from "./relay";
+import { HELD_PLACEHOLDER_ORIGIN, TYPED_BINDING } from "./typed-watch";
+import { worldpayEprotectHandler } from "./worldpay-eprotect-handler";
+
+const origin = "https://merchant.example";
+const number = "4242424242424242";
+const response: RelayResponse = {
+  outcome: "relayed",
+  response: {
+    status: 200,
+    headers: { "content-type": "application/javascript" },
+    body: 'JS1_2({"response":"870","paypageRegistrationId":"tok_fixture"});',
+  },
+};
+function url(seed = 1) {
+  const value = new URL(
+    "https://request.eprotect.vantivcnp.com/eProtect/paypage",
+  );
+  for (const [name, text] of Object.entries({
+    paypageId: "fixture",
+    reportGroup: "fixture",
+    id: "id-1",
+    orderId: "order-1",
+    encryptedAccount: Buffer.alloc(256, seed).toString("base64"),
+    encryptedCvv: Buffer.alloc(256, seed + 1).toString("base64"),
+    publicKeyId: "key-fixture",
+    pciNonSensitive: "false",
+    requestType: "eProtect",
+    targetServer: "primary",
+    jsoncallback: "JS1_2",
+  }))
+    value.searchParams.set(name, text);
+  return value.toString();
+}
+
+describe("Worldpay eProtect held Script requests", () => {
+  let stub: CdpStub;
+  let handle: InterceptorHandle;
+  let world: Context;
+  let field: { value: string; isConnected: boolean };
+  let calls: RelayRequest[];
+  let events: InterceptorEvent[];
+  let answer: () => Promise<RelayResponse>;
+  let heldSession: string;
+  let heldFrame: string;
+  const handlers = PSP_HANDLERS as PspHandler[];
+  async function arm(
+    selected = true,
+    hosted = false,
+    environment: "test" | "live" = "live",
+  ) {
+    heldSession = hosted ? "hosted" : "page";
+    heldFrame = hosted ? "hosted-frame" : "root-frame";
+    const heldOrigin = hosted
+      ? environment === "test"
+        ? "https://request.eprotect.vantivprelive.com"
+        : "https://request.eprotect.vantivcnp.com"
+      : origin;
+    handlers.splice(0, handlers.length, worldpayEprotectHandler);
+    calls = [];
+    events = [];
+    answer = async () => response;
+    const listeners: ((event: unknown) => void)[] = [];
+    world = createContext({
+      location: { origin: heldOrigin },
+      [TYPED_BINDING]: () => undefined,
+      document: {
+        addEventListener: (name: string, fn: (event: unknown) => void) => {
+          if (name === "input") listeners.push(fn);
+        },
+      },
+    });
+    stub = await startCdpStub((command) => {
+      if (command.method === "Target.getTargets") return { targetInfos: [] };
+      if (command.method === "Page.getFrameTree")
+        return { frameTree: { frame: { id: "root-frame" }, childFrames: [] } };
+      if (command.method === "Runtime.evaluate") {
+        if (command.params.expression === HELD_PLACEHOLDER_ORIGIN)
+          return {
+            result: { value: runInContext(HELD_PLACEHOLDER_ORIGIN, world) },
+          };
+        if (command.params.expression === "location.origin")
+          return {
+            result: {
+              value: command.sessionId === "hosted" ? heldOrigin : origin,
+            },
+          };
+      }
+      return undefined;
+    });
+    handle = await attachInterceptor(stub.url, {
+      placeholder: {
+        number,
+        injectionRef: "22222222-2222-4222-8222-222222222222",
+      },
+      processorProfiles: selected
+        ? [{ profileId: "worldpay-eprotect", environment }]
+        : [],
+      timeoutMs: 2000,
+      attemptTimeoutMs: 1000,
+      relay: httpPaymentRelay({
+        baseUrl: "https://api.sapiom.test",
+        apiKey: "sk_test_fixture",
+        transactionId: "11111111-1111-4111-8111-111111111111",
+        fetchImpl: async (_input, init) => {
+          if (String(_input).endsWith("/payment/handover-report"))
+            return new Response('{"recorded":true}');
+          calls.push(JSON.parse(init!.body as string) as RelayRequest);
+          return new Response(JSON.stringify(await answer()), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        },
+      }),
+    });
+    handle.on((event) => events.push(event));
+    stub.emit({
+      method: "Target.attachedToTarget",
+      params: {
+        sessionId: "page",
+        waitingForDebugger: true,
+        targetInfo: { targetId: "page-target", type: "page", url: origin },
+      },
+    });
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) => c.method === "Runtime.runIfWaitingForDebugger",
+        ),
+      "ready",
+    );
+    if (hosted) {
+      stub.emit({
+        method: "Target.attachedToTarget",
+        sessionId: "page",
+        params: {
+          sessionId: "hosted",
+          waitingForDebugger: true,
+          targetInfo: {
+            targetId: "hosted-frame",
+            type: "iframe",
+            url: heldOrigin + "/eProtect/eProtect.html",
+          },
+        },
+      });
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) =>
+              c.method === "Runtime.runIfWaitingForDebugger" &&
+              c.sessionId === "hosted",
+          ),
+        "hosted ready",
+      );
+    }
+    stub.emit({
+      method: "Runtime.executionContextCreated",
+      sessionId: heldSession,
+      params: {
+        context: {
+          id: 7,
+          name: ADYEN_WATCH_WORLD,
+          auxData: { isDefault: false, frameId: heldFrame },
+        },
+      },
+    });
+    const installed = stub.commands.find(
+      (c) =>
+        c.method === "Page.addScriptToEvaluateOnNewDocument" &&
+        c.sessionId === heldSession,
+    );
+    runInContext(installed!.params.source as string, world);
+    field = { value: number, isConnected: true };
+    for (const listener of listeners)
+      listener({ target: field, composedPath: () => [field] });
+  }
+  function pause(
+    id: string,
+    value = url(),
+    extra: Record<string, unknown> = {},
+  ) {
+    stub.emit({
+      method: "Fetch.requestPaused",
+      sessionId: heldSession,
+      params: {
+        requestId: id,
+        frameId: heldFrame,
+        resourceType: "Script",
+        request: { url: value, method: "GET", headers: { Cookie: "private" } },
+        ...extra,
+      },
+    });
+  }
+  const settled = (id: string, method = "Fetch.failRequest") =>
+    waitFor(
+      () =>
+        stub.commands.some(
+          (c) => c.method === method && c.params.requestId === id,
+        ),
+      `${id} ${method}`,
+    );
+  afterEach(async () => {
+    await handle?.detach();
+    await stub?.close();
+    handlers.splice(0, handlers.length, worldpayEprotectHandler);
+  });
+
+  it.each([
+    ["live", false],
+    ["live", true],
+    ["test", false],
+    ["test", true],
+  ] as const)(
+    "relays selected %s queries (hosted=%s) through the existing envelope",
+    async (environment, hosted) => {
+      await arm(true, hosted, environment);
+      const candidate =
+        environment === "test"
+          ? url().replace("vantivcnp.com", "vantivprelive.com")
+          : url();
+      pause("selected", candidate);
+      await settled("selected", "Fetch.fulfillRequest");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({
+        profileId: "worldpay-eprotect",
+        pageOrigin: origin,
+        request: { method: "GET", url: candidate, body: "" },
+      });
+      expect(JSON.stringify(calls)).not.toContain(number);
+      expect(JSON.stringify(events)).not.toContain("encryptedAccount");
+      expect(JSON.stringify(events)).not.toContain("jsoncallback");
+      const fulfilled = stub.commands.find(
+        (c) =>
+          c.method === "Fetch.fulfillRequest" &&
+          c.params.requestId === "selected",
+      );
+      expect(
+        Buffer.from(fulfilled!.params.body as string, "base64").toString(),
+      ).toBe(response.outcome === "relayed" ? response.response.body : "");
+    },
+  );
+  it("refuses recognized requests when selection is off without generic fallback", async () => {
+    await arm(false);
+    pause("off");
+    await settled("off");
+    expect(calls).toHaveLength(0);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "failed",
+        reason: "unsupported_encrypted_checkout",
+      }),
+    );
+  });
+  it.each([
+    "wrong-frame",
+    "no-placeholder",
+    "removed",
+    "duplicate-key",
+    "secondary",
+    "raw-number",
+    "wrong-key",
+    "wrong-resource",
+    "unsafe-metadata",
+    "card-metadata",
+  ])("refuses %s without continuing or fetching", async (reason) => {
+    await arm();
+    let value = url();
+    let extra = {};
+    if (reason === "unsafe-metadata")
+      value = value.replace("orderId=order-1", "orderId=%7B%7Btemplate%7D%7D");
+    if (reason === "card-metadata")
+      value = value.replace(
+        "orderId=order-1",
+        "orderId=order-4111111111111111",
+      );
+    if (reason === "wrong-frame") extra = { frameId: "unrelated" };
+    if (reason === "no-placeholder") field.value = "";
+    if (reason === "removed") field.isConnected = false;
+    if (reason === "duplicate-key") value += "&publicKeyId=another";
+    if (reason === "secondary")
+      value = value.replace("request.eprotect", "secondary.eprotect");
+    if (reason === "raw-number") value += "&accountNumber=" + number;
+    if (reason === "wrong-key")
+      value = value.replace("key-fixture", "bad%20key");
+    if (reason === "wrong-resource") extra = { resourceType: "Document" };
+    pause(reason, value, extra);
+    await settled(reason);
+    expect(calls).toHaveLength(0);
+    expect(
+      stub.commands.some(
+        (c) =>
+          c.method === "Fetch.continueRequest" && c.params.requestId === reason,
+      ),
+    ).toBe(false);
+  });
+  it("refuses ambiguity across handlers without sending", async () => {
+    await arm();
+    handlers.push({ ...worldpayEprotectHandler, profileId: "duplicate" });
+    pause("ambiguous");
+    await settled("ambiguous");
+    expect(calls).toHaveLength(0);
+  });
+  it("does not resend an identical candidate after unknown and never downgrades refused fresh ciphertext", async () => {
+    await arm();
+    answer = async () => ({ outcome: "unknown" });
+    pause("first");
+    await settled("first");
+    pause("duplicate");
+    await settled("duplicate");
+    expect(calls).toHaveLength(1);
+    answer = async () => ({
+      outcome: "refused",
+      reason: "card_fields_invalid",
+    });
+    pause("fresh", url(3));
+    await settled("fresh");
+    expect(calls).toHaveLength(2);
+    expect(calls.every((call) => call.profileId === "worldpay-eprotect")).toBe(
+      true,
+    );
+    expect(
+      stub.commands.some((c) => c.method === "Fetch.continueRequest"),
+    ).toBe(false);
+  });
+  it.each(["live", "test"] as const)(
+    "does not authorize the other endpoint using a %s selection",
+    async (selected) => {
+      await arm(true, false, selected);
+      pause(
+        "cross-environment",
+        selected === "live"
+          ? url().replace("vantivcnp.com", "vantivprelive.com")
+          : url(),
+      );
+      await settled("cross-environment");
+      expect(calls).toHaveLength(0);
+      expect(
+        stub.commands.some((c) => c.method === "Fetch.continueRequest"),
+      ).toBe(false);
+    },
+  );
+  it("refuses pre-live secondary failover", async () => {
+    await arm(true, false, "test");
+    pause(
+      "prelive-secondary",
+      url().replace(
+        "request.eprotect.vantivcnp.com",
+        "secondary.eprotect.vantivprelive.com",
+      ),
+    );
+    await settled("prelive-secondary");
+    expect(calls).toHaveLength(0);
+    expect(
+      stub.commands.some((c) => c.method === "Fetch.continueRequest"),
+    ).toBe(false);
+  });
+});

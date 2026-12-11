@@ -7,6 +7,8 @@ export interface ProcessorProfileSelection {
 /** Read-only request recognition; the interceptor owns every send and outcome. */
 export interface PspHandler {
   readonly profileId: string;
+  /** Hold a body-free candidate for recognition; this never authorizes relay. */
+  candidateUrl?(url: string): boolean;
   recognise(
     request: HeldRequest,
     ports: HandlerPorts,
@@ -23,7 +25,7 @@ export interface HeldRequest {
   readonly placeholderDigits?: string;
 }
 export interface HandlerPorts {
-  frameInSession(frameId: string): Promise<boolean>;
+  frameInSession(frameId: string, includeRoot?: boolean): Promise<boolean>;
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
