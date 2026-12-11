@@ -300,3 +300,9 @@ Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric 
 ### Selecting registered processors
 
 `processorProfiles: [{ profileId: "cardconnect", environment: "test" }]` selects caller-known released processor/environment pairs. Environments are `test` or `live`. Omitted/empty selection enables no new registered processors. This setting is copied at attachment and never sent as backend authorization. Ordinary unrelated traffic continues; positively recognized held-placeholder traffic for an unselected environment fails as `unsupported_encrypted_checkout` before relay. Recognition still checks all handlers and refuses ambiguity. There is no fallback after relay refusal or uncertainty. The existing `profileId` route override and generic/Adyen behavior are independent.
+
+### Worldpay eProtect
+
+With the paired backend adapter enabled, select `processorProfiles: [{ profileId: 'worldpay-eprotect', environment: 'test' }]` for pre-live, or `live` for production. Supports primary Script GET/JSONP only. The registered adapter keeps encrypted candidates paused, checks the current placeholder in the exact watched root/hosted frame and uses the existing authenticated relay envelope. The backend independently binds merchant, PayPage ID and recipient key; handlers do not send or retry.
+
+Worldpay candidates fail closed even when the profile is unselected; previously body-free requests could continue. Test/live selections cannot cross environments; secondary routes, ambiguous requests and uncertain duplicates fail closed. Keep selection absent and the backend release empty until installed reactor/proxy and processor acceptance are verified. No package publication or merchant certification is implied by local tests. Fix-forward: remove affected selections/bindings and preserve unknown operations before correcting through review.
