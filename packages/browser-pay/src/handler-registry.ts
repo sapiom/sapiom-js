@@ -1,4 +1,5 @@
 import { cardConnectHandler } from "./cardconnect-handler.js";
+import { cloverHandler } from "./clover-handler.js";
 import type {
   HandlerPorts,
   HeldRequest,
@@ -6,7 +7,10 @@ import type {
   Recognised,
 } from "./psp-handler.js";
 
-export const PSP_HANDLERS: readonly PspHandler[] = [cardConnectHandler];
+export const PSP_HANDLERS: readonly PspHandler[] = [
+  cardConnectHandler,
+  cloverHandler,
+];
 export type HandlerMatch =
   | { kind: "none" }
   | { kind: "refused" }

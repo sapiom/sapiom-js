@@ -1409,6 +1409,7 @@ class PaymentInterceptor {
               body: read.body,
               frameId: request.frameId,
               resourceType: request.resourceType,
+              placeholderDigits: this.number,
               observedHashes: [
                 ...(this.adyenBlobHashes
                   .get(this.pageOf(entry.sessionId))

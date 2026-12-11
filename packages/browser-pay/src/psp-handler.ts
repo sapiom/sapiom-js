@@ -19,6 +19,8 @@ export interface HeldRequest {
   readonly frameId: string | undefined;
   readonly resourceType: string | undefined;
   readonly observedHashes: Iterable<string>;
+  /** The placeholder's digits, for a processor that sends some of them in clear. */
+  readonly placeholderDigits?: string;
 }
 export interface HandlerPorts {
   frameInSession(frameId: string): Promise<boolean>;
