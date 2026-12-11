@@ -1,16 +1,12 @@
 import crypto from "node:crypto";
-import { readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import path from "node:path";
 import type { Duplex } from "node:stream";
 import { CdpConnection } from "./cdp.js";
 import { textHoldsPlaceholderNumber } from "./detect";
-import type { KnownRefusalReason } from "./index";
 import type { PayLogger } from "./logger";
 import {
   attachInterceptor,
-  KNOWN_REFUSAL_REASONS,
   type InterceptorEvent,
   type InterceptorHandle,
 } from "./interceptor";
@@ -367,21 +363,6 @@ function refusedEvents(events: InterceptorEvent[]): InterceptorEvent[] {
   return events.filter((event) => event.type === "refused");
 }
 
-function knownReasonBullets(readme: string): string[] {
-  const lines = readme.split(/\r?\n/);
-  const start = lines.findIndex(
-    (line) => line.trim() === "### Known refusal reasons",
-  );
-  if (start < 0) return [];
-  const bullets: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.startsWith("#")) break;
-    const match = /^-\s+`([^`]+)`\s*$/.exec(line);
-    if (match?.[1]) bullets.push(match[1]);
-  }
-  return bullets;
-}
-
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
   const deadline = Date.now() + 3_000;
   while (!predicate()) {
@@ -691,20 +672,6 @@ describe("interceptor event redaction", () => {
     assertNoMarkers(warnings);
   });
 
-  it("passes every listed reason except relay_in_progress through unchanged", async () => {
-    const reasons = KNOWN_REFUSAL_REASONS.filter(
-      (reason) => reason !== "relay_in_progress",
-    );
-    const { events } = await captureRefusals(
-      reasons.map((reason) => ({ outcome: "refused", reason })),
-    );
-    expect(
-      refusedEvents(events).map((event) =>
-        event.type === "refused" ? event.reason : "",
-      ),
-    ).toEqual([...reasons]);
-  });
-
   it("omits a requestId that contains the held placeholder", async () => {
     const number = "tok4242";
     const { events, warnings } = await captureRefusals(
@@ -861,15 +828,6 @@ describe("interceptor event redaction", () => {
       { reason: "checkout_mismatch" },
       { reason: "checkout_mismatch" },
     ]);
-  });
-
-  it("lists known refusal reasons in the README in array order", () => {
-    const readme = readFileSync(
-      path.join(__dirname, "..", "README.md"),
-      "utf8",
-    );
-    const listed: readonly KnownRefusalReason[] = KNOWN_REFUSAL_REASONS;
-    expect(knownReasonBullets(readme)).toEqual([...listed]);
   });
 
   it("uses origin-only URLs for network and unknown failures", async () => {

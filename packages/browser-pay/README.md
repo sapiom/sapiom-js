@@ -206,32 +206,9 @@ Refusal, nothing forwarded. `retryable`, `requestId` and `message` are optional.
 }
 ```
 
-### Known refusal reasons
-
-- `unknown_injection`
-- `injection_expired`
-- `payment_released`
-- `key_rotated`
-- `already_relayed`
-- `relay_in_progress`
-- `card_removed`
-- `payment_not_authorized`
-- `total_changed`
-- `destination_not_allowed`
-- `card_fields_invalid`
-- `merchant_mismatch`
-- `provider_unavailable`
-- `merchant_unavailable`
-- `card_unavailable`
-- `payments_stopped`
-- `sapiom_error`
-- `relaying_under_other_key`
-- `stale_generation`
-- `checkout_mismatch`
-
 ### Refusal event
 
-On the `refused` event, a reason passes through when it matches `/^[a-z]+(_[a-z]+)*$/` and is at most 48 characters. The SDK replaces every other reason with `unrecognized`. `httpPaymentRelay().relay()` still returns the reason, `requestId` and `message` the relay sent, after it drops a non-boolean `retryable`, a `requestId` or `message` that is empty or not a string, and any other key.
+On the `refused` event, `reason` is the relay's reason, or `unrecognized` when the SDK cannot show it safely. Each reason and its meaning is listed in [Relay refusals](https://docs.sapiom.ai/api-reference/errors#relay-refusals). `httpPaymentRelay().relay()` still returns the reason, `requestId` and `message` the relay sent, after it drops a non-boolean `retryable`, a `requestId` or `message` that is empty or not a string, and any other key.
 
 If you do not handle a reason, stop and read the purchase.
 

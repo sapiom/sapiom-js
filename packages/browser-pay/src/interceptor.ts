@@ -97,35 +97,6 @@ export type FailureReason =
   | "adyen_client_key"
   | "adyen_placeholder_unobserved";
 
-export const KNOWN_REFUSAL_REASONS = [
-  "unknown_injection",
-  "injection_expired",
-  "payment_released",
-  "key_rotated",
-  "already_relayed",
-  "relay_in_progress",
-  "card_removed",
-  "payment_not_authorized",
-  "total_changed",
-  "destination_not_allowed",
-  "card_fields_invalid",
-  "merchant_mismatch",
-  "provider_unavailable",
-  "merchant_unavailable",
-  "card_unavailable",
-  "payments_stopped",
-  "sapiom_error",
-  "relaying_under_other_key",
-  "stale_generation",
-  "checkout_mismatch",
-] as const;
-
-export type KnownRefusalReason = (typeof KNOWN_REFUSAL_REASONS)[number];
-
-// `{}` keeps autocomplete on the known reasons without closing the union.
-// eslint-disable-next-line @typescript-eslint/ban-types
-export type RefusalReason = KnownRefusalReason | (string & {});
-
 /**
  * Event `url` is the request origin (`scheme://host[:port]`) with any held
  * placeholder masked, `""` when unparseable, or the scheme (for example,
@@ -166,7 +137,8 @@ export type InterceptorEvent = {
   | {
       type: "refused";
       url: string;
-      reason: RefusalReason;
+      /** The relay's reason, or `unrecognized` when it cannot be shown safely. */
+      reason: string;
       /** Missing when the relay did not send a boolean. The SDK does not invent one. */
       retryable?: boolean;
       /** Present only when the id passes the redaction checks. Not logged. */
@@ -252,7 +224,7 @@ const REQUEST_ID_SHAPE = /^[A-Za-z0-9_-]{1,64}$/;
 const SEPARATED_PAN = /^\d{13,19}$/;
 const RAW_PAN_RUN = /\d{13,}/;
 
-function publicReason(reason: string): RefusalReason {
+function publicReason(reason: string): string {
   return reason.length <= REASON_MAX_LENGTH && REASON_SHAPE.test(reason)
     ? reason
     : "unrecognized";
@@ -2851,7 +2823,7 @@ class PaymentInterceptor {
     return { action: "relayed", response: response.response };
   }
 
-  private logRefusalOnce(idempotencyKey: string, reason: RefusalReason): void {
+  private logRefusalOnce(idempotencyKey: string, reason: string): void {
     if (this.loggedRefusals.has(idempotencyKey)) return;
     this.loggedRefusals.add(idempotencyKey);
     this.logger.warn("payment relay refused the paused request", { reason });
