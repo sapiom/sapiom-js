@@ -41,9 +41,11 @@ test("npm start completes without the global crypto, as on Node 18", async () =>
           ),
         ),
         // Node 20+ defines the global `crypto`, so delete it before anything
-        // loads. On Node 18 this changes nothing.
-        NODE_OPTIONS:
-          "--import data:text/javascript,delete%20globalThis.crypto",
+        // loads. Node 18 has none, and before 18.18 it rejects `--import`.
+        ...(globalThis.crypto && {
+          NODE_OPTIONS:
+            "--import data:text/javascript,delete%20globalThis.crypto",
+        }),
         SAPIOM_API_KEY: "test",
         SAPIOM_API_URL: url,
         ANTHROPIC_API_KEY: "test",
