@@ -1,5 +1,11 @@
 # @sapiom/sandbox
 
+## 0.8.12
+
+### Patch Changes
+
+- @sapiom/fetch@0.5.7
+
 ## 0.8.11
 
 ### Patch Changes

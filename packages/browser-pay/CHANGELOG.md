@@ -1,5 +1,14 @@
 # @sapiom/browser-pay
 
+## 0.11.0
+
+### Minor Changes
+
+- 0e59b88: Remove the `KnownRefusalReason` and `RefusalReason` types. The `refused` event's `reason` is now `string`: the relay's reason, or `unrecognized` when the SDK cannot show it safely. Each reason and its meaning is in [Relay refusals](https://docs.sapiom.ai/api-reference/errors#relay-refusals). Runtime behavior is unchanged.
+- e4a733e: Recognize CardConnect encrypted tokenization through the shared handler registry with isolated-frame placeholder evidence.
+- bc75a31: Recognize Clover's North America hosted widget tokens request through the handler registry, bound to the placeholder by the first six and last four digits it sends.
+- 031ec57: Centralize processor recognition and frame capabilities; refuse ambiguous handlers while retaining shared request transport and correlation.
+
 ## 0.10.2
 
 ### Patch Changes

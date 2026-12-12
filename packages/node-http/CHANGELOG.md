@@ -1,5 +1,13 @@
 # @sapiom/node-http
 
+## 0.4.8
+
+### Patch Changes
+
+- Updated dependencies [0abf69f]
+- Updated dependencies [a4e9ef2]
+  - @sapiom/core@0.11.0
+
 ## 0.4.7
 
 ### Patch Changes
