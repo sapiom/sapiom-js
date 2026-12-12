@@ -193,12 +193,17 @@ export class SapiomClient {
     if (vaultBaseURL !== undefined) {
       try {
         const url = new URL(vaultBaseURL);
-        if (url.protocol === "http:" || url.protocol === "https:")
+        if (
+          (url.protocol === "http:" || url.protocol === "https:") &&
+          !/[?#]/.test(vaultBaseURL)
+        )
           return url.toString();
       } catch {
         /* Report configuration errors without echoing potential credentials. */
       }
-      throw new Error("vaultBaseURL must be an absolute http(s) URL");
+      throw new Error(
+        "vaultBaseURL must be an absolute http(s) URL with no query or fragment",
+      );
     }
     const domain = servicesDomain || DEFAULT_SERVICES_DOMAIN;
 

@@ -148,6 +148,9 @@ describe("SapiomClient", () => {
       "/vault",
       "ftp://vault.example.test",
       "mailto:a@example.test",
+      "https://secrets.example.test/proxy?tenant=7",
+      "https://secrets.example.test/proxy#part",
+      "https://secrets.example.test/proxy?",
     ])("rejects an invalid Vault URL immediately: %s", (vaultBaseURL) => {
       expect(
         () => new SapiomClient({ apiKey: "tenant-key", vaultBaseURL }),
