@@ -22,6 +22,8 @@ export interface HttpRequestConfig {
   /** Disable automatic replay when an operation can have an uncertain remote outcome. */
   retry?: false;
   signal?: AbortSignal;
+  /** Require JSON on a successful response, rejecting malformed bodies. */
+  responseType?: "json";
 }
 
 /**
@@ -280,7 +282,10 @@ export class HttpClient {
         throw new HttpResponseError(response.status, errorData);
       }
 
-      const responseData = await this.parseResponse(response);
+      const responseData =
+        config.responseType === "json"
+          ? await response.json()
+          : await this.parseResponse(response);
 
       return responseData as T;
     } catch (error: any) {

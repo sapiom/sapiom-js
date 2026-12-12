@@ -73,6 +73,91 @@ describe("SapiomClient", () => {
       };
     }
 
+    it("uses an exact Vault URL without changing the API URL or tenant key", async () => {
+      const client = new SapiomClient({
+        apiKey: "tenant-key",
+        vaultBaseURL: "https://secrets.example.test/proxy/",
+        vaultReadRetry: false,
+      });
+      mockFetch.mockResolvedValueOnce(mockJsonResponse({ KEY: "value" }));
+      await expect(client.vault.getAll("tenant:7")).resolves.toEqual({
+        KEY: "value",
+      });
+      expect(mockFetch).toHaveBeenCalledWith(
+        "https://secrets.example.test/proxy/v2/secrets/tenant%3A7",
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            "x-sapiom-api-key": "tenant-key",
+          }),
+        }),
+      );
+      expect(client.getHttpClient().defaults.baseURL).toBe(
+        "https://api.sapiom.ai",
+      );
+    });
+
+    it("rejects malformed Vault JSON rather than returning an empty secret set", async () => {
+      const client = new SapiomClient({
+        apiKey: "tenant-key",
+        vaultReadRetry: false,
+      });
+      mockFetch.mockResolvedValueOnce(
+        new Response('{"secret":', {
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await expect(client.vault.getAll("ref")).rejects.toMatchObject({
+        name: "SyntaxError",
+      });
+    });
+
+    it.each([null, {}, { value: null }, { value: 123 }])(
+      "rejects a malformed single-secret response: %p",
+      async (body) => {
+        const client = new SapiomClient({
+          apiKey: "tenant-key",
+          vaultReadRetry: false,
+        });
+        mockFetch.mockResolvedValueOnce(mockJsonResponse(body));
+        await expect(client.vault.get("ref", "key")).rejects.toMatchObject({
+          name: "VaultResponseError",
+        });
+      },
+    );
+
+    it.each([null, [], "text", 42, { A: 1 }])(
+      "rejects malformed maps from both Vault read methods: %p",
+      async (body) => {
+        const client = new SapiomClient({
+          apiKey: "tenant-key",
+          vaultReadRetry: false,
+        });
+        mockFetch.mockImplementation(async () => mockJsonResponse(body));
+        await expect(client.vault.getAll("ref")).rejects.toMatchObject({
+          name: "VaultResponseError",
+        });
+        await expect(client.vault.getMany("ref", ["A"])).rejects.toMatchObject({
+          name: "VaultResponseError",
+        });
+      },
+    );
+
+    it.each([
+      "",
+      "vault.example.test",
+      "/vault",
+      "ftp://vault.example.test",
+      "mailto:a@example.test",
+      "https://secrets.example.test/proxy?tenant=7",
+      "https://secrets.example.test/proxy#part",
+      "https://secrets.example.test/proxy?",
+    ])("rejects an invalid Vault URL immediately: %s", (vaultBaseURL) => {
+      expect(
+        () => new SapiomClient({ apiKey: "tenant-key", vaultBaseURL }),
+      ).toThrow("vaultBaseURL must be an absolute http(s) URL");
+      expect(mockFetch).not.toHaveBeenCalled();
+    });
+
     it("should send vault requests to the default vault service with the vault API key header", async () => {
       const client = new SapiomClient({
         apiKey: "test-api-key",

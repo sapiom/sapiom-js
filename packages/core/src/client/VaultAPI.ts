@@ -11,6 +11,13 @@ import {
   validateVaultReadRetry,
 } from "./vault-read-retry.js";
 
+export class VaultResponseError extends Error {
+  constructor() {
+    super("Invalid Vault response shape");
+    this.name = "VaultResponseError";
+  }
+}
+
 export class VaultAPI {
   constructor(
     private readonly httpClient: HttpClient,
@@ -31,7 +38,7 @@ export class VaultAPI {
     ref: string,
     options?: VaultReadOptions,
   ): Promise<Record<string, string>> {
-    return await readVault<Record<string, string>>(
+    const response = await readVault<Record<string, string>>(
       this.httpClient,
       this.readRetry,
       options,
@@ -40,6 +47,15 @@ export class VaultAPI {
         url: `/v2/secrets/${encodeURIComponent(ref)}`,
       },
     );
+    if (
+      response === null ||
+      typeof response !== "object" ||
+      Array.isArray(response) ||
+      !Object.values(response).every((value) => typeof value === "string")
+    ) {
+      throw new VaultResponseError();
+    }
+    return response;
   }
 
   /**
@@ -56,7 +72,7 @@ export class VaultAPI {
     keys: string[],
     options?: VaultReadOptions,
   ): Promise<Record<string, string>> {
-    return await readVault<Record<string, string>>(
+    const response = await readVault<Record<string, string>>(
       this.httpClient,
       this.readRetry,
       options,
@@ -66,6 +82,15 @@ export class VaultAPI {
         params: { keys: keys.join(",") },
       },
     );
+    if (
+      response === null ||
+      typeof response !== "object" ||
+      Array.isArray(response) ||
+      !Object.values(response).every((value) => typeof value === "string")
+    ) {
+      throw new VaultResponseError();
+    }
+    return response;
   }
 
   /**
@@ -90,6 +115,13 @@ export class VaultAPI {
           url: `/v2/secrets/${encodeURIComponent(ref)}/${encodeURIComponent(key)}`,
         },
       );
+      if (
+        response === null ||
+        typeof response !== "object" ||
+        typeof response.value !== "string"
+      ) {
+        throw new VaultResponseError();
+      }
       return response.value;
     } catch (error) {
       options?.signal?.throwIfAborted();
