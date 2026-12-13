@@ -1,6 +1,6 @@
 {
   "name": "@sapiom/sandbox",
-  "version": "0.8.11",
+  "version": "0.8.12",
   "description": "Sandbox environment management for Sapiom SDK",
   "repository": {
     "type": "git",

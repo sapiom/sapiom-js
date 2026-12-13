@@ -1,6 +1,6 @@
 {
   "name": "@sapiom/browser-pay",
-  "version": "0.10.2",
+  "version": "0.11.0",
   "description": "Browser Pay for Sapiom Pay. Pause a placeholder card request over CDP and relay it.",
   "keywords": [
     "sapiom",
