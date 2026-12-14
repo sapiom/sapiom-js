@@ -57,6 +57,17 @@ describe("Wix handler", () => {
       }),
     ).toBeUndefined();
   });
+  it.each(["{broken", "[]", "x".repeat(65537)])(
+    "holds a malformed owned continuation",
+    async (body) => {
+      expect(
+        await wixHandler.recognise(
+          { ...request("https://merchant.example" + WIX_DETAILS_PATH), body },
+          ports,
+        ),
+      ).toBeDefined();
+    },
+  );
   it.each([
     "https://merchant.example/unrelated",
     "http://merchant.example" + WIX_DETAILS_PATH,

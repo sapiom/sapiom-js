@@ -12,8 +12,7 @@ export const wixHandler: PspHandler = {
     if (ports.profileSelected?.("wix", "live") !== true) return undefined;
     if (
       request.method.toUpperCase() !== "POST" ||
-      !["XHR", "Fetch"].includes(request.resourceType ?? "") ||
-      request.body.length > 65536
+      !["XHR", "Fetch"].includes(request.resourceType ?? "")
     )
       return undefined;
     const url = new URL(request.url);
@@ -24,7 +23,9 @@ export const wixHandler: PspHandler = {
       !url.search &&
       !url.hash &&
       ports.profileRelayed?.("wix") === true;
-    if (!initial && !continuation) return undefined;
+    // Once tokenized, malformed bodies must reach authoritative refusal rather than escape.
+    if (continuation) return { environment: "live", forwardHeaders: "request" };
+    if (!initial || request.body.length > 65536) return undefined;
     let body: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(request.body);
@@ -44,8 +45,6 @@ export const wixHandler: PspHandler = {
       )
         return undefined;
     }
-    // The backend binds tokens and exact merchant origin to the sealed initial response.
-    // Hold malformed continuations too: they must not escape after an owned tokenization.
     return { environment: "live", forwardHeaders: "request" };
   },
 };
