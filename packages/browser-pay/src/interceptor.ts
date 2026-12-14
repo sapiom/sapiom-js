@@ -32,6 +32,7 @@ import {
   type HeldPlaceholder,
 } from "./detect.js";
 import { recognisePsp } from "./handler-registry.js";
+import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
@@ -552,6 +553,7 @@ class PaymentInterceptor {
   private readonly relayFlights = new Map<string, Flight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
+  private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -791,6 +793,7 @@ class PaymentInterceptor {
       if (watch.sessionId === sessionId) this.adyenDetailsWatches.delete(key);
     }
     this.adyenAwaiting3ds.delete(sessionId);
+    this.relayedProfiles.delete(sessionId);
   }
 
   private onTargetInfoChanged(event: CdpEvent): void {
@@ -1307,6 +1310,9 @@ class PaymentInterceptor {
 
   private handlerPorts(sessionId: string): HandlerPorts {
     return {
+      profileRelayed: (profileId) =>
+        this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
+        true,
       frameInSession: async (frameId) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
@@ -1531,10 +1537,14 @@ class PaymentInterceptor {
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
     } else if (handler.kind === "matched") {
       route = { profileId: handler.profileId };
-      const names = new Set(
-        handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
-      );
-      forwarded = (name) => names.has(name);
+      if (handler.recognised.forwardHeaders === "request") {
+        forwarded = genericHeader;
+      } else {
+        const names = new Set(
+          handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
+        );
+        forwarded = (name) => names.has(name);
+      }
     } else if (this.options.profileId) {
       route = { profileId: this.options.profileId };
     } else {
@@ -1589,6 +1599,18 @@ class PaymentInterceptor {
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
       keys.add(idempotencyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
+    }
+    if (
+      handler.kind === "matched" &&
+      handler.profileId === "wix" &&
+      request.url === WIX_TOKENIZE_URL &&
+      decision.action === "relayed" &&
+      decision.response.status === 200
+    ) {
+      // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
+      const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
+      profiles.add("wix");
+      this.relayedProfiles.set(page, profiles);
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause

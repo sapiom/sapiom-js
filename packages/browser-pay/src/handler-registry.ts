@@ -1,5 +1,6 @@
 import { cardConnectHandler } from "./cardconnect-handler.js";
 import { cloverHandler } from "./clover-handler.js";
+import { wixHandler } from "./wix-handler.js";
 import type {
   HandlerPorts,
   HeldRequest,
@@ -10,6 +11,7 @@ import type {
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
+  wixHandler,
 ];
 export type HandlerMatch =
   | { kind: "none" }
