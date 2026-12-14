@@ -39,7 +39,8 @@ export const wixHandler: PspHandler = {
       if (
         typeof card?.number !== "string" ||
         !request.placeholderDigits ||
-        card.number.replace(/[\s-]/g, "") !== request.placeholderDigits
+        card.number.replace(/[\s-]/g, "") !==
+          request.placeholderDigits.replace(/[\s-]/g, "")
       )
         return undefined;
     }

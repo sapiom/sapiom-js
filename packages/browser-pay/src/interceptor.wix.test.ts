@@ -44,7 +44,11 @@ function continuation() {
     },
   });
 }
-async function fixture(selected = true, firstAnswer = tokenAnswer) {
+async function fixture(
+  selected = true,
+  firstAnswer = tokenAnswer,
+  configuredNumber = number,
+) {
   const calls: RelayRequest[] = [];
   const events: InterceptorEvent[] = [];
   const stub = await startCdpStub((command) => {
@@ -61,7 +65,7 @@ async function fixture(selected = true, firstAnswer = tokenAnswer) {
   });
   const handle = await attachInterceptor(stub.url, {
     placeholder: {
-      number,
+      number: configuredNumber,
       injectionRef: "00000000-0000-4000-8000-000000000003",
     },
     processorProfiles: selected
@@ -150,34 +154,37 @@ async function fixture(selected = true, firstAnswer = tokenAnswer) {
 }
 
 describe("Wix tokenization and token-only continuation interception", () => {
-  it("relays both steps with one profile and injection, retaining merchant cookies and CSRF headers", async () => {
-    const f = await fixture();
-    try {
-      f.pause("tokenize", WIX_TOKENIZE_URL, initial);
-      await f.done("tokenize");
-      const next = continuation();
-      expect(next).not.toContain(number);
-      f.pause("details", origin + WIX_DETAILS_PATH, next);
-      await f.done("details");
-      expect(f.calls).toHaveLength(2);
-      expect(f.calls.map((c) => c.profileId)).toEqual(["wix", "wix"]);
-      expect(f.calls[1].injectionRef).toBe(f.calls[0].injectionRef);
-      expect(f.calls[1].request.headers).toMatchObject({
-        cookie: "session=synthetic",
-        "x-wix-client-artifact-id": "fixture",
-      });
-      expect(f.calls[1].request.body).toBe(next);
-      expect(
-        f.stub.commands.filter(
-          (c) =>
-            c.method === "Fetch.continueRequest" &&
-            c.params.requestId === "details",
-        ),
-      ).toHaveLength(0);
-    } finally {
-      await f.close();
-    }
-  });
+  it.each([number, "4242 4242 4242 4242", "4242-4242-4242-4242"])(
+    "relays both steps with formatted placeholder %s, retaining merchant headers",
+    async (configuredNumber) => {
+      const f = await fixture(true, tokenAnswer, configuredNumber);
+      try {
+        f.pause("tokenize", WIX_TOKENIZE_URL, initial);
+        await f.done("tokenize");
+        const next = continuation();
+        expect(next).not.toContain(number);
+        f.pause("details", origin + WIX_DETAILS_PATH, next);
+        await f.done("details");
+        expect(f.calls).toHaveLength(2);
+        expect(f.calls.map((c) => c.profileId)).toEqual(["wix", "wix"]);
+        expect(f.calls[1].injectionRef).toBe(f.calls[0].injectionRef);
+        expect(f.calls[1].request.headers).toMatchObject({
+          cookie: "session=synthetic",
+          "x-wix-client-artifact-id": "fixture",
+        });
+        expect(f.calls[1].request.body).toBe(next);
+        expect(
+          f.stub.commands.filter(
+            (c) =>
+              c.method === "Fetch.continueRequest" &&
+              c.params.requestId === "details",
+          ),
+        ).toHaveLength(0);
+      } finally {
+        await f.close();
+      }
+    },
+  );
   it("does not treat another tab or an unarmed page as this checkout's continuation", async () => {
     const f = await fixture();
     try {
