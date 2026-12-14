@@ -1,6 +1,7 @@
 import { wixHandler, WIX_DETAILS_PATH, WIX_TOKENIZE_URL } from "./wix-handler";
 import type { HandlerPorts, HeldRequest } from "./psp-handler";
 const ports: HandlerPorts = {
+  profileSelected: () => true,
   frameInSession: async () => true,
   placeholderOrigin: async () => undefined,
   profileRelayed: () => true,
@@ -17,6 +18,14 @@ const request = (url = WIX_TOKENIZE_URL): HeldRequest => ({
   resourceType: "XHR",
 });
 describe("Wix handler", () => {
+  it("leaves the generic route intact unless explicitly selected", async () => {
+    expect(
+      await wixHandler.recognise(request(), {
+        ...ports,
+        profileSelected: () => false,
+      }),
+    ).toBeUndefined();
+  });
   it("recognizes only its held initial PAN and preserves merchant session headers", async () => {
     expect(await wixHandler.recognise(request(), ports)).toEqual({
       environment: "live",

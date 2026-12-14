@@ -303,6 +303,6 @@ Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric 
 
 ### Wix tokenization continuations
 
-With a backend that supports the `wix` profile, select `processorProfiles: [{ profileId: "wix", environment: "live" }]`. The handler recognizes the held PAN at Wix's cashier tokenization endpoint and then intercepts token-only `/_api/payment-services-web/payments/v2/payment-details` requests from that same page. Both steps use the original injection and profile; ordinary unrelated requests and other tabs are unaffected. The existing request header policy retains merchant cookies and CSRF headers.
+Omitted selection keeps the existing generic/plaintext route. With a backend that supports the `wix` profile, select `processorProfiles: [{ profileId: "wix", environment: "live" }]`. The handler recognizes the held PAN at Wix's cashier tokenization endpoint and then intercepts token-only `/_api/payment-services-web/payments/v2/payment-details` requests from that same page. Both steps use the original injection and profile; ordinary unrelated requests and other tabs are unaffected. The existing request header policy retains merchant cookies and CSRF headers.
 
 The backend binds both opaque tokens to the initial sealed response and the exact authorized merchant before replacing only expiry inside the vault. Real card expiry stays out of the browser. Continuations require the existing repeat-send window and limits; response delivery alone does not confirm an order. Deploy backend support before opting in; refusal has no generic fallback.

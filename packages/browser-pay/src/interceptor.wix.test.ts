@@ -218,7 +218,10 @@ describe("Wix tokenization and token-only continuation interception", () => {
         await f.done("tokenize");
         f.pause("details", origin + WIX_DETAILS_PATH, continuation());
         await f.done("details");
-        expect(f.calls).toHaveLength(kind === "disabled" ? 0 : 1);
+        expect(f.calls).toHaveLength(1);
+        expect(f.calls[0].profileId).toBe(
+          kind === "disabled" ? undefined : "wix",
+        );
       } finally {
         await f.close();
       }

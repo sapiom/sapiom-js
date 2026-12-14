@@ -8,6 +8,8 @@ export const WIX_DETAILS_PATH =
 export const wixHandler: PspHandler = {
   profileId: "wix",
   async recognise(request, ports) {
+    // Unselected callers retain their existing plaintext/generic route.
+    if (ports.profileSelected?.("wix", "live") !== true) return undefined;
     if (
       request.method.toUpperCase() !== "POST" ||
       !["XHR", "Fetch"].includes(request.resourceType ?? "") ||

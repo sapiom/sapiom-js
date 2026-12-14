@@ -1310,6 +1310,8 @@ class PaymentInterceptor {
 
   private handlerPorts(sessionId: string): HandlerPorts {
     return {
+      profileSelected: (profileId, environment) =>
+        this.processorSelected(profileId, environment),
       profileRelayed: (profileId) =>
         this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
