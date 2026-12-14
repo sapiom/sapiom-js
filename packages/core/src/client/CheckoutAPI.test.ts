@@ -269,6 +269,36 @@ describe("managed checkouts", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it.each([307, 409, 503])(
+    "preserves HTTP %i when the refusal body cannot be read",
+    async (status) => {
+      const { checkouts, send } = setup();
+      const response = json({}, status);
+      jest
+        .spyOn(response, "json")
+        .mockRejectedValue(new TypeError("lost body"));
+      send.mockResolvedValueOnce(response);
+      const result = checkouts.cancel(checkoutId);
+      await expect(result).rejects.toBeInstanceOf(CheckoutHttpError);
+      await expect(result).rejects.toMatchObject({
+        status,
+        message: `Checkout request failed with status ${status}`,
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps a truncated 202 as a read failure without repeating create", async () => {
+    const { checkouts, send } = setup();
+    const response = json({}, 202);
+    jest.spyOn(response, "json").mockRejectedValue(new TypeError("lost body"));
+    send.mockResolvedValueOnce(response);
+    const result = checkouts.create(input);
+    await expect(result).rejects.toBeInstanceOf(TypeError);
+    await expect(result).rejects.toMatchObject({ status: 202 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     {
       status: "quoted",

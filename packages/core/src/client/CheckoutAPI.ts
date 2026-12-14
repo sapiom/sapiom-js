@@ -4,6 +4,7 @@ import type {
   CreateCheckoutRequest,
 } from "../types/checkout.js";
 import {
+  HttpBodyError,
   HttpResponseError,
   type HttpClient,
   type HttpRequestConfig,
@@ -150,6 +151,10 @@ export class CheckoutAPI {
     } catch (error) {
       if (error instanceof HttpResponseError) {
         throw new CheckoutHttpError(error.status, error.body);
+      }
+      // A lost 2xx response body can follow a committed write.
+      if (error instanceof HttpBodyError && error.status >= 300) {
+        throw new CheckoutHttpError(error.status, {});
       }
       // Native JSON parse errors can include a snippet of a private response.
       if (isRecord(error) && error.name === "SyntaxError")
