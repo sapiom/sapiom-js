@@ -200,10 +200,11 @@ async function readOrder(checkoutId: string) {
 }
 ```
 
-Each item takes either a product `url` or a `merchantItemId`. The USD limit
-includes tax and shipping. Funding can reference a saved `paymentMethodId`
+Include 1–64 items, each with either a product `url` or a `merchantItemId`.
+The USD limit includes tax and shipping. Funding can reference a saved `paymentMethodId`
 or use `source: "external_card"` with an optional `paymentCardId`. Never send
-raw card details.
+raw card details. Keep personal data and secrets out of `metadata`, which
+anyone who can read the checkout can see.
 
 All three methods return a `CheckoutResponse` from the REST `data` field.
 Creation is asynchronous (HTTP 202). Save `checkout.id` for subsequent calls.

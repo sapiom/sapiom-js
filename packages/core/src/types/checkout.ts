@@ -108,9 +108,10 @@ export type CheckoutOrder =
       id: string | null;
       label: string | null;
       permalinkUrl: string | null;
-      links: Array<{ type: string; url: string; title?: string }>;
+      /** Managed checkout returns the confirmation URL separately. */
+      links: [];
     }
-  | { outcome: "not_confirmed" | "unknown" };
+  | { outcome: "unknown" };
 
 /** The unwrapped checkout. Buyer, address and funding are omitted on reads. */
 export interface CheckoutResponse extends CheckoutTerms {

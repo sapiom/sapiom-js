@@ -178,10 +178,26 @@ describe("managed checkouts", () => {
       expect(init?.body).toBeUndefined();
       const headers = new Headers(init?.headers);
       expect(headers.get("x-api-key")).toBe("rotated");
+      expect(headers.has("Sapiom-Scope")).toBe(false);
       expect(headers.has("x-sapiom-api-key")).toBe(false);
       expect(headers.has("Idempotency-Key")).toBe(false);
       expect(headers.has("X-Idempotency-Key")).toBe(false);
     }
+  });
+
+  it("preserves a configured Sapiom-Scope on reads", async () => {
+    const { send } = setup();
+    const scope = "tenant:0190c0de-0000-7000-8000-000000000003";
+    const client = new SapiomClient({
+      apiKey: "fixture",
+      baseURL: "https://api.example",
+      headers: { "Sapiom-Scope": scope },
+    });
+    send.mockResolvedValueOnce(json({ data: building }));
+    await client.checkouts.get(checkoutId);
+    const headers = new Headers(send.mock.calls[0][1]?.headers);
+    expect(headers.get("Sapiom-Scope")).toBe(scope);
+    expect(headers.get("x-api-key")).toBe("fixture");
   });
 
   it.each([
@@ -318,7 +334,7 @@ describe("managed checkouts", () => {
       id: "order-1",
       label: "#1001",
       permalinkUrl: "https://shop.example/orders/1",
-      links: [{ type: "refund_policy", url: "https://shop.example/refund" }],
+      links: [],
     },
     {
       outcome: "confirmed",
@@ -426,6 +442,25 @@ describe("managed checkouts", () => {
     });
   });
 
+  it.each(["payment_refused", "checkout_expired"])(
+    "returns %s on reads and never treats it as cancellation",
+    async (reason) => {
+      const { checkouts, send } = setup();
+      const view: CheckoutResponse = {
+        ...canceled,
+        nextAction: { ...canceled.nextAction, reason, message: "Closed." },
+      };
+      send
+        .mockResolvedValueOnce(json({ data: view }))
+        .mockResolvedValueOnce(json({ data: view }));
+      await expect(checkouts.get(checkoutId)).resolves.toEqual(view);
+      await expect(checkouts.cancel(checkoutId)).rejects.toThrow(
+        "Checkout cancellation was not confirmed",
+      );
+      expect(send).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([
     { data: { ...canceled, id: transactionId } },
     { data: { ...canceled, status: "denied" } },
@@ -433,13 +468,13 @@ describe("managed checkouts", () => {
     {
       data: {
         ...canceled,
-        nextAction: { ...canceled.nextAction, actor: "buyer" },
+        nextAction: { ...canceled.nextAction, message: null },
       },
     },
     {
       data: {
         ...canceled,
-        nextAction: { ...canceled.nextAction, reason: "checkout_expired" },
+        nextAction: { ...canceled.nextAction, actor: "buyer" },
       },
     },
     { data: building },

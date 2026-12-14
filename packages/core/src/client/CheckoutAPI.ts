@@ -164,6 +164,8 @@ export class CheckoutAPI {
       typeof checkout.status !== "string" ||
       typeof checkout.nextAction?.type !== "string" ||
       typeof checkout.nextAction.actor !== "string" ||
+      (checkout.nextAction.type === "closed" &&
+        typeof checkout.nextAction.message !== "string") ||
       typeof checkout.merchant?.origin !== "string" ||
       !Array.isArray(checkout.lineItems) ||
       typeof checkout.limits?.maxTotal?.amount !== "string" ||
