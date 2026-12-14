@@ -23,11 +23,16 @@ export interface HeldRequest {
   readonly placeholderDigits?: string;
 }
 export interface HandlerPorts {
+  profileSelected?(
+    profileId: string,
+    environment: ProcessorEnvironment,
+  ): boolean;
+  profileRelayed?(profileId: string): boolean;
   frameInSession(frameId: string): Promise<boolean>;
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
   readonly environment: ProcessorEnvironment;
-  readonly forwardHeaders: readonly string[];
+  readonly forwardHeaders: readonly string[] | "request";
   readonly origin?: string;
 }

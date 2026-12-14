@@ -300,3 +300,9 @@ Set `requestCorrelation: true` on `attachInterceptor` to attach a local numeric 
 ### Selecting registered processors
 
 `processorProfiles: [{ profileId: "cardconnect", environment: "test" }]` selects caller-known released processor/environment pairs. Environments are `test` or `live`. Omitted/empty selection enables no new registered processors. This setting is copied at attachment and never sent as backend authorization. Ordinary unrelated traffic continues; positively recognized held-placeholder traffic for an unselected environment fails as `unsupported_encrypted_checkout` before relay. Recognition still checks all handlers and refuses ambiguity. There is no fallback after relay refusal or uncertainty. The existing `profileId` route override and generic/Adyen behavior are independent.
+
+### Wix tokenization continuations
+
+Omitted selection keeps the existing generic/plaintext route. With a backend that supports the `wix` profile, select `processorProfiles: [{ profileId: "wix", environment: "live" }]`. The handler recognizes the held PAN at Wix's cashier tokenization endpoint and then intercepts token-only `/_api/payment-services-web/payments/v2/payment-details` requests from that same page. Both steps use the original injection and profile; ordinary unrelated requests and other tabs are unaffected. The existing request header policy retains merchant cookies and CSRF headers.
+
+The backend binds both opaque tokens to the initial sealed response and the exact authorized merchant before replacing only expiry inside the vault. Real card expiry stays out of the browser. Continuations require the existing repeat-send window and limits; response delivery alone does not confirm an order. Deploy backend support before opting in; refusal has no generic fallback.
