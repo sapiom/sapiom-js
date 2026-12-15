@@ -74,7 +74,11 @@ const CHECK_VOCABULARY = (
 /** Whole words those patterns match, which their fragments alone would not keep ("VAT included"). */
 const MATCHED_WORDS = (
   "accepts birthdate cashapp center centre coupon cryptocurrency day giftcards giftwrap included " +
-  "includes including inclusive mail message msg paying regularly return safeweb shop taxes trustedshops"
+  "includes including inclusive mail message msg paying regularly return safeweb shop taxes trustedshops " +
+  // Spellings a check pattern matches whole: `licen[cs]e`, `authori[sz]ed`, `log ?out`, `non-?refundable`.
+  "license authorised authorized autorenew nonrefundable dont instruction onetime cardpin driverlicence " +
+  "driverlicense driverslicence driverslicense helpcenter helpcentre logout netbanking pincode postcode " +
+  "signout trustedshop"
 )
   .trim()
   .split(" ");
@@ -103,6 +107,12 @@ describe("PAGE_SNAPSHOT_SCRIPT word list (the backend checks' contract)", () => 
       ...EXAMPLE_WORDS,
     ]);
     expect([...WORDS].filter((word) => !read.has(word))).toEqual([]);
+  });
+
+  it("keeps a US driver's license ask readable for the checks", () => {
+    expect(onlyWords("Driver's license number")).toBe(
+      "Driver's license number",
+    );
   });
 
   it("masks buyer names and addresses while keeping the checks' vocabulary", () => {

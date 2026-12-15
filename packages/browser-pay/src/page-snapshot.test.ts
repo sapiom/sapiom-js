@@ -68,6 +68,15 @@ describe("withBareUrls", () => {
     expect(bareUrl("https://shop.example/cart/2")).toBe(
       "https://shop.example/cart/2",
     );
+    // A package's version is no email: the checks tell a known library from a skimmer by its name.
+    for (const script of [
+      "https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.min.js",
+      "https://unpkg.com/@popperjs/core@2/dist/umd/popper.min.js",
+      "https://unpkg.com/swiper@11/swiper-bundle.min.js",
+      "https://cdn.jsdelivr.net/gh/owner/repo@main/s.js",
+    ]) {
+      expect(bareUrl(script)).toBe(script);
+    }
     expect(bareUrl("not a url")).toBe("");
     const bare = withBareUrls({
       ...page([]),
