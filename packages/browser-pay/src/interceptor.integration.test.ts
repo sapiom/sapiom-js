@@ -547,6 +547,44 @@ if (!chromeBin) {
       expect(JSON.stringify(events)).not.toContain(PLACEHOLDER.number);
     }, 60_000);
 
+    it("reuses the relay key when the frame repeats a POST after a lost response", async () => {
+      let loseReply = true;
+      const { calls, result } = await drive(
+        stubPaymentRelay(() => {
+          // A plain error reaches the frame instead of triggering an SDK poll.
+          if (loseReply) {
+            loseReply = false;
+            throw new Error("relay response lost");
+          }
+          return {
+            outcome: "relayed",
+            response: { status: 200, headers: {}, body: "recovered" },
+          };
+        }),
+        // The frame awaits the first POST before starting the identical second one.
+        { ping: PING, mismatch: CARD, card: CARD },
+      );
+
+      expect(result).toMatchObject({
+        mismatch: { error: "TypeError" },
+        card: { status: 200, text: "recovered" },
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[0].idempotencyKey).toHaveLength(64);
+      expect(calls[1].idempotencyKey).toBe(calls[0].idempotencyKey);
+      for (const call of calls) {
+        expect(call).toMatchObject({
+          injectionRef: PLACEHOLDER.injectionRef,
+          request: {
+            method: "POST",
+            url: `http://127.0.0.1:${card.port}/sessions`,
+            body: CARD,
+          },
+        });
+      }
+      expect(hits.filter((hit) => hit.path === "/sessions")).toEqual([]);
+    }, 60_000);
+
     it("fails a relay that does not finish before the timeout", async () => {
       const { events, result } = await drive(
         stubPaymentRelay(
