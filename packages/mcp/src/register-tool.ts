@@ -7,7 +7,7 @@ import type {
   ToolCallback,
 } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { ZodRawShape } from "zod";
+import { z, type ZodRawShape } from "zod";
 
 import { getAnalytics } from "./analytics.js";
 
@@ -30,12 +30,15 @@ export interface RegisterToolOptions {
 }
 
 /**
- * Register one MCP tool. Wire-identical to calling
- * `server.tool(name, description, schema, handler)` directly, plus one
- * `tool.call` analytics event per invocation.
+ * Register one MCP tool, plus one `tool.call` analytics event per invocation.
  *
- * A zero-argument tool passes `{}` as `schema`: the SDK accepts it as an
- * empty ZodRawShape, and the handler just ignores its (empty) `args`. This is
+ * The tool's input is `schema` as a strict object: `tools/list` advertises
+ * `additionalProperties: false`, and a call carrying an argument `schema` does
+ * not name fails validation before the handler runs. A misspelled or stale
+ * argument is an error the caller sees, never a value silently dropped.
+ *
+ * A zero-argument tool passes `{}` as `schema`, which accepts only an empty
+ * argument object, and the handler just ignores its (empty) `args`. This is
  * the pre-existing convention of the direct `server.tool` call sites this
  * seam replaced, preserved as-is; no schema-less overload is needed.
  */
@@ -48,6 +51,7 @@ export function registerTool<Args extends ZodRawShape>(
   options: RegisterToolOptions = {},
 ): void {
   const mode = options.telemetryArgs ?? "full";
+  const inputSchema = z.strictObject(schema);
   const wrapped = (async (args: unknown, extra: unknown) => {
     const startedAt = performance.now();
     try {
@@ -61,9 +65,13 @@ export function registerTool<Args extends ZodRawShape>(
       });
       throw error;
     }
-  }) as unknown as ToolCallback<Args>;
+  }) as unknown as ToolCallback<typeof inputSchema>;
 
-  server.tool(name, description, schema, wrapped);
+  server.registerTool<ZodRawShape, typeof inputSchema>(
+    name,
+    { description, inputSchema },
+    wrapped,
+  );
 }
 
 interface CallOutcome {

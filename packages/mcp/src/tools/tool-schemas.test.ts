@@ -2,6 +2,10 @@
  * The JSON Schemas MCP clients see for tools built from zod shapes. The SDK
  * converts a shape at `tools/list` time, so this pins the fields clients rely on
  * (properties, required, types) whatever zod version produces them.
+ *
+ * Every tool's input is strict: it advertises `additionalProperties: false`, and
+ * a call with an argument the tool does not declare is refused before the
+ * handler runs.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,8 +18,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import type { ResolvedEnvironment } from "../credentials.js";
 import { register as registerAgents } from "./agents.js";
+import { register as registerAppManage } from "./app-manage.js";
+import { register as registerAppPublish } from "./app-publish.js";
+import { register as registerAuthenticate } from "./authenticate.js";
 import { register as registerFeedback } from "./feedback.js";
+import { register as registerMap } from "./map.js";
 import { register as registerSandbox } from "./sandbox.js";
+import { register as registerStatus } from "./status.js";
 
 // Signed out: a tool that passes argument validation answers NOT_AUTHENTICATED.
 vi.mock("../credentials.js", () => ({
@@ -36,11 +45,17 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
 });
 
+/** Registers every tool module, as `server.ts` does. */
 async function connect(): Promise<Client> {
   const server = new McpServer({ name: "sapiom-dev", version: "0.0.0" });
-  registerSandbox(server, env);
-  registerFeedback(server, env);
+  registerAuthenticate(server, env);
+  registerStatus(server, env);
   registerAgents(server, env);
+  registerSandbox(server, env);
+  registerAppPublish(server, env);
+  registerAppManage(server, env);
+  registerFeedback(server, env);
+  registerMap(server, env);
   const client = new Client({ name: "test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
@@ -130,5 +145,49 @@ describe("tool input schemas over tools/list", () => {
     });
     const text = (result.content as Array<{ text: string }>)[0]!.text;
     expect(JSON.parse(text).error.code).toBe("NOT_AUTHENTICATED");
+  });
+  it("advertises additionalProperties: false on every tool", async () => {
+    const { tools } = await (await connect()).listTools();
+
+    expect(tools.length).toBeGreaterThan(20);
+    const open = tools
+      .filter((tool) => tool.inputSchema.additionalProperties !== false)
+      .map((tool) => tool.name);
+    expect(open).toEqual([]);
+  });
+
+  it("refuses an undeclared argument instead of dropping it", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "mcp-tool-schemas-"));
+    temps.push(dir);
+    const client = await connect();
+
+    // A tool registered through registerTool: without the extra key this call
+    // reaches the handler and answers NOT_AUTHENTICATED.
+    const emit = await client.callTool({
+      name: "sapiom_dev_agents_emit_event",
+      arguments: { type: "heartbeat.tick", payloads: {} },
+    });
+    expect(emit.isError).toBe(true);
+    const emitText = (emit.content as Array<{ text: string }>)[0]!.text;
+    expect(emitText).toContain("payloads");
+    expect(emitText).not.toContain("NOT_AUTHENTICATED");
+
+    // A sandbox tool, registered directly: a misspelled `port` must not write
+    // a config without it.
+    const configure = await client.callTool({
+      name: "sapiom_dev_sandbox_configure",
+      arguments: {
+        dir,
+        name: "web",
+        source: { kind: "upload" },
+        start: "node server.js",
+        port: 3000,
+        prot: 3000,
+      },
+    });
+    expect(configure.isError).toBe(true);
+    expect((configure.content as Array<{ text: string }>)[0]!.text).toContain(
+      "prot",
+    );
   });
 });
