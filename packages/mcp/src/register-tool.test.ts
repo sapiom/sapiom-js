@@ -19,14 +19,18 @@ function createMockServer(): {
 } {
   const registrations: CapturedRegistration[] = [];
   const server = {
-    tool: vi.fn(
+    registerTool: vi.fn(
       (
         name: string,
-        description: string,
-        schema: unknown,
+        config: { description: string; inputSchema: unknown },
         handler: CapturedRegistration["handler"],
       ) => {
-        registrations.push({ name, description, schema, handler });
+        registrations.push({
+          name,
+          description: config.description,
+          schema: config.inputSchema,
+          handler,
+        });
       },
     ),
   } as unknown as McpServer;
@@ -34,7 +38,7 @@ function createMockServer(): {
 }
 
 describe("registerTool pass-through", () => {
-  it("forwards name, description, and schema to server.tool verbatim", () => {
+  it("forwards name and description, and registers the shape as a strict object", () => {
     const { server, registrations } = createMockServer();
     const schema = { dir: z.string() };
 
@@ -45,7 +49,10 @@ describe("registerTool pass-through", () => {
     expect(registrations).toHaveLength(1);
     expect(registrations[0].name).toBe("tool_a");
     expect(registrations[0].description).toBe("does a thing");
-    expect(registrations[0].schema).toBe(schema);
+    const input = registrations[0].schema as z.ZodObject;
+    expect(input.shape.dir).toBe(schema.dir);
+    expect(input.safeParse({ dir: "." }).success).toBe(true);
+    expect(input.safeParse({ dir: ".", dri: "." }).success).toBe(false);
   });
 
   it("invokes the handler with the same args and extra, and returns its result unchanged", async () => {
