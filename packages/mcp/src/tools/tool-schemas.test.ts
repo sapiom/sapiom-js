@@ -78,9 +78,12 @@ describe("tool input schemas over tools/list", () => {
       "tier",
       "ttl",
     ]);
-    expect(schema.required).toEqual(
-      expect.arrayContaining(["name", "source", "start", "port"]),
-    );
+    expect([...(schema.required ?? [])].sort()).toEqual([
+      "name",
+      "port",
+      "source",
+      "start",
+    ]);
     expect(schema.properties.env).toMatchObject({
       type: "object",
       additionalProperties: { type: "string" },
