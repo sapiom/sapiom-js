@@ -75,7 +75,7 @@
     "node-pty": "^1.1.0",
     "open": "^10.1.0",
     "typescript": "~5.9.3",
-    "ws": "^8.18.0",
+    "ws": "^8.23.0",
     "zod": "^3.25.0",
     "@sapiom/agent-map": "workspace:^"
   },
