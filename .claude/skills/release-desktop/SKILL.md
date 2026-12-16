@@ -85,7 +85,7 @@ only: `prepare` fails on any other branch, because the signing secrets live in t
    ```bash
    git checkout main && git pull
    v=$(node -p "require('./packages/harness-desktop/package.json').version")   # e.g. 0.2.4
-   git tag "v$v"                          # for a beta, set the version to x.y.z-beta.N first: packages/harness-desktop/AGENTS.md, "Cutting a beta"
+   git tag "v$v"                          # final releases only; for a beta, follow "Cutting a beta" in packages/harness-desktop/AGENTS.md and skip this block
    git push origin "v$v"
    ```
    From a worktree (don't touch the user's main checkout), the equivalent is

@@ -29,7 +29,7 @@ import { z } from "zod/v4";
  *              (no_child_ran_today, cooldown_due, stale_no_result).
  *   - assess   hands the situations to a model that may ONLY pick from a fixed
  *              allow-list of "plays"; the JSON is re-validated against that list.
- *   - actuate  executes the plan deterministically behind six guardrails
+ *   - actuate  executes the plan deterministically behind the actuate guardrails
  *              (allow-list re-check, escalate-only, only-surfaced-targets,
  *              per-day cooldown, single-open, fan-out cap), launching each member
  *              as a child agent and appending a member.launched row.
