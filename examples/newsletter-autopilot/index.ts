@@ -24,22 +24,19 @@ import { z } from "zod/v4";
  *  (web.search)  (web.scrape)  (llm.run)  (llm.run)  (contentGeneration.images)  (email.send)
  *                                  ▲_______________loop, bounded_______┘
  *
- * This is the fusion of three siblings that used to ship separately —
- * `news-roundup` and `scheduled-research-brief` are retired in favor of this
- * template; fork this one instead:
- *   - `news-roundup` contributed the dedupe/rank-and-narrow discipline,
- *     folded here into `dedupe`, so `write` never drafts off a near-duplicate
- *     story twice.
- *   - `scheduled-research-brief` contributed the honest zero-setup delivery:
- *     with no subscriber list configured, `deliver` still emails a REAL issue
- *     to this agent's own self-provisioned Sapiom-hosted inbox
- *     (`resolveSenderInbox`) rather than reporting a send that never happened.
- *   - `eval-gate` contributed the bounded self-edit loop — `selfEdit` grades
+ * Three disciplines meet in this template:
+ *   - Dedupe/rank-and-narrow, in `dedupe`, so `write` never drafts off a
+ *     near-duplicate story twice.
+ *   - Honest zero-setup delivery: with no subscriber list configured,
+ *     `deliver` still emails a REAL issue to this agent's own
+ *     self-provisioned Sapiom-hosted inbox (`resolveSenderInbox`) rather
+ *     than reporting a send that never happened.
+ *   - The bounded self-edit loop of `eval-gate`: `selfEdit` grades
  *     the draft against a fixed quality bar with a second, chained model call
  *     and sends it back to `write` with the critique, capped at
  *     `MAX_SELF_EDIT_ITERATIONS` attempts so the run always reaches a terminal.
  *
- * Side-effect discipline (copied from `scheduled-research-brief`):
+ * Side-effect discipline:
  *   - `dryRun` gates the real send: it still researches, writes, self-edits,
  *     and generates the header image, then returns the finished issue as a
  *     preview WITHOUT emailing anyone. Pass it to `run_local` to trace the

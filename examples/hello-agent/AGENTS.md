@@ -6,7 +6,7 @@ This project defines exactly one Sapiom agent in `index.ts` — **Hello Agent** 
 
 - An agent is `defineAgent({ entry, steps })`; each step is `defineStep({ name, next, run })`. Keep exactly one `defineAgent(...)` export.
 - **Capabilities come from the types.** When you reach for one, what's available on `ctx.sapiom` is defined by `@sapiom/tools` — read the types / use autocomplete rather than guessing. A wrong capability or method name fails typecheck.
-- To grow this into something real, add a step and declare the transition in the current step's `next` (an undeclared transition is a compile error). The Web Research Digest template is the next step up — one metered capability, an obvious output.
+- To grow this into something real, add a step and declare the transition in the current step's `next` (an undeclared transition is a compile error). The Research Micro-Site template (`research-to-microsite`) is the next one to read — metered capabilities, a bounded revise loop, and an output you can open.
 
 ## Validating
 

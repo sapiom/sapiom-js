@@ -28,7 +28,7 @@ step below touches one, it points at the served section.
 ## 1. Develop
 
 Every template is one directory under `examples/`, named for its `id` (kebab-case, e.g.
-`examples/scheduled-research-brief`). Look at an existing one — `examples/hello-agent` is the
+`examples/research-to-microsite`). Look at an existing one — `examples/hello-agent` is the
 smallest — and copy its shape. A template directory holds:
 
 | File                             | What it is                                                                                            |
@@ -382,8 +382,9 @@ calls a model but says `kind: "compute"` also draws the wrong glyph in the galle
 whichever is actually untrue; don't inflate the label to silence the warning.
 
 One band apart is expected and prints as a `note:`, not a warning. That is where the rubric
-and the scorer legitimately disagree — the scorer can't see a synthesizing capability, so
-`web-research-digest` derives `minimal` while its authored band is `simple`. Leave those alone.
+and the scorer legitimately disagree — the scorer can't see a model that runs behind a
+capability, so `managed-loop-with-mcp` derives `minimal` while its authored band is `simple`.
+Leave those alone.
 
 ### `kind` and `checkpoint` — what each step is
 

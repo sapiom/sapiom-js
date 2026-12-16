@@ -9,7 +9,6 @@ export const ONE_SHOT_LLM_TEMPLATE_IDS = Object.freeze([
   "human-in-the-loop",
   "logged-in-screenshots",
   "meeting-notes-crm",
-  "news-roundup",
   "newsletter-autopilot",
   "nl-db-query-endpoint",
   "pr-review-bot",
@@ -18,7 +17,6 @@ export const ONE_SHOT_LLM_TEMPLATE_IDS = Object.freeze([
   "scene-to-video",
   "scheduled-compliance-audit",
   "scheduled-db-insight-report",
-  "scheduled-research-brief",
   "the-brain",
   "wait-for-webhook",
 ]);
@@ -74,8 +72,7 @@ export function checkLlmCopySurface({ path, source }) {
  * point is that a NEW template cannot reintroduce the pattern, which is how the
  * call surface drifted back before. Applies to every `.ts` file under a
  * template, not just `index.ts`, because the parse has lived in a `lib/` helper
- * (`news-roundup/lib/select.ts`) and a sibling module
- * (`research-to-microsite/critique.ts`) as well.
+ * and a sibling module (`research-to-microsite/critique.ts`) as well.
  *
  * @param path    repository-relative path, for the message
  * @param source  the file's contents
@@ -371,9 +368,9 @@ export function checkOneShotLlmTemplate({
  */
 export function structuredOutputStepsOf(indexSource, siblingSources = []) {
   const steps = new Map();
-  // The tool-name const does not always live in index.ts — `news-roundup`
-  // declares `SELECTION_TOOL` in `lib/select.ts` — so resolve across every
-  // source the template ships.
+  // The tool-name const does not always live in index.ts — `eval-gate`
+  // declares `JUDGE_TOOL` in `judge.ts` — so resolve across every source the
+  // template ships.
   const allSources = [indexSource, ...siblingSources];
   const resolveConst = (identifier) => {
     for (const source of allSources) {

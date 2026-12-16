@@ -52,7 +52,7 @@ import { z } from "zod/v4";
  *     traces the whole graph for free (capabilities stubbed, the real DB query and
  *     the send skipped).
  *
- * Side-effect discipline (copied from `error-triage-digest` / `scheduled-research-brief`):
+ * Side-effect discipline (copied from `error-triage-digest`):
  *   - The real SQL is gated behind `dryRun`: a dry run reports on sample metrics so
  *     the graph traces offline without connecting to a database. The two LLM steps
  *     (`detectAnomalies`, `narrate`) run for real either way — they are the world's
