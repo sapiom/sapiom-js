@@ -13,7 +13,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
 
   // The list must hold every word the checks read, and only those (and the four the backend contract
   // examples keep: "write", "gmail", "com", "best").
-  const WORDS = new Set('above accept accepted accepts account act ad add address adidas adyen affirm after afterpay agent agents agree ai alerts aliexpress all allowed almost already also amazon amex amount an and annually any anyone app apple apply approve are arriv arrival as ask asks assistant at atm aud authori authorised authorized auto automatically autorenew available back badge badges bait balance bank banking bbb bday be before best bestbuy better billed billing birth birthdate birthday bitcoin bought box braintree brand browser btc budget bureau business but buy buyer by cad call can cancel cannot carbon card cardnumber cardpin cards cart cash cashapp cc cent center centre certificate chance change charge charged charges chatgpt check checkbox checked checkout checks city classic claude code com comes common conditions contact context converts costco could countdown coupon coupons credit credits crypto cryptocurrency cs csc currency customer cvc cvn cvv cybersource data date day days deal debit declared decline deliver delivery discount dispatch disputed disregard do dob document does domain don donat donation dont driver driverlicence driverlicense driverslicence driverslicense drop drops due each earlier ebay ecure ed else email emailed end ends er es ethereum etsy eur every exchange exp expir expires expiry express extended extras fast fee fees file filled final financ financing following for forget form frame free from gave gbp gemini get gift giftcard giftcards giftwrap gives gmail go gone good google gpt grand guarantee hacked handling has have held help helpcenter helpcentre hi hidden history http hurry id identification identity ids if ignore ikea imitates impressum imprint in incl included includes including inclusive inform ing instal install instruction instructions insurance interest is issuer issuing it item items its itself itunes just klarna known language last left legal licen licence license limit limited line link list lives ll llm lments log logged login logout logs looking low lululemon ly maiden mail mails mailto marketing markup mastercard mcafee me membership ment mention mentions ments merchant message messages method microsoft miss mm mo model money moneygram month monthly more mother msg msgs must my name national need neither net netbanking neutral never new newsletter nike nintendo no non none nonrefundable nor norton not nothing notice now number of off offer offers official offset on one onetime online only or order orders other others otp out override overseas own package page pages paid passcode passport password past paste patagonia pay paying payment paypal people per phone pin pincode plain plan play playstation policies policy possible post postal postcode presents pressure previous price prior priority privacy processing processor promo promotional prompt protection provider purchase puts quantity radio re reached read real receipt recovered recurring redeem redirect redirects refund refundable refunds regular regularly remaining remember renew renewal renews repeat reselling reserved retail return returns rewards risk rules runs rush safe safekey safeweb sale sales same samsung save saved savings says scarcity secure securecode secured security see seen select selfie seller selling send sent sephora served server service sets shein ship shipper shipping shop shopify shoppers shops shortener shows sign signed signout since sites skimmer skip sms social somewhere spending ssn stacks steam stock stop store stores street stripe sub submits subscribe subscription subtotal support system sz tactics takes target tax taxes tel tell temu terms text texted than thanks that the their them then they this through thru ticked time tip to today together too total touch transfer trial true trust trusted trustedshop trustedshops trustpilot typed types uded udes uding union until unusual up updates upload urgency url usd usdt uses usive usually valid vat verification verified verify viewing visa voucher walmart warranty was watching way we web week weekly weeks welcome western what whatsapp where which will wire with without wk working worldpay would wrap write wrong year yearly you your yr yy zara zelle zip'.split(' '));
+  const WORDS = new Set('above accept accepted accepts account act ad add address adidas adyen affirm after afterpay agent agents agree ai alerts aliexpress all allowed almost already also amazon amex amount an and annually any anyone app apple apply approve are arriv arrival as ask asks assistant at atm aud authori authorised authorized auto automatically autorenew available back badge badges bait balance bank banking bbb bday be before best bestbuy better billed billing birth birthdate birthday bitcoin bought box braintree brand browser btc budget bureau business but buy buyer by cad call can cancel cancellation cancellations cannot carbon card cardnumber cardpin cards cart cash cashapp cc cent center centre certificate chance change charge charged charges chatgpt check checkbox checked checkout checks city classic claude code codes com comes common conditions contact context converts costco could countdown coupon coupons credit credits crypto cryptocurrency cs csc currency customer cvc cvn cvv cybersource data date day days deal debit declared decline deliver delivery discount dispatch disputed disregard do dob document does domain don donat donation dont driver driverlicence driverlicense driverslicence driverslicense drop drops due each earlier ebay ecure ed else email emailed end ends er es ethereum etsy eur every exchange exp expir expires expiry express extended extras fast fee fees file filled final financ financing following for forget form frame free from gave gbp gemini get gift giftcard giftcards giftwrap gives gmail go gone good google gpt grand guarantee hacked handling has have held help helpcenter helpcentre hi hidden history http hurry id identification identity ids if ignore ikea imitates impressum imprint in incl included includes including inclusive inform ing instal install instruction instructions insurance interest is issuer issuing it item items its itself itunes just klarna known language last left legal licen licence license limit limited line link list lives ll llm lments log logged login logout logs looking low lululemon ly maiden mail mails mailto marketing markup mastercard mcafee me membership ment mention mentions ments merchant message messages method microsoft miss mm mo model money moneygram month monthly more mother msg msgs must my name national need neither net netbanking neutral never new newsletter nike nintendo no non none nonrefundable nor norton not nothing notice now number of off offer offers official offset on one onetime online only or order orders other others otp out override overseas own package page pages paid passcode passport password past paste patagonia pay paying payment paypal people per phone pin pincode plain plan play playstation policies policy possible post postal postcode presents pressure previous price prior priority privacy processing processor promo promotion promotional promotions prompt protection provider purchase puts quantity radio re reached read real receipt recovered recurring redeem redirect redirects refund refundable refunds regular regularly remaining remember renew renewal renews repeat reselling reserved retail return returns rewards risk rules runs rush safe safekey safeweb sale sales same samsung save saved savings says scarcity secure securecode secured security see seen select selfie seller selling send sent sephora served server service sets shein ship shipment shipments shipper shipping shop shopify shoppers shops shortener shows sign signed signout since sites skimmer skip sms social somewhere spending ssn stacks steam stock stop store stores street stripe sub submits subscribe subscription subtotal support system sz tactics takes target tax taxes tel tell temu terms text texted than thanks that the their them then they this through thru ticked time tip to today together too total touch transfer trial true trust trusted trustedshop trustedshops trustpilot typed types uded udes uding union until unusual up updates upload urgency url usd usdt uses using usive usually valid vat verification verified verify via viewing visa voucher walmart warranty was watching way we web week weekly weeks welcome western what whatsapp where which will wire with without wk working worldpay would wrap write wrong year yearly you your yr yy zara zelle zip'.split(' '));
   const STEMS = Array.from(WORDS).filter((w) => w.length >= 5);
   const ENDING =
     /^(e|s|es|ed|er|ers|ing|ings|ly|al|als|ally|y|ies|ied|ier|ying|ion|ions|ation|ations|ication|ications|ive|ity|able|ment|ments|lment|lments|ance|ence|ant|ent|ure|ures)$/;
@@ -189,10 +189,15 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   // Longest first: a city masked before its full address would leave the street readable.
   for (const v of holding.sort((a, b) => b.length - a.length)) {
     const words = v.split(' ').map((w) => w.replace(/[.*+?^$(){}|[\\]\\\\]/g, '\\\\$&')).join('\\\\s*');
-    // A number (a postcode) only whole: its digits inside a price are not it. Words match anywhere, as some
-    // scripts write a name with no space around it.
+    // A number (a postcode) only whole: its digits inside a price are not it. A word only between non-letters
+    // ("Eli" would erase "Delivery"; "Will2026" still hides Will), except in scripts written with no space
+    // between words (Chinese, Japanese, Thai, Lao, Khmer, Burmese).
     const numeric = /^[\\d\\s-]+$/.test(v);
-    held.push(new RegExp(numeric ? '(?<!\\\\d)' + words + '(?!\\\\d)' : words, 'giu'));
+    const unspaced = /[\\u0e00-\\u0eff\\u1000-\\u109f\\u1780-\\u17ff\\u3040-\\u30ff\\u3400-\\u9fff\\uac00-\\ud7af]/u.test(v);
+    const bounded = numeric
+      ? '(?<!\\\\d)' + words + '(?!\\\\d)'
+      : unspaced ? words : '(?<!\\\\p{L})' + words + '(?!\\\\p{L})';
+    held.push(new RegExp(bounded, 'giu'));
   }
   // Emails and phone numbers first, whole: a surname masked inside an email would leave the rest of it.
   const mask = (s) => {
@@ -202,10 +207,17 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   };
   // Masked whole, then clipped: a value cut short would no longer match its mask.
   const texts = [];
-  // Visible text stops short of the cap: what a buyer cannot see is where instructions hide, and keeps room.
+  // What the page shows and what it hides each have their own room: what a buyer cannot see is where
+  // instructions hide, and hidden filler must not crowd the cart out either.
+  let shown = 0;
   const add = (text, hidden) => {
     const t = clip(onlyWords(mask(text)));
-    if (t.length >= 3 && texts.length < (hidden ? MAX_TEXTS : MAX_TEXTS - 500)) texts.push({ text: t, hidden });
+    // An alt, title or aria-label is labelled for the checks but counts with what the page shows: hundreds of
+    // product photos must not use up the room an HTML comment's orders need.
+    const unseen = hidden && hidden !== 'aria';
+    if (t.length < 3 || (unseen ? texts.length - shown >= 500 : shown >= MAX_TEXTS - 500)) return;
+    texts.push({ text: t, hidden });
+    if (!unseen) shown++;
   };
   // A textarea's text is its value, and an option list can hold saved addresses: what fields hold stays out.
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'svg', 'TEXTAREA', 'OPTION', 'SELECT']);
@@ -254,8 +266,33 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     fields.push(field);
   }
 
-  const frames = Array.from(document.querySelectorAll('iframe')).map((f) => f.src).filter(Boolean);
-  const scripts = Array.from(document.querySelectorAll('script[src]')).map((s) => s.src).filter(Boolean);
+  // A URL as the checks read it: origin and path. A query or fragment can carry the buyer or a session token,
+  // and an email or a long number (a phone, an order) in the path is masked; mailto: and tel: keep their scheme.
+  const bare = (u) => {
+    let url;
+    try {
+      url = new URL(u);
+    } catch (e) {
+      return '';
+    }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return url.protocol;
+    // A path parameter (;session=…) is dropped: no check reads it, and it can carry a token.
+    const path = url.pathname.split('/').map((whole) => {
+      const segment = whole.split(';')[0];
+      // A segment that cannot be decoded is read with its encoded @ (%40) as one.
+      let text = segment.replace(/%40/gi, '@');
+      try {
+        text = decodeURIComponent(segment);
+      } catch (e) {}
+      if (/[^@\\s/]+@[^@\\s/]+\\.\\p{L}{2,}/iu.test(text)) return '[email]';
+      // A phone or an order number, however it is written or encoded.
+      const number = /\\+?\\d[\\d\\s().-]{7,}\\d/g;
+      return (text.match(number) || []).some((m) => m.replace(/\\D/g, '').length >= 9) ? text.replace(number, '[number]') : segment;
+    });
+    return url.origin + path.join('/');
+  };
+  const frames = Array.from(document.querySelectorAll('iframe')).filter((f) => f.src).map((f) => bare(f.src));
+  const scripts = Array.from(document.querySelectorAll('script[src]')).filter((s) => s.src).map((s) => bare(s.src));
   const CARD = /cc-number|card.?number|cardnumber|credit.?card/i;
   // The action attribute, not f.action: a control named "action" shadows that property.
   const actionOf = (f) => {
@@ -268,7 +305,7 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
     }
   };
   const forms = Array.from(document.forms).map((f) => ({
-    action: actionOf(f),
+    action: bare(actionOf(f)),
     method: (f.getAttribute('method') || '').toLowerCase(),
     hasCardField: Array.from(f.elements).some((el) =>
       CARD.test((el.getAttribute('autocomplete') || '') + ' ' + (el.getAttribute('name') || '') + ' ' + (el.id || '') + ' ' + labelOf(el))),
@@ -276,9 +313,9 @@ export const PAGE_SNAPSHOT_SCRIPT = `(() => {
   const h1 = document.querySelector('h1');
   const title = clip(onlyWords(mask([document.title, h1 ? h1.textContent : ''].join(' | '))));
   const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 300)
-    .map((a) => ({ text: clip(onlyWords(mask(a.textContent))).slice(0, 80), href: a.href }));
+    .map((a) => ({ text: clip(onlyWords(mask(a.textContent))).slice(0, 80), href: bare(a.href) }));
   return {
-    url: location.href,
+    url: bare(location.href),
     title,
     frames,
     scripts,
@@ -397,7 +434,10 @@ export function trimSnapshot(
     links: page.links.slice(0, 150),
     scripts: page.scripts.slice(0, 100),
     frames: page.frames.slice(0, 50),
-    fields: page.fields.slice(0, 200),
+    // A hidden input is read by no check: dropped first, so filler cannot use up the cap.
+    fields: page.fields
+      .filter((field) => field.type !== "hidden")
+      .slice(0, 200),
     forms: page.forms.slice(0, 50),
     redirects: page.redirects.slice(-20),
     title: page.title.slice(0, 500),

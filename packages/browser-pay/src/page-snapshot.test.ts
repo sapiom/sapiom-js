@@ -103,6 +103,26 @@ describe("withBareUrls", () => {
 });
 
 describe("trimSnapshot lists", () => {
+  it("drops hidden inputs before capping the fields: filler cannot push a ticked add-on out", () => {
+    const hidden = Array.from({ length: 250 }, (_, i) => ({
+      tag: "input",
+      type: "hidden",
+      name: `h${i}`,
+    }));
+    const ticked = {
+      tag: "input",
+      type: "checkbox",
+      name: "protect",
+      label: "Package protection ($4.99)",
+      checked: true,
+    };
+    const padded: PageSnapshot = {
+      ...page([{ text: "x".repeat(95_000), hidden: null }]),
+      fields: [...hidden, ticked],
+    };
+    expect(trimSnapshot(padded).fields).toContainEqual(ticked);
+  });
+
   it("halves the lists until the page fits, when they alone exceed the budget", () => {
     const long = (i: number) =>
       `https://cdn-${i}.example/${"a".repeat(400)}.js`;

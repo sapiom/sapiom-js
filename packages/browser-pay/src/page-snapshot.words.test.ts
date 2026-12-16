@@ -78,7 +78,9 @@ const MATCHED_WORDS = (
   // Spellings a check pattern matches whole: `licen[cs]e`, `authori[sz]ed`, `log ?out`, `non-?refundable`.
   "license authorised authorized autorenew nonrefundable dont instruction onetime cardpin driverlicence " +
   "driverlicense driverslicence driverslicense helpcenter helpcentre logout netbanking pincode postcode " +
-  "signout trustedshop"
+  "signout trustedshop " +
+  // Words of the odd-payment and delivery checks (shipment, cancellation, promotion read as open stems).
+  "codes using via cancellation cancellations promotion promotions shipment shipments"
 )
   .trim()
   .split(" ");
