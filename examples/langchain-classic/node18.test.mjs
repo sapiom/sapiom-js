@@ -33,13 +33,19 @@ test("npm start completes without the global crypto, as on Node 18", async () =>
       cwd: new URL(".", import.meta.url),
       timeout: 60_000,
       env: {
-        // Drops any LangSmith tracing set in the caller's shell, so every
-        // request stays on the local stub.
+        // Drops any LangSmith setting from the caller's shell, then turns
+        // tracing off explicitly: index.ts loads .env, which may turn it on,
+        // and dotenv never overrides a variable that is already set. Every
+        // request then stays on the local stub.
         ...Object.fromEntries(
           Object.entries(process.env).filter(
             ([key]) => !/^LANG(CHAIN|SMITH)_/.test(key),
           ),
         ),
+        LANGSMITH_TRACING_V2: "false",
+        LANGCHAIN_TRACING_V2: "false",
+        LANGSMITH_TRACING: "false",
+        LANGCHAIN_TRACING: "false",
         // Node 20+ defines the global `crypto`, so delete it before anything
         // loads. Node 18 has none, and before 18.18 it rejects `--import`.
         ...(globalThis.crypto && {
