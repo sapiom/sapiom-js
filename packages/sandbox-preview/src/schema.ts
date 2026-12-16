@@ -30,8 +30,12 @@ const sourceSchema = z.discriminatedUnion('kind', [
  * The sandbox resource body (without the `name`, which is the map key). This is
  * also the shape the MCP `configure` tool accepts as typed args.
  *
- * A zod 4 schema: compose it with zod 4's `z`, or with `import { z } from "zod/v4"`
- * on zod 3.25, whose bare `zod` entry is zod 3.
+ * A zod 4 schema, built with this package's zod (4.6.7 or later). Its `parse`
+ * works whatever zod the caller uses. To compose it with your own schemas and
+ * keep the types, use zod 4.6.7 or later, so both share one zod. On an older
+ * zod, including zod 3.25 through `import { z } from "zod/v4"`, `parse`,
+ * `z.infer` and nesting it as an object property type-check, but passing it to
+ * `z.array`, `z.union`, `z.record` or a `z.ZodType` parameter does not.
  */
 export const sandboxConfigBodySchema = z.object({
   source: sourceSchema,
