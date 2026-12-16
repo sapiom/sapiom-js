@@ -84,11 +84,12 @@ surfaces `cooldown_due`. Swap the slugs for your real fleet.
 
 ## Two known platform gaps (the template copies them, not fights them)
 
-- **`ctx.sapiom.agents.launch` 404s on the deployed backend today.** Children are
+- **`ctx.sapiom.agents.launch` was reported to return 404; the report was not
+  reproduced against production.** Children are
   launched by a raw `POST https://api.sapiom.ai/v1/workflows/executions` with body
   `{ definitionId, input, idempotencyKey }` and header `x-api-key`, resolving
   slug→definitionId from a cached `/definitions` list plus a static fallback map
-  (`DEF_IDS` in `index.ts`). **Migrate to `agents.launch` if/when it is fixed.**
+  (`DEF_IDS` in `index.ts`). **Migrate to `agents.launch` once it is confirmed working.**
 - **definitionIds are environment-specific** — a child's definitionId does not
   exist until it is deployed. **Deploy your child agents first** (e.g.
   `hello-agent`), capture each definitionId, and seed it into `DEF_IDS`. The live

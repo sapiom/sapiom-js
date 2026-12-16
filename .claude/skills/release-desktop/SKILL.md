@@ -69,8 +69,8 @@ only: `prepare` fails on any other branch, because the signing secrets live in t
    - **Expected oddity, not a mistake:** packages that *peer-depend* on a bumped
      package get a **major** (changesets' default for peer dependents on any
      minor). This is why `@sapiom/cli` (peer-deps `@sapiom/harness`) jumps a
-     whole major with only "Updated dependencies" in its changelog — 2.0.0 →
-     3.0.0 → 4.0.0 → 5.0.0 all happened this way. Don't "fix" it during a release.
+     whole major with only "Updated dependencies" in its changelog. Don't "fix"
+     it during a release.
 
 4. **Merge the "chore: version packages" PR — the release is BLOCKED until this
    lands.** The tag in step 5 must equal the version this PR writes, so there is
@@ -85,7 +85,7 @@ only: `prepare` fails on any other branch, because the signing secrets live in t
    ```bash
    git checkout main && git pull
    v=$(node -p "require('./packages/harness-desktop/package.json').version")   # e.g. 0.2.4
-   git tag "v$v"                          # add a -beta.N suffix for a beta
+   git tag "v$v"                          # for a beta, set the version to x.y.z-beta.N first: packages/harness-desktop/AGENTS.md, "Cutting a beta"
    git push origin "v$v"
    ```
    From a worktree (don't touch the user's main checkout), the equivalent is

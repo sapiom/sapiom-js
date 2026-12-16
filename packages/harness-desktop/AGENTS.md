@@ -23,10 +23,10 @@ touching this package, and how to tell whether a change actually works on the OS
 ## Main-process code that survives all three OSes
 
 - **Never build paths with string concatenation or `/`** — `path.join`. The PATH *separator* differs
-  too: `;` on Windows, `:` elsewhere (`src/main/env.ts:50`).
+  too: `;` on Windows, `:` elsewhere (`augmentProcessPath()` in `src/main/env.ts`).
 - **npm's global bin layout differs**: shims land in `<prefix>` on Windows, `<prefix>/bin` on POSIX
-  (`src/main/boot.ts:82`). The doctor's lookup follows suit — it shells `where` on Windows, `which`
-  elsewhere (`harness/src/cli/doctor.ts:9`).
+  (`agentBinDir()` in `src/main/boot.ts`). The doctor's lookup follows suit — it shells `where` on Windows, `which`
+  elsewhere (`which()` in `harness/src/cli/doctor.ts`).
 - **Executables aren't interchangeable**: `claude` vs `claude.cmd`. A shim must be a `.cmd` batch file
   on Windows, and `#!/bin/sh` + `chmod 0755` on POSIX (`src/main/runtime-shims.ts`).
 - **You cannot spawn an npm-installed agent by name on Windows.** node-pty uses `CreateProcess`, which
@@ -46,12 +46,12 @@ touching this package, and how to tell whether a change actually works on the OS
     reachable on every session (codex passes `JSON.stringify(prompt)`). Resolve the target; don't shell.
 - **Spawning a `.cmd`/`.bat` requires `shell: true`** — Node refuses otherwise (CVE-2024-27980), and
   `execFileSync` does no `PATHEXT` lookup, so a bare `pnpm` is `ENOENT` on Windows. Pattern:
-  `shell: isWindows` (`scripts/pack.mjs:45`).
+  `shell: isWindows` (`run()` in `scripts/pack.mjs`).
 - **Keep the Electron-as-Node shim dir LAST on PATH.** It exists only for a machine with no Node at
   all. Putting it first hijacked `node` for the agent (which runs via `#!/usr/bin/env node`) and
-  destabilized it and every subprocess it spawned (`src/main/env.ts:52`).
+  destabilized it and every subprocess it spawned (`augmentProcessPath()` in `src/main/env.ts`).
 - **macOS `os.tmpdir()` is behind a symlink** (`/var/…` → `/private/var/…`). Any path that something
-  else will later `realpath` must be canonicalized first (`scripts/pack.mjs:34`).
+  else will later `realpath` must be canonicalized first (`tmpBase` in `scripts/pack.mjs`).
 - **mac and Windows filesystems are case-insensitive** — never rely on case to distinguish files.
 - **Paths contain spaces** (`C:\Program Files`, `/Users/x/My Drive`): prefer argv arrays over shell
   strings, and don't hand-quote.
@@ -160,7 +160,7 @@ smoke check starts two real runtimes, creates independent sessions, and requires
 
 - **The deploy dir must be on the same drive as the repo.** Relative paths can't span drive letters;
   runners check out to `D:` while `os.tmpdir()` is on `C:`, which corrupts symlink targets into
-  `D:\…\harness-desktop\C:\Users\…` (`scripts/pack.mjs:35`).
+  `D:\…\harness-desktop\C:\Users\…` (`tmpBase` in `scripts/pack.mjs`).
 - **Pinned to `windows-2022`.** `windows-latest` rolled to a Visual Studio 18 image that node-gyp's
   VS detection reports as "unknown version undefined" → no usable compiler.
 - The `@electron/rebuild: ^3.7.0` override in `pnpm-workspace.yaml` is what gets a VS2022-aware
