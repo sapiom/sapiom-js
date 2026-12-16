@@ -138,6 +138,7 @@ describe("tool input schemas over tools/list", () => {
     const text = (result.content as Array<{ text: string }>)[0]!.text;
     expect(JSON.parse(text).error.code).toBe("NOT_AUTHENTICATED");
   });
+
   it("advertises additionalProperties: false on every tool", async () => {
     const { tools } = await (await connect()).listTools();
 
@@ -181,5 +182,27 @@ describe("tool input schemas over tools/list", () => {
     expect((configure.content as Array<{ text: string }>)[0]!.text).toContain(
       "prot",
     );
+  });
+
+  it("runs a zero-argument tool on empty arguments and refuses an extra key", async () => {
+    const client = await connect();
+
+    const empty = await client.callTool({
+      name: "sapiom_status",
+      arguments: {},
+    });
+    expect(empty.isError).toBeFalsy();
+    expect((empty.content as Array<{ text: string }>)[0]!.text).toContain(
+      "Not authenticated",
+    );
+
+    const extra = await client.callTool({
+      name: "sapiom_status",
+      arguments: { verbose: true },
+    });
+    expect(extra.isError).toBe(true);
+    const extraText = (extra.content as Array<{ text: string }>)[0]!.text;
+    expect(extraText).toContain("verbose");
+    expect(extraText).not.toContain("Not authenticated");
   });
 });
