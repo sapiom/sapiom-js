@@ -53,10 +53,10 @@ A paused step waits on a single `(signal, correlationId)` pair. Launching every
 image job up front and then draining would risk one finishing before we've
 paused on it (its resume signal would have nowhere to land) — the same reasoning
 `scene-to-video` documents for its keyframe/animate loops. This is also why
-`graphics` moved OFF the old synchronous `images.create` + `Promise.all` fan-out:
-a concurrent fan-out of the routed sync call risked tripping Core's 30s router
-cap; `images.launch` (like `video.launch`) enqueues and returns immediately, so
-that wall no longer applies.
+`graphics` does not use a synchronous `images.create` + `Promise.all` fan-out:
+a concurrent fan-out of the routed sync call can trip Core's 30s router cap;
+`images.launch` (like `video.launch`) enqueues and returns immediately, so
+that cap does not apply.
 
 ## Authoring
 
@@ -80,10 +80,9 @@ that wall no longer applies.
   slice and no JSON to parse.
 - **A pack this template can't read is a failed run.** `readPack` throws; it never
   substitutes anything. Every field is the deliverable — the thread, the post, the
-  newsletter, the quotes that get rendered and emailed — and the fallback this replaced
-  composed `"<title>: a quick thread. 🧵"` over the first 240 characters of the source
-  and emailed that, on a run that reports `succeeded` (SAP-2892). Copy the shape, not
-  the old one: if you cannot say what a missing field should be, throw.
+  newsletter, the quotes that get rendered and emailed — so a substituted field
+  would email invented copy on a run that reports `succeeded`. If you cannot say
+  what a missing field should be, throw.
 
 ## Validating
 
@@ -118,7 +117,7 @@ Drive `check` / `run_local` / `link` / `deploy` / `run` via the Sapiom MCP dev t
 
 ## Cost
 
-A full run bills an LLM call, N quote **images**, one image-to-**video** clip, and one
+A full run bills an LLM call, N quote **images**, one text-to-**video** clip, and one
 email per recipient. Use `dryRun` while iterating on the copy, `renderClip: false` for the cheaper
 middle ground (real graphics, no clip — the clip is the priciest leg), and start with a small
 `numQuotes` for real runs.

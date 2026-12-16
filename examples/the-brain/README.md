@@ -24,7 +24,7 @@ scan     read the event bus + fold the log into cadence/idempotency facts;
          stale_no_result). The event log IS the memory; a cursor tracks "new".
 assess   hand the situations to llm.run with a FIXED allow-list of plays;
          re-validate the JSON against the allow-list (deterministic fallback).
-actuate  execute the plan behind six guardrails; launch each due member as a
+actuate  execute the plan behind the actuate guardrails; launch each due member as a
          child agent with an idempotency key; append a member.launched row.
 report   post a briefing to a low-noise channel, append a brain.briefing row,
          advance the cursor, terminate.
@@ -43,7 +43,7 @@ report   post a briefing to a low-noise channel, append a brain.briefing row,
    `readPlan()` re-validates every play/target against the allow-list, and throws
    rather than inventing a plan when the model returned none — this plan launches
    agents, so there is nothing safe to substitute.
-3. **actuate** — executes the plan deterministically behind **six guardrails**
+3. **actuate** — executes the plan deterministically behind the **actuate guardrails**
    (allow-list re-check, drop `no_action`, escalate-only, only-surfaced-targets,
    per-day cooldown, single-open, fan-out cap). Each launch carries an idempotency
    key `<play>-<target>-<yyyy-mm-dd>` and appends a `member.launched` row.
@@ -84,11 +84,12 @@ surfaces `cooldown_due`. Swap the slugs for your real fleet.
 
 ## Two known platform gaps (the template copies them, not fights them)
 
-- **`ctx.sapiom.agents.launch` 404s on the deployed backend today.** Children are
+- **`ctx.sapiom.agents.launch` was reported to return 404; the report was not
+  reproduced against production.** Children are
   launched by a raw `POST https://api.sapiom.ai/v1/workflows/executions` with body
   `{ definitionId, input, idempotencyKey }` and header `x-api-key`, resolving
   slug→definitionId from a cached `/definitions` list plus a static fallback map
-  (`DEF_IDS` in `index.ts`). **Migrate to `agents.launch` if/when it is fixed.**
+  (`DEF_IDS` in `index.ts`). **Migrate to `agents.launch` once it is confirmed working.**
 - **definitionIds are environment-specific** — a child's definitionId does not
   exist until it is deployed. **Deploy your child agents first** (e.g.
   `hello-agent`), capture each definitionId, and seed it into `DEF_IDS`. The live

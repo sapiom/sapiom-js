@@ -51,9 +51,8 @@ import { z } from "zod/v4";
  *   - Each edge carries a slim, bounded payload. The scraped article bodies
  *     are the only large data: they're capped at `dedupe` and travel only
  *     across the `write ⇄ selfEdit` revision loop, never into `ctx.shared`
- *     (big shared state stalls transitions, per the `backlog-nudge` boundary
- *     lesson) — `ctx.shared` only ever holds the slim `{ title, url }`
- *     source list once the issue is written.
+ *     (big shared state stalls transitions) — `ctx.shared` only ever holds
+ *     the slim `{ title, url }` source list once the issue is written.
  */
 
 // ─────────────────────────────────────────────────────────────── config ──

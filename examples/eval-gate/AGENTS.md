@@ -35,7 +35,7 @@ terminate at `publish`). The only genuinely new code is `draft.ts`
 - `readScore` clamps to `[0,1]` and reads a 0–100 answer as a fraction — that is
   reading a number the judge did give. It **throws** when the judge gave no
   number at all: a reply with no grade is transient, so the engine retries, and
-  a substituted score would gate the draft on a judgment nobody made (SAP-2892).
+  a substituted score would gate the draft on a judgment nobody made.
   `draft` throws on an empty reply for the same reason: there's nothing real to
   grade otherwise.
 - Building your own eval-writer = editing three inputs: the **brief**, the

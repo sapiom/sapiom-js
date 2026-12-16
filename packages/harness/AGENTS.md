@@ -40,7 +40,7 @@ callers of that shape to code the server reaches.
 Packaged, this package lives in an archive. `require.resolve` / `import.meta.url` hand back a *virtual*
 path: `readFile` works (Electron patches fs), but `cpSync`, `opendir`, a child process `cwd`, and
 `chmod +x` all fail — `ENOTDIR` is the usual symptom. Translate to the unpacked twin, as
-`core/example-seed.ts:50` and `core/canvas-manifest-check.ts:43` already do:
+`unpackedPath()` in `core/asar-path.ts` and `packageRoot()` in `core/canvas-manifest-check.ts` already do:
 
 ```ts
 dir.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
@@ -100,7 +100,7 @@ everything it imports must exist unpacked on disk (this is why `asarUnpack` is `
 > unpatchable in every child, and any path that escapes to a non-Electron consumer breaks immediately.
 > The rule survives; the reason is narrower than "it cannot see the archive at all".
 Guard on `process.versions.electron` so the CLI path stays untouched; see
-`core/canvas-manifest-check.ts:99`.
+the child's `env` in `core/canvas-manifest-check.ts`.
 
 ### 4. `npm`, `npx`, and PATH are not there
 
@@ -113,7 +113,7 @@ user's machine.
 
 ### 5. Options are consumed before the socket binds
 
-`ingestUrl` is built from the *requested* `options.port` (`src/server/index.ts:472`), so a host
+`ingestUrl` is built from the *requested* `options.port` (two sites in `src/server/index.ts`), so a host
 passing `port: 0` bakes `http://127.0.0.1:0/ingest` into the agent's env; its `SessionStart` hook
 POSTs into the void and the session never reaches `ready` — the UI accepts terminal typing but
 refuses every programmatic inject. If you derive anything from the port, derive it **after** listen.

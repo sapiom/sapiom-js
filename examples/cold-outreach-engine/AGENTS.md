@@ -18,7 +18,7 @@ This project defines exactly one Sapiom agent in `index.ts`: **Opt-in Lead Follo
 - **Surface every send failure.** A failed send or thread read is pushed to `sendFailures` in the output with its HTTP status and error code. If every send on a pass fails, the step returns `fail(...)` with the output attached, so the run ends `failed`. Do not swallow a send error into a log line. A 403 `recipient_not_allowed` means a free `sapiom.email` inbox tried to reach outside the organization; the output's `note` tells the user to pass `inboxId`.
 - **Keep the edges slim.** Scraped page bodies are truncated before the model sees them and are handed only to `personalize`, keyed by domain. They never enter `ctx.shared`.
 - **Gate real side effects behind `dryRun`.** `enroll` returns the plan and terminates when `dryRun` is set, so there is no database write and no send. Keep new external side effects behind the same guard.
-- **The opener is structured output, and never invented.** `personalize` sets `output: { name: OPENERS_TOOL, schema }` on the `llm.run` spec and reads the openers back with `ctx.sapiom.llm.structuredOf`; there is no JSON to parse. A reply carrying no usable openers throws. A contact the model wrote no opener for is marked undeliverable rather than emailed a canned line (SAP-2892).
+- **The opener is structured output, and never invented.** `personalize` sets `output: { name: OPENERS_TOOL, schema }` on the `llm.run` spec and reads the openers back with `ctx.sapiom.llm.structuredOf`; there is no JSON to parse. A reply carrying no usable openers throws. A contact the model wrote no opener for is marked undeliverable rather than emailed a canned line.
 
 ## Validating
 

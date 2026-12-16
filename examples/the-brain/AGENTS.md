@@ -24,10 +24,10 @@ out on the injected `SLACK_BOT_TOKEN` via a raw `fetch`.
 - **A plan this template can't read is a failed sweep.** `readPlan()` throws; it
   never synthesizes a plan from the situation kinds. The plan launches child
   agents and escalates to people — both metered, both outward-facing — so an
-  invented one spends real money and reports the sweep as coordinated
-  (SAP-2892). The guardrails bound the damage; they do not make the plan the
+  invented one spends real money and reports the sweep as coordinated.
+  The guardrails bound the damage; they do not make the plan the
   model's.
-- **Keep the six actuate guardrails.** allow-list re-check, drop `no_action`,
+- **Keep the actuate guardrails.** allow-list re-check, drop `no_action`,
   escalate-only (no launch), only-surfaced-targets, per-day cooldown, single-open,
   and the fan-out cap (`MAX_LAUNCHES_PER_RUN`). Each launch uses the idempotency
   key `<play>-<target>-<yyyy-mm-dd>` and appends a `member.launched` row so the
@@ -36,8 +36,9 @@ out on the injected `SLACK_BOT_TOKEN` via a raw `fetch`.
   Postgres DB the brain owns (`fleet_events` + `fleet_state`). Read since the
   cursor, append what you did, advance the cursor in `report`. Keep schema init
   idempotent.
-- **Child launch is a raw HTTP call.** `ctx.sapiom.agents.launch` 404s on the
-  deployed backend today; `launchChild` posts to `/v1/workflows/executions` with
+- **Child launch is a raw HTTP call.** A 404 from `ctx.sapiom.agents.launch` was
+  reported but not reproduced against production (see the comment above `WF_BASE`
+  in `index.ts`); `launchChild` posts to `/v1/workflows/executions` with
   `x-api-key`. A member's explicit `definitionId` can launch without discovery;
   otherwise the tenant-scoped `/definitions` lookup resolves slug→definitionId
   and caches it per tenant, with `DEF_IDS` as a static fallback. Lookup failures
