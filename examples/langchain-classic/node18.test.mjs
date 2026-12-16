@@ -46,12 +46,22 @@ test("npm start completes without the global crypto, as on Node 18", async () =>
         LANGCHAIN_TRACING_V2: "false",
         LANGSMITH_TRACING: "false",
         LANGCHAIN_TRACING: "false",
+        // No proxy from the shell or from .env (set here, so dotenv keeps
+        // these empty values): the calls and their keys go only to the stub.
+        HTTP_PROXY: "",
+        HTTPS_PROXY: "",
+        ALL_PROXY: "",
+        http_proxy: "",
+        https_proxy: "",
+        all_proxy: "",
         // Node 20+ defines the global `crypto`, so delete it before anything
-        // loads. Node 18 has none, and before 18.18 it rejects `--import`.
-        ...(globalThis.crypto && {
-          NODE_OPTIONS:
-            "--import data:text/javascript,delete%20globalThis.crypto",
-        }),
+        // loads. Node 18 defines it only with --experimental-global-webcrypto,
+        // and before 18.18 rejects `--import`; the test then runs as is.
+        ...(globalThis.crypto &&
+          process.allowedNodeEnvironmentFlags.has("--import") && {
+            NODE_OPTIONS:
+              "--import data:text/javascript,delete%20globalThis.crypto",
+          }),
         SAPIOM_API_KEY: "test",
         SAPIOM_API_URL: url,
         ANTHROPIC_API_KEY: "test",
