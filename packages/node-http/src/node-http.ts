@@ -178,12 +178,13 @@ export function createClient(
       }
 
       const req = client.request(options, (res) => {
-        let data = "";
+        const chunks: Buffer[] = [];
         res.on("data", (chunk) => {
-          data += chunk.toString();
+          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
         });
 
         res.on("end", () => {
+          const data = Buffer.concat(chunks).toString("utf8");
           let parsedData: T;
           const contentType = res.headers["content-type"] || "";
 
