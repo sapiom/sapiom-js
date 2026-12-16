@@ -9,8 +9,8 @@ Inside a step's `run`, Sapiom capabilities are pre-auth'd on `ctx.sapiom` (e.g.
 `ctx.sapiom.search.scrape(...)`, `ctx.sapiom.llm.run(...)`,
 `ctx.sapiom.fileStorage.upload(...)`).
 
-It composes the scheduled-collect-and-curate shape of `scheduled-research-brief`
-with the pause-for-a-human gate of `human-in-the-loop`. The gate here protects
+It composes a scheduled collect-and-curate shape with the pause-for-a-human
+gate of `human-in-the-loop`. The gate here protects
 the **attestation archive**: nothing is filed until a person explicitly signs off.
 
 ## Authoring

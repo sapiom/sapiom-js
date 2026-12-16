@@ -266,7 +266,7 @@ for (const entry of readdirSync(EXAMPLES_DIR, { withFileTypes: true })) {
     ...checkStubStructuredOutput({
       id: entry.name,
       indexSource: readFileSync(indexPath, "utf8"),
-      // The tool-name const can live in a sibling module (`lib/select.ts`).
+      // The tool-name const can live in a sibling module (`eval-gate/judge.ts`).
       siblingSources: collectTemplateSources(
         path.join(EXAMPLES_DIR, entry.name),
       )

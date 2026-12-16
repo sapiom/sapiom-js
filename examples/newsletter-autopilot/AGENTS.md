@@ -12,12 +12,6 @@ Sapiom capabilities are pre-auth'd on `ctx.sapiom` (e.g.
 `ctx.sapiom.contentGeneration.images.create(...)`,
 `ctx.sapiom.email.messages.send(...)`).
 
-This template absorbs two siblings that used to ship separately:
-`news-roundup` contributed the dedupe/rank-and-narrow discipline (folded into
-`dedupe`); `scheduled-research-brief` contributed the honest zero-setup
-delivery (folded into `deliver`'s demo-inbox fallback). Both are retired in
-favor of this one — fork this template instead of either.
-
 ## Authoring
 
 - An agent is `defineAgent({ entry, steps })`; each step is `defineStep({ name, next, run })`. Keep exactly one `defineAgent(...)` export.

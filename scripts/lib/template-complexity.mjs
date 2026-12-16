@@ -16,10 +16,10 @@
 // WHY it is a guardrail and not the answer: derivation is a proxy for what the
 // band actually communicates — how much variation and judgment is in a
 // template's output. The proxy reads only `kind` and `capabilities`, so it is
-// blind to judgment that arrives any other way. `web-research-digest` is the
-// standing example: it derives `minimal` (no `llm` step — its `summarize` step
-// really is a pure formatter) while the whole product a user reads is the
-// model-written `answer` that `web.search` returned, so its authored band is
+// blind to judgment that arrives any other way. `managed-loop-with-mcp` is the
+// standing example: it derives `minimal` (no `llm` step — its `ask` step is a
+// `pause` that launches a managed loop) while the whole product a user reads is
+// the answer that the `models.run` loop wrote, so its authored band is
 // `simple`. A 2+ band gap therefore means one of two things, both worth a human
 // look: the label is wrong, or the DECLARED SHAPE is wrong (a mis-declared
 // `kind` also corrupts the gallery's step glyphs, so catching it pays for
