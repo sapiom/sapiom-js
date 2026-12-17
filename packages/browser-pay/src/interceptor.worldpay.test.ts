@@ -312,6 +312,16 @@ describe("Worldpay eProtect held Script requests", () => {
     if (reason === "wrong-resource") extra = { resourceType: "Document" };
     pause(reason, value, extra);
     await settled(reason);
+    if (reason === "card-metadata") {
+      await waitFor(
+        () =>
+          events.some(
+            (e) => e.type === "failed" && e.reason === "card_shaped_metadata",
+          ),
+        "safe metadata reason",
+      );
+      expect(JSON.stringify(events)).not.toContain("4111111111111111");
+    }
     expect(calls).toHaveLength(0);
     expect(
       stub.commands.some(
@@ -326,6 +336,29 @@ describe("Worldpay eProtect held Script requests", () => {
     pause("ambiguous");
     await settled("ambiguous");
     expect(calls).toHaveLength(0);
+  });
+  it("reserves an eProtect operation before a second JSONP callback can join or dispatch", async () => {
+    await arm();
+    let resolve!: (value: RelayResponse) => void;
+    answer = () =>
+      new Promise((done) => {
+        resolve = done;
+      });
+    pause("first");
+    await waitFor(() => calls.length === 1, "first dispatch");
+    try {
+      pause("same");
+      pause("changed", url().replace("JS1_2", "JS1_9") + "&_=5");
+      await settled("same");
+      await settled("changed");
+      expect(calls).toHaveLength(1);
+    } finally {
+      resolve(response);
+    }
+    await settled("first", "Fetch.fulfillRequest");
+    pause("later");
+    await settled("later");
+    expect(calls).toHaveLength(1);
   });
   it("does not resend an identical candidate after unknown and never downgrades refused fresh ciphertext", async () => {
     await arm();

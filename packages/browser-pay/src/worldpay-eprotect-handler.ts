@@ -1,4 +1,4 @@
-import type { PspHandler } from "./psp-handler.js";
+import { CardShapedMetadata, type PspHandler } from "./psp-handler.js";
 
 const ORIGIN = "https://request.eprotect.vantivcnp.com";
 const PRELIVE = "https://request.eprotect.vantivprelive.com";
@@ -42,20 +42,24 @@ function metadata(value: string | null): boolean {
   )
     return false;
   // Match the backend's card-shaped metadata exclusion without reading a card field.
-  return ![...value.matchAll(/\d[\d\s-]{11,}\d/g)].some(([candidate]) => {
-    const digits = candidate.replace(/[\s-]/g, "");
-    if (!/^\d{13,19}$/.test(digits)) return false;
-    let sum = 0;
-    for (let offset = 0; offset < digits.length; offset++) {
-      let digit = Number(digits[digits.length - 1 - offset]);
-      if (offset % 2 === 1) {
-        digit *= 2;
-        if (digit > 9) digit -= 9;
+  const cardShaped = [...value.matchAll(/\d[\d\s-]{11,}\d/g)].some(
+    ([candidate]) => {
+      const digits = candidate.replace(/[\s-]/g, "");
+      if (!/^\d{13,19}$/.test(digits)) return false;
+      let sum = 0;
+      for (let offset = 0; offset < digits.length; offset++) {
+        let digit = Number(digits[digits.length - 1 - offset]);
+        if (offset % 2 === 1) {
+          digit *= 2;
+          if (digit > 9) digit -= 9;
+        }
+        sum += digit;
       }
-      sum += digit;
-    }
-    return sum % 10 === 0;
-  });
+      return sum % 10 === 0;
+    },
+  );
+  if (cardShaped) throw new CardShapedMetadata();
+  return true;
 }
 
 /** Recognition is a hint; the backend independently binds keys and recipient. */

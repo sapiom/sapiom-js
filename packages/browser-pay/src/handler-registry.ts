@@ -1,6 +1,7 @@
 import { cardConnectHandler } from "./cardconnect-handler.js";
 import { cloverHandler } from "./clover-handler.js";
 import { wixHandler } from "./wix-handler.js";
+import { CardShapedMetadata } from "./psp-handler.js";
 import type {
   HandlerPorts,
   HeldRequest,
@@ -27,7 +28,7 @@ export function isPspCandidateUrl(value: string): boolean {
 }
 export type HandlerMatch =
   | { kind: "none" }
-  | { kind: "refused" }
+  | { kind: "refused"; reason?: "card_shaped_metadata" }
   | { kind: "matched"; profileId: string; recognised: Recognised };
 
 export async function recognisePsp(
@@ -47,7 +48,9 @@ export async function recognisePsp(
       )
         return { kind: "refused" };
       match = { kind: "matched", profileId: handler.profileId, recognised };
-    } catch {
+    } catch (error) {
+      if (error instanceof CardShapedMetadata)
+        return { kind: "refused", reason: "card_shaped_metadata" };
       return { kind: "refused" };
     }
   }
