@@ -99,6 +99,7 @@ export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
   | "handler_conflict"
+  | "card_shaped_metadata"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -553,6 +554,7 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly reservedOperations = new Set<string>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly summit = new SummitCheckout();
@@ -1409,7 +1411,7 @@ class PaymentInterceptor {
           )
         : { kind: "none" as const };
     if (handler.kind === "refused")
-      return { action: "fail", reason: "handler_conflict" };
+      return { action: "fail", reason: handler.reason ?? "handler_conflict" };
     if (
       handler.kind === "matched" &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
@@ -1605,6 +1607,13 @@ class PaymentInterceptor {
         read.body,
       );
       if (reason) return { action: "fail", reason };
+    }
+    // A JSONP answer is valid for just one callback in one frame. Reserve before
+    // dispatch so a concurrent tab cannot join a flight or start a second one.
+    if (handler.kind === "matched" && handler.recognised.uncertaintyUrl) {
+      if (this.reservedOperations.has(uncertaintyKey))
+        return { action: "fail", reason: "handler_conflict" };
+      this.reservedOperations.add(uncertaintyKey);
     }
     const decision = await this.awaitRelay(
       {

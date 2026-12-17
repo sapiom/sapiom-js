@@ -33,10 +33,13 @@ export interface HandlerPorts {
   frameInSession(frameId: string, includeRoot?: boolean): Promise<boolean>;
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
+/** A refusal that deliberately omits any untrusted field value. */
+export class CardShapedMetadata extends Error {}
+
 export interface Recognised {
   readonly environment: ProcessorEnvironment;
   readonly forwardHeaders: readonly string[] | "request";
   readonly origin?: string;
-  /** Local duplicate suppression only. Relay and replay still use the exact request URL. */
+  /** Reserve this operation once per attachment. Relay and replay still use the exact request URL. */
   readonly uncertaintyUrl?: string;
 }
