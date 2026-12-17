@@ -30,7 +30,7 @@ You need three things, and no API key:
 1. **A Sapiom account.** Sign up at [sapiom.ai](https://sapiom.ai). On the **Connectors** page,
    connect **Slack** and **Linear** (Linear under the MCP relay slug `linear`). In Slack, invite
    the Sapiom bot to your triage channel and to every channel you share with customers.
-2. **The Sapiom MCP** in your coding agent. Agent Studio has it built in. In Claude Code:
+2. **The Sapiom MCP** in your coding agent. In Claude Code, run
 
    ```bash
    claude mcp add sapiom -- npx -y @sapiom/mcp

@@ -1,4 +1,4 @@
-/** `@sapiom/mcp/map`: the agent map computed from code, and the source scan Studio's Canvas shares. */
+/** `@sapiom/mcp/map`: compute an agent map from project source code. */
 export * from "./source-scan.js";
 export * from "./types.js";
 export { buildMap, systemId } from "./build.js";

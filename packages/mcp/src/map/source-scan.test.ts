@@ -17,7 +17,7 @@ const FIXTURES_DIR = path.join(
 
 const tmpDirs: string[] = [];
 async function tmpProject(files: Record<string, string>): Promise<string> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "canvas-launches-test-"));
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "map-launches-test-"));
   tmpDirs.push(dir);
   for (const [name, content] of Object.entries(files)) {
     await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true });
@@ -65,7 +65,7 @@ describe("source symlink boundaries", () => {
 });
 
 describe("detectWorkflowLaunches", () => {
-  it("keeps the launch-only compatibility result used by the per-agent Canvas", async () => {
+  it("returns only asynchronous calls from the launch detector", async () => {
     const dir = await tmpProject({
       "index.ts": `
 const kickoff = defineStep({
@@ -468,7 +468,7 @@ function categorize(input) {
     expect(caps).toEqual([{ capability: "rules.classify", fromStepId: null }]);
   });
 
-  it("keeps the blocking run chip until the per-agent Canvas can render it as an invocation", async () => {
+  it("includes blocking runs and excludes asynchronous launches from capabilities", async () => {
     const dir = await tmpProject({
       "index.ts": `
 const kickoff = defineStep({

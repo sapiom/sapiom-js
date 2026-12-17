@@ -157,6 +157,21 @@ describe("resolveEnvironment", () => {
 });
 
 describe("readCredentials", () => {
+  it("exposes only API key credentials from older files without rewriting them", async () => {
+    const file = structuredClone(sampleFile);
+    Object.assign(file.environments.production.credentials, {
+      delegatedTokens: { accessToken: "unused", refreshToken: "unused" },
+    });
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(file));
+
+    expect((await resolveEnvironment()).credentials).toEqual(sampleCredentials);
+    expect(await readCredentials("production")).toEqual(sampleCredentials);
+    expect(await readCredentialsOrThrow("production")).toEqual(
+      sampleCredentials,
+    );
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
   it("should return credentials when they exist", async () => {
     vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(sampleFile));
 
@@ -328,15 +343,16 @@ describe("writeCredentials", () => {
     expect(fs.writeFile).toHaveBeenCalledTimes(1);
   });
 
-  it("should update existing file preserving other environments", async () => {
+  it("writes only API key credentials and preserves other environments", async () => {
     vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(sampleFile));
 
     const newCreds = { ...sampleCredentials, apiKey: "sk-new-key" };
+    const entry = { ...newCreds, delegatedTokens: { accessToken: "unused" } };
     await writeCredentials(
       "staging",
       "https://staging.app.sapiom.ai",
       "https://staging.api.sapiom.ai",
-      newCreds,
+      entry,
     );
 
     const written = JSON.parse(

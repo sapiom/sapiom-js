@@ -73,8 +73,7 @@ export type {
   AuthoringRulesSection,
 } from "./authoring-rules.js";
 
-// Best-effort dependency install + bundle-failure hinting — shared by scaffold,
-// the example seed, and the Canvas/check/run-local bundle paths.
+// Project setup and bundle diagnostics for local validation and execution.
 export { installProjectDependencies } from "./install-deps.js";
 export { describeBundleFailure } from "./bundle-error.js";
 
@@ -160,10 +159,6 @@ export type {
   EmitEventResult,
   EventOutcome,
 } from "./events.js";
-
-// feedback (networked) — relay a user's product feedback to the Sapiom team
-export { sendFeedback } from "./feedback.js";
-export type { SendFeedbackOptions, SendFeedbackResult } from "./feedback.js";
 
 // schedules / triggers (networked)
 export {

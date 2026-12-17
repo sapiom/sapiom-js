@@ -5,11 +5,8 @@
  *   `sapiom_dev_app_settings`  PATCH  /v1/app-links/{id}
  *   `sapiom_dev_app_delete`    DELETE /v1/app-links/{id}
  *
- * `sapiom_dev_app_publish` (app-publish.ts) publishes, and only publishes. Until
- * these tools, everything else about a link — `webhooksEnabled`, visibility,
- * the daily spend cap, the wake rate limit, listing, deleting — was REST-only
- * behind an `org.write` key, so a Studio user who published a webhook receiver
- * could not turn webhooks on from Studio; someone had to do it by hand.
+ * The publish tool creates a link. These tools list and delete links and
+ * manage their visibility, webhooks, daily spend cap, and wake rate limit.
  *
  * Authority is the shape of every error here. The backend gates `PATCH` and
  * `DELETE` on `org.write` at the route, and `GET` on `org.read`; publish

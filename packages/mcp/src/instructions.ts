@@ -15,8 +15,25 @@
  * skill and `AGENTS.md`, and the full reference on docs.sapiom.ai; this primer
  * points there rather than restating them.
  */
+import { stripStampFooter } from "./content-stamp.js";
+
 export {
   AUTHORING_INSTRUCTIONS,
   AUTHORING_INSTRUCTIONS_DIGEST,
   AUTHORING_INSTRUCTIONS_RELEASE,
 } from "./instructions.generated.js";
+
+/**
+ * Older releases of the primer still advertise the retired host. Keep the
+ * verified snapshot and cache intact. If the displayed copy differs, its
+ * original digest footer no longer applies.
+ */
+export function clientInstructions(body: string): string {
+  const updated = body
+    .replace(
+      /Agent Studio pre-wires it(?: too)?; in Claude Code,/g,
+      "In Claude Code,",
+    )
+    .replace("MCP or Agent Studio.", "MCP.");
+  return updated === body ? body : stripStampFooter(updated);
+}

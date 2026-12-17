@@ -1,6 +1,6 @@
 /**
  * setup: the install steps that need the fleet database or the org's connectors, as an agent, so an
- * Agent Studio or MCP install runs them with the run's own credential instead of an org API key.
+ * MCP install runs them with the run's own credential instead of an org API key.
  * `pnpm run setup` stays the CLI path and does the same database and connector work.
  *
  * Not a fleet agent: no trigger, run by hand (`sapiom_dev_agents_run`), as often as needed.

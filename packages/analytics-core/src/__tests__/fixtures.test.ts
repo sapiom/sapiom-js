@@ -193,15 +193,15 @@ describe("contract fixtures", () => {
 
     const reference: Envelope = buildEnvelope({
       config: {
-        source: "ui",
-        sdkName: "@sapiom/harness",
+        source: "cli",
+        sdkName: "@sapiom/cli",
         sdkVersion: "0.1.0",
         userId: "usr_123",
       },
       anonymousId: "b7e2a3f1-4c5d-4a6b-8e9f-0a1b2c3d4e5f",
       sessionId: "5e6f7a8b-9c0d-4e1f-a2b3-c4d5e6f7a8b9",
-      eventType: "prompt.submitted",
-      data: { prompt: "..." },
+      eventType: "command.run",
+      data: { command: "agents check" },
       overrides: { environment: "development" },
     });
 

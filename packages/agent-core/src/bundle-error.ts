@@ -1,7 +1,7 @@
 /**
  * bundle-error — turn esbuild's raw bundle failure into an actionable hint.
  *
- * The Canvas render, `check`, and `run_local` all esbuild-bundle a project's
+ * `check` and `run_local` both use esbuild to bundle a project's
  * `index.ts` resolving its imports from the project's own `node_modules`. By
  * far the most common failure is "Could not resolve …" against a project whose
  * dependencies were simply never installed (a fresh clone, or a scaffold whose
