@@ -37,4 +37,6 @@ export interface Recognised {
   readonly environment: ProcessorEnvironment;
   readonly forwardHeaders: readonly string[] | "request";
   readonly origin?: string;
+  /** Local duplicate suppression only. Relay and replay still use the exact request URL. */
+  readonly uncertaintyUrl?: string;
 }

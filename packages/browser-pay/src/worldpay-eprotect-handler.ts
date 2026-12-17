@@ -125,7 +125,12 @@ export const worldpayEprotectHandler: PspHandler = {
     if (!(await ports.frameInSession(request.frameId, true))) return invalid();
     const origin = await ports.placeholderOrigin(request.frameId);
     if (!origin || !/^https:\/\//.test(origin)) return invalid();
+    // JSONP retries change their callback and cache buster without changing the card request.
+    query.delete("jsoncallback");
+    query.delete("_");
+    query.sort();
     return {
+      uncertaintyUrl: url.href,
       environment: url.origin === PRELIVE ? "test" : "live",
       forwardHeaders: [],
       origin,

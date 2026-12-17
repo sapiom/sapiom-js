@@ -1555,10 +1555,18 @@ class PaymentInterceptor {
     } else {
       route = {};
     }
+    const uncertaintyKey =
+      handler.kind === "matched" && handler.recognised.uncertaintyUrl
+        ? paymentIdempotencyKey(
+            request.method,
+            handler.recognised.uncertaintyUrl,
+            read.body,
+          )
+        : idempotencyKey;
     if (
       this.unknownKeys.has(idempotencyKey) ||
       (handler.kind === "matched" &&
-        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+        this.handlerUnknownKeys.get(handler.profileId)?.has(uncertaintyKey))
     ) {
       return { action: "fail", reason: "unknown" };
     }
@@ -1602,7 +1610,7 @@ class PaymentInterceptor {
     ) {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
-      keys.add(idempotencyKey);
+      keys.add(uncertaintyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (

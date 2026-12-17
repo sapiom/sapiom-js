@@ -334,6 +334,13 @@ describe("Worldpay eProtect held Script requests", () => {
     await settled("first");
     pause("duplicate");
     await settled("duplicate");
+    pause("cache", url() + "&_=2");
+    await settled("cache");
+    pause("callback", url().replace("JS1_2", "JS1_3"));
+    await settled("callback");
+    pause("both", url().replace("JS1_2", "JS1_4") + "&_=3");
+    await settled("both");
+    expect(calls[0].request.url).toBe(url());
     expect(calls).toHaveLength(1);
     answer = async () => ({
       outcome: "refused",
