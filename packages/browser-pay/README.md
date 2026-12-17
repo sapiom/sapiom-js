@@ -12,9 +12,11 @@ npm install @sapiom/browser-pay
 
 You need:
 
-- A Sapiom purchase that is ready to pay, and the user key that created it. See [Make a purchase](https://docs.sapiom.ai/transactions/make-a-purchase).
+- A browser checkout purchase that is ready to pay, and the user key that created it. See [Make a purchase](https://docs.sapiom.ai/transactions/make-a-purchase).
 - A Chromium browser with a Chrome DevTools Protocol (CDP) URL. See [Local browser](https://docs.sapiom.ai/transactions/browsers/local).
-- The merchant's checkout open in that browser, at the card form.
+- The merchant's checkout open at the card form, in that browser's only tab.
+
+This example is for a checkout with the card fields directly on its page. Many stores, including every Shopify store, put each field in its own frame, beside hidden decoy fields. For Shopify, start from the script in [First purchase](https://docs.sapiom.ai/first-purchase), which buys from the Sapiom test store.
 
 The example drives the page with Playwright (`npm install playwright`). Save it as `pay.mjs`, replace the five selectors with the checkout's own, and run `node pay.mjs`.
 
@@ -36,13 +38,17 @@ if (!apiKey || !transactionId || !cdpUrl) {
   throw new Error("Set SAPIOM_USER_KEY, TRANSACTION_ID and CDP_URL.");
 }
 
-// The purchase holds the placeholder card.
+// The purchase holds the placeholder card once it is ready to pay.
 const purchase = await fetch(`${baseUrl}/v1/transactions/${transactionId}`, {
   headers: { "x-api-key": apiKey },
 }).then((res) => res.json());
+if (purchase.nextAction?.type !== "payment_ready") {
+  throw new Error("The purchase is not ready to pay.");
+}
 const { placeholder } = purchase.payment;
 
 // 1. Attach to the browser before anything types in a card field.
+const browser = await chromium.connectOverCDP(cdpUrl);
 const handle = await attachInterceptor(cdpUrl, {
   relay: httpPaymentRelay({ baseUrl, apiKey, transactionId }),
   placeholder: {
@@ -52,30 +58,35 @@ const handle = await attachInterceptor(cdpUrl, {
 });
 handle.on((event) => console.log("Sapiom Browser Pay:", event.type));
 
-// 2. The agent types the placeholder like any card, and pays.
-const browser = await chromium.connectOverCDP(cdpUrl);
-const page = browser.contexts()[0].pages()[0];
-const expiry = `${String(placeholder.expMonth).padStart(2, "0")}/${String(placeholder.expYear).slice(-2)}`;
-await page.fill("#card-number", placeholder.number);
-await page.fill("#card-expiry", expiry);
-await page.fill("#card-cvc", placeholder.cvc);
-await page.click("#pay");
+try {
+  // 2. The agent types the placeholder like any card, and pays.
+  const page = browser.contexts()[0].pages()[0];
+  const expiry = `${String(placeholder.expMonth).padStart(2, "0")}/${String(placeholder.expYear).slice(-2)}`;
+  await page.fill("#card-number", placeholder.number);
+  await page.fill("#card-expiry", expiry);
+  await page.fill("#card-cvc", placeholder.cvc);
+  await page.click("#pay");
 
-// 3. Report the order number that the merchant's confirmation page shows.
-const orderNumber = await page.locator("#order-number").innerText();
-await handle.detach();
-await reportOrder({
-  baseUrl,
-  apiKey,
-  transactionId,
-  status: "placed",
-  orderNumber,
-});
-await browser.close();
+  // 3. Report the order number that the merchant's confirmation page shows.
+  const orderNumber = await page
+    .locator("#order-number")
+    .innerText({ timeout: 120_000 });
+  await reportOrder({
+    baseUrl,
+    apiKey,
+    transactionId,
+    status: "placed",
+    orderNumber,
+  });
+  console.log("Reported order", orderNumber);
+} finally {
+  await handle.detach();
+  await browser.close();
+}
 ```
 
 If the script stops after it clicks pay, do not run it again. [Read the purchase](https://docs.sapiom.ai/transactions/confirm-and-recover) to see whether the card was sent.
 
 ## Reference
 
-The [Sapiom Browser Pay SDK reference](https://docs.sapiom.ai/api-reference/browser-pay-sdk) has every option, event and failure reason, 3-D Secure, and the rules for order reports. [First purchase](https://docs.sapiom.ai/first-purchase) has a complete script that buys from the Sapiom test store.
+The [Sapiom Browser Pay SDK reference](https://docs.sapiom.ai/api-reference/browser-pay-sdk) has every option, event and failure reason, 3-D Secure, and the rules for order reports.
