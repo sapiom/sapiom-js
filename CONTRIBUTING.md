@@ -201,6 +201,10 @@ For user-facing changes:
 - include an example when it materially improves understanding; and
 - call out compatibility or migration requirements.
 
+A package README is a quickstart: what the package does, how to install it, and
+one working example. The reference is on the docs site,
+[docs.sapiom.ai](https://docs.sapiom.ai); link to it and do not restate it.
+
 ### Changesets
 
 Add a Changeset when a change affects a published package's behavior, API, or
