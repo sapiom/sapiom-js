@@ -31,7 +31,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { isPspCandidateUrl, recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -1269,6 +1269,7 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
+      !isPspCandidateUrl(request.url) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1315,7 +1316,7 @@ class PaymentInterceptor {
       profileRelayed: (profileId) =>
         this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
-      frameInSession: async (frameId) => {
+      frameInSession: async (frameId, includeRoot = false) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
         if (session.type === "iframe" && frameId === session.targetId)
@@ -1329,8 +1330,10 @@ class PaymentInterceptor {
             : undefined;
         return Boolean(
           tree &&
-          Array.isArray(tree.childFrames) &&
-          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+          frameTreeContains(
+            includeRoot ? tree : { childFrames: tree.childFrames },
+            frameId,
+          ),
         );
       },
       placeholderOrigin: async (frameId) => {
