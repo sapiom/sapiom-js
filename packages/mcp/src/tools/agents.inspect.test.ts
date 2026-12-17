@@ -34,8 +34,8 @@ function createMockServer(): {
 } {
   const handlers = new Map<string, ToolHandler>();
   const server = {
-    tool: vi.fn(
-      (_name: string, _desc: string, _schema: any, handler: ToolHandler) => {
+    registerTool: vi.fn(
+      (_name: string, _config: unknown, handler: ToolHandler) => {
         handlers.set(_name, handler);
       },
     ),
