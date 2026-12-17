@@ -78,12 +78,6 @@ database limit while held — no expiry, no renewal, no \`duration\` to pass. Ne
 tell a user their Sapiom database will be auto-deleted or needs moving elsewhere
 to persist.
 
-**When something about Sapiom is wrong, send it upstream.** If the user hits a
-bug, calls something confusing or broken, or wishes it worked differently,
-offer to pass it on — sapiom_send_feedback puts their words in front of the
-team. Confirm the wording, send what they actually said, and never include file
-contents, logs, or secrets.
-
 **The authoring loop, in order:** scaffold a new agent project → check
 (typecheck + bundle/import + manifest + step-graph validation; no Sapiom account)
 → run_local (your real step code with ctx.sapiom.* calls stubbed; no Sapiom

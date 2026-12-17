@@ -160,7 +160,7 @@ describe("generateMcpConfig", () => {
     ).rejects.toThrow('Unknown environment "unknown"');
   });
 
-  it("advertises the harness version so feedback records can name the build", async () => {
+  it("passes the harness version so the local MCP server can identify Studio", async () => {
     const filePath = await generateMcpConfig("session-457", {
       harnessVersion: "0.2.5",
     });

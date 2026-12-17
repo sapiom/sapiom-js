@@ -144,7 +144,8 @@ try {
     try {
       await stdio.connect(transport, { timeout: 8_000 });
       const tools = (await stdio.listTools()).tools;
-      assert.equal(tools.length, 27);
+      assert.equal(tools.length, 26);
+      assert(!tools.some((tool) => tool.name === "sapiom_send_feedback"));
       assert.equal(new Set(tools.map((tool) => tool.name)).size, tools.length);
       // The map is one read-only tool computed from code; the stored-map authoring tools
       // (`agent_map_*`) stay private to Studio until they are deleted.

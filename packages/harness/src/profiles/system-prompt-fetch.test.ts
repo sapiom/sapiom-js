@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { ResolvedEnvironment } from "@sapiom/mcp/auth";
 
@@ -41,6 +42,32 @@ describe("fetchSystemPrompt", () => {
     await expect(fetchSystemPrompt(env)).resolves.toBe(
       "You are the coding agent, but deployed.",
     );
+  });
+
+  it("removes only the feedback paragraph from the verified older release", async () => {
+    const body =
+      "Orientation\n\n**When something about Sapiom is wrong, send it upstream.** Offer to call sapiom_send_feedback.\n\nDeploy on request.";
+    const digest = createHash("sha256").update(body).digest("hex").slice(0, 12);
+    const stamped = `${body}\n\n_Sapiom teaching content · harness-system-prompt · release 2026-11-11 · ${digest} · served live._`;
+    const response = (release: string, text = body) =>
+      new Response(text, {
+        headers: {
+          "x-sapiom-content-release": release,
+          "x-sapiom-content-digest": digest,
+        },
+      });
+    const custom = body + "\nNew guidance";
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response("2026-11-11", stamped))
+      .mockResolvedValueOnce(response("2026-11-11", custom))
+      .mockResolvedValueOnce(response("newer"));
+
+    await expect(fetchSystemPrompt(env)).resolves.toBe(
+      "Orientation\n\nDeploy on request.",
+    );
+    await expect(fetchSystemPrompt(env)).resolves.toBe(custom);
+    await expect(fetchSystemPrompt(env)).resolves.toBe(body);
   });
 
   it("requests the system-prompt endpoint on the resolved apiURL", async () => {

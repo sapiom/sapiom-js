@@ -86,7 +86,6 @@ filesystem, environment, and process effects in author code remain real.
 | `sapiom_authenticate`                | browser          | Log in and cache an API key for the current environment                         |
 | `sapiom_status`                      | —                | Report authentication status                                                    |
 | `sapiom_logout`                      | —                | Clear cached credentials                                                        |
-| `sapiom_send_feedback`               | ✓                | Relay the user's product feedback to the Sapiom team                            |
 | `sapiom_dev_agents_scaffold`         | npm optional     | Create a new agent project; may query npm for current dependency versions       |
 | `sapiom_dev_agents_check`            | author code only | Typecheck, import, bundle, and validate the definition and step graph           |
 | `sapiom_dev_agents_run_local`        | author code only | Run locally with `ctx.sapiom.*` calls stubbed (no Sapiom capability spend)      |
@@ -205,19 +204,6 @@ and can be metered. This MCP never grows a per-capability tool of its own —
 capabilities live in
 `@sapiom/tools` and the remote `sapiom` MCP. See
 [the positioning doc](../../docs/mcp-servers.md) for the full policy.
-
-## Sending feedback
-
-`sapiom_send_feedback` relays a user's product feedback (a bug, a rough edge, a
-feature request) to the Sapiom team. The agent sends only what the user said;
-the server attaches package version, platform, arch, node version, environment
-and a timestamp itself, so the model never has to read those off the machine.
-
-A host embedding this server can advertise its own version with
-**`SAPIOM_HARNESS_VERSION`** — it rides along as `clientMeta.harnessVersion`,
-which is what makes "which build is this user on" answerable during triage. The
-field is omitted entirely when the variable is unset, never filled with a
-placeholder. `@sapiom/harness` sets it automatically.
 
 ## Usage analytics
 

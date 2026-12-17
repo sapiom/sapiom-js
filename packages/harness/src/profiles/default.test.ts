@@ -7,12 +7,9 @@ import { DEFAULT_SYSTEM_PROMPT, resolveKnownSystemPrompt } from "./default.js";
 const sha256 = (content: string) =>
   createHash("sha256").update(content, "utf8").digest("hex");
 
-/**
- * Snapshot of the bundled prompt's sha-256. The Sapiom backend pins the same value for
- * the copy it serves, so the two move together — see the drift-guard test below.
- */
+// Pin the offline prompt independently of the version a server currently serves.
 const PINNED_PROMPT_DIGEST =
-  "4d17b137cbe8e90e62a3e8d12aa24f914bfda2254f4f23fc0e54461ab760bf3c";
+  "e90f507e64559154da04b5e4280aeef034e4c5ee4afc21841d28be551ed7fac2";
 
 const legacy = readFileSync(
   new URL("./fixtures/legacy-system-prompt.md", import.meta.url),
@@ -20,19 +17,7 @@ const legacy = readFileSync(
 ).trim();
 
 describe("DEFAULT_SYSTEM_PROMPT", () => {
-  it("stays byte-identical to the copy the backend serves (cross-repo pin, SAP-2810)", () => {
-    // This prompt is served from GET /v1/harness/system-prompt and duplicated here
-    // verbatim as the offline fallback — the path taken when the session-start fetch
-    // fails, which is the one case with no other source of truth. The two must stay
-    // byte-identical, and a doc comment alone has not been enough to hold a pair of
-    // copies like this in step before (SAP-2959).
-    //
-    // Be precise about what this asserts: it is a SNAPSHOT of the local prompt, not a
-    // reading of what the backend serves. Editing the prompt reddens this line, and
-    // greening it means moving the digest — at which point the author is looking
-    // straight at the fact that the backend's pin has to move to the same value, in the
-    // same pair of PRs. What it cannot do is verify the other repository; what it
-    // removes is the silent path.
+  it("pins the bundled offline prompt", () => {
     expect(sha256(DEFAULT_SYSTEM_PROMPT)).toBe(PINNED_PROMPT_DIGEST);
   });
 
@@ -49,7 +34,7 @@ describe("DEFAULT_SYSTEM_PROMPT", () => {
     expect(DEFAULT_SYSTEM_PROMPT).toContain("sapiom_dev_agents_");
     expect(DEFAULT_SYSTEM_PROMPT).toContain(".sapiom/harness-context.json");
     expect(DEFAULT_SYSTEM_PROMPT).toContain("Local Run, Prod Run, and Deploy");
-    expect(DEFAULT_SYSTEM_PROMPT).toContain("sapiom_send_feedback");
+    expect(DEFAULT_SYSTEM_PROMPT).not.toContain("sapiom_send_feedback");
   });
 
   it("orients to the project map without delaying a clear first request", () => {
@@ -62,9 +47,6 @@ describe("DEFAULT_SYSTEM_PROMPT", () => {
   });
 
   it("teaches Vault semantics, agents.launch, receipts/replay, and App Link webhooks (SAP-3180)", () => {
-    // The digest above only proves the two copies match; it cannot tell a sync that keeps
-    // this paragraph from one that drops it. These are the load-bearing facts, so a future
-    // "re-pin the digest" sync that loses them fails here by name.
     expect(DEFAULT_SYSTEM_PROMPT).toContain("ctx.sapiom.vault.get");
     expect(DEFAULT_SYSTEM_PROMPT).toContain(
       "agent code cannot write the Vault",
@@ -103,21 +85,17 @@ describe("known served-prompt compatibility", () => {
     }
   });
 
-  it("preserves the legacy feedback and workspace guidance verbatim", () => {
-    // The legacy LLM paragraph is no longer byte-preserved: the SAP-3180 content release
-    // extends it with `agents.launch` and follows it with a secrets/receipts/webhooks
-    // paragraph. Its load-bearing sentences are asserted below instead; the feedback and
-    // workspace blocks are still carried verbatim.
-    for (const [start, end] of [
-      ["**When something about Sapiom is wrong", "**The authoring loop"],
-      ["**Your current workspace state", "**In your very first reply"],
-    ]) {
-      const block = legacy
-        .slice(legacy.indexOf(start), legacy.indexOf(end))
-        .trim();
-      expect(block.length).toBeGreaterThan(100);
-      expect(DEFAULT_SYSTEM_PROMPT).toContain(block);
-    }
+  it("upgrades the legacy prompt without losing its workspace instructions", () => {
+    const prompt = resolveKnownSystemPrompt(legacy);
+    const workspace = legacy
+      .slice(
+        legacy.indexOf("**Your current workspace state"),
+        legacy.indexOf("**In your very first reply"),
+      )
+      .trim();
+    expect(workspace.length).toBeGreaterThan(100);
+    expect(prompt).toContain(workspace);
+    expect(prompt).not.toContain("sapiom_send_feedback");
   });
 
   it("keeps every legacy LLM call-surface claim while extending the paragraph", () => {

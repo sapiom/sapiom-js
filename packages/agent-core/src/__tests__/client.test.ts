@@ -19,6 +19,8 @@ import { emitEvent } from '../events';
 
 // ── Fetch mock helpers ────────────────────────────────────────────────────────
 
+const hostRootPath = '/v1/capabilities/decisions.evaluate';
+
 type MockResponse = { status: number; body: unknown };
 
 function mockFetch(responses: MockResponse[]): jest.SpyInstance {
@@ -89,12 +91,12 @@ describe('createClient / GatewayClient', () => {
   });
 
   it('postAtHostRoot targets the host root, bypassing the /v1/workflows base', async () => {
-    const spy = mockFetch([{ status: 200, body: { id: 'fb_1' } }]);
+    const spy = mockFetch([{ status: 200, body: { result: true } }]);
     const client = createClient({ host: 'https://example.com', apiKey: 'sk_test' });
-    await client.postAtHostRoot('/v1/studio-feedback', { message: 'hi' });
+    await client.postAtHostRoot(hostRootPath, { message: 'hi' });
 
     const [url, init] = spy.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe('https://example.com/v1/studio-feedback');
+    expect(url).toBe(`https://example.com${hostRootPath}`);
     expect(url).not.toContain('/v1/workflows');
     expect(init.method).toBe('POST');
     expect((init.headers as Record<string, string>)['x-api-key']).toBe('sk_test');
@@ -104,10 +106,10 @@ describe('createClient / GatewayClient', () => {
   it('strips trailing slashes from the host for both bases', async () => {
     const spy = mockFetch([{ status: 200, body: {} }]);
     const client = createClient({ host: 'https://example.com//', apiKey: 'sk' });
-    await client.postAtHostRoot('/v1/studio-feedback');
+    await client.postAtHostRoot(hostRootPath);
     await client.get('/foo');
 
-    expect(spy.mock.calls[0][0]).toBe('https://example.com/v1/studio-feedback');
+    expect(spy.mock.calls[0][0]).toBe(`https://example.com${hostRootPath}`);
     expect(spy.mock.calls[1][0]).toBe('https://example.com/v1/workflows/foo');
   });
 
@@ -129,7 +131,7 @@ describe('createClient / GatewayClient', () => {
   it('maps postAtHostRoot failures through the same error shaping', async () => {
     mockFetch([{ status: 401, body: { message: 'Unauthorized' } }]);
     const client = createClient({ host: 'https://example.com', apiKey: 'bad' });
-    await expect(client.postAtHostRoot('/v1/studio-feedback', {})).rejects.toMatchObject({
+    await expect(client.postAtHostRoot(hostRootPath, {})).rejects.toMatchObject({
       code: 'HTTP_401',
       message: 'Unauthorized',
     });
@@ -257,7 +259,7 @@ describe('GatewayClient credential channel', () => {
   it.each([
     ['get', (c: GatewayClient) => c.get('/foo')],
     ['post', (c: GatewayClient) => c.post('/foo', { a: 1 })],
-    ['postAtHostRoot', (c: GatewayClient) => c.postAtHostRoot('/v1/studio-feedback', {})],
+    ['postAtHostRoot', (c: GatewayClient) => c.postAtHostRoot(hostRootPath, {})],
     ['openStream', (c: GatewayClient) => c.openStream('/executions/e1/stream')],
   ])('%s refuses plaintext to a non-loopback host as NETWORK, before sending', async (_m, call) => {
     const spy = mockFetch([{ status: 200, body: {} }]);
