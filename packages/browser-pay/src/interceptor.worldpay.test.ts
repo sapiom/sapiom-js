@@ -55,10 +55,12 @@ describe("Worldpay eProtect held Script requests", () => {
   let heldSession: string;
   let heldFrame: string;
   const handlers = PSP_HANDLERS as PspHandler[];
+  const registered = [...handlers];
   async function arm(
     selected = true,
     hosted = false,
     environment: "test" | "live" = "live",
+    selectWix = false,
   ) {
     heldSession = hosted ? "hosted" : "page";
     heldFrame = hosted ? "hosted-frame" : "root-frame";
@@ -67,7 +69,6 @@ describe("Worldpay eProtect held Script requests", () => {
         ? "https://request.eprotect.vantivprelive.com"
         : "https://request.eprotect.vantivcnp.com"
       : origin;
-    handlers.splice(0, handlers.length, worldpayEprotectHandler);
     calls = [];
     events = [];
     answer = async () => response;
@@ -104,9 +105,12 @@ describe("Worldpay eProtect held Script requests", () => {
         number,
         injectionRef: "22222222-2222-4222-8222-222222222222",
       },
-      processorProfiles: selected
-        ? [{ profileId: "worldpay-eprotect", environment }]
-        : [],
+      processorProfiles: [
+        ...(selected ? [{ profileId: "worldpay-eprotect", environment }] : []),
+        ...(selectWix
+          ? [{ profileId: "wix", environment: "live" as const }]
+          : []),
+      ],
       timeoutMs: 2000,
       attemptTimeoutMs: 1000,
       relay: httpPaymentRelay({
@@ -213,7 +217,7 @@ describe("Worldpay eProtect held Script requests", () => {
   afterEach(async () => {
     await handle?.detach();
     await stub?.close();
-    handlers.splice(0, handlers.length, worldpayEprotectHandler);
+    handlers.splice(0, handlers.length, ...registered);
   });
 
   it.each([
@@ -250,6 +254,18 @@ describe("Worldpay eProtect held Script requests", () => {
       ).toBe(response.outcome === "relayed" ? response.response.body : "");
     },
   );
+  it("keeps Wix and Worldpay registered without cross-routing a hosted GET", async () => {
+    expect(registered.map((handler) => handler.profileId)).toEqual(
+      expect.arrayContaining(["wix", "worldpay-eprotect"]),
+    );
+    await arm(true, true, "live", true);
+    pause("hosted-get");
+    await settled("hosted-get", "Fetch.fulfillRequest");
+    expect(calls.map((request) => request.profileId)).toEqual([
+      "worldpay-eprotect",
+    ]);
+  });
+
   it("refuses recognized requests when selection is off without generic fallback", async () => {
     await arm(false);
     pause("off");
