@@ -55,6 +55,21 @@ describe("registerTool pass-through", () => {
     expect(input.safeParse({ dir: ".", dri: "." }).success).toBe(false);
   });
 
+  it("registers an empty shape as an object that drops extra keys", () => {
+    const { server, registrations } = createMockServer();
+
+    registerTool(server, "tool_none", "takes nothing", {}, async () => ({
+      content: [{ type: "text" as const, text: "ok" }],
+    }));
+
+    const input = registrations[0].schema as z.ZodObject;
+    expect(input.safeParse({}).success).toBe(true);
+    expect(input.safeParse({ random_string: "x" })).toEqual({
+      success: true,
+      data: {},
+    });
+  });
+
   it("invokes the handler with the same args and extra, and returns its result unchanged", async () => {
     const { server, registrations } = createMockServer();
     const result = { content: [{ type: "text" as const, text: "hello" }] };

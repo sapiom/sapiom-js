@@ -3,9 +3,10 @@
  * converts a shape at `tools/list` time, so this pins the fields clients rely on
  * (properties, required, types) whatever zod version produces them.
  *
- * Every tool's input is strict: it advertises `additionalProperties: false`, and
- * a call with an argument the tool does not declare is refused before the
- * handler runs.
+ * Every tool that takes arguments has a strict input: it advertises
+ * `additionalProperties: false`, and a call with an argument the tool does not
+ * declare is refused before the handler runs. A tool that takes none ignores
+ * extra keys.
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -139,12 +140,28 @@ describe("tool input schemas over tools/list", () => {
     expect(JSON.parse(text).error.code).toBe("NOT_AUTHENTICATED");
   });
 
-  it("advertises additionalProperties: false on every tool", async () => {
+  it("advertises additionalProperties: false on every tool that takes arguments", async () => {
     const { tools } = await (await connect()).listTools();
 
     expect(tools.length).toBeGreaterThan(20);
+    const takesNone = (tool: (typeof tools)[number]) =>
+      Object.keys(tool.inputSchema.properties ?? {}).length === 0;
+    expect(
+      tools
+        .filter(takesNone)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual([
+      "sapiom_authenticate",
+      "sapiom_dev_app_list",
+      "sapiom_logout",
+      "sapiom_status",
+    ]);
     const open = tools
-      .filter((tool) => tool.inputSchema.additionalProperties !== false)
+      .filter(
+        (tool) =>
+          !takesNone(tool) && tool.inputSchema.additionalProperties !== false,
+      )
       .map((tool) => tool.name);
     expect(open).toEqual([]);
   });
@@ -184,25 +201,18 @@ describe("tool input schemas over tools/list", () => {
     );
   });
 
-  it("runs a zero-argument tool on empty arguments and refuses an extra key", async () => {
+  it("runs a zero-argument tool on empty arguments and ignores an extra key", async () => {
     const client = await connect();
 
-    const empty = await client.callTool({
-      name: "sapiom_status",
-      arguments: {},
-    });
-    expect(empty.isError).toBeFalsy();
-    expect((empty.content as Array<{ text: string }>)[0]!.text).toContain(
-      "Not authenticated",
-    );
-
-    const extra = await client.callTool({
-      name: "sapiom_status",
-      arguments: { verbose: true },
-    });
-    expect(extra.isError).toBe(true);
-    const extraText = (extra.content as Array<{ text: string }>)[0]!.text;
-    expect(extraText).toContain("verbose");
-    expect(extraText).not.toContain("Not authenticated");
+    for (const args of [{}, { random_string: "x" }]) {
+      const result = await client.callTool({
+        name: "sapiom_status",
+        arguments: args,
+      });
+      expect(result.isError).toBeFalsy();
+      expect((result.content as Array<{ text: string }>)[0]!.text).toContain(
+        "Not authenticated",
+      );
+    }
   });
 });
