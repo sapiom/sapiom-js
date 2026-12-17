@@ -31,7 +31,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { isPspCandidateUrl, recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -98,6 +98,7 @@ export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
   | "handler_conflict"
+  | "card_shaped_metadata"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -552,6 +553,7 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly reservedOperations = new Set<string>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
@@ -1269,6 +1271,7 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
+      !isPspCandidateUrl(request.url) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1315,7 +1318,7 @@ class PaymentInterceptor {
       profileRelayed: (profileId) =>
         this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
-      frameInSession: async (frameId) => {
+      frameInSession: async (frameId, includeRoot = false) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
         if (session.type === "iframe" && frameId === session.targetId)
@@ -1329,8 +1332,10 @@ class PaymentInterceptor {
             : undefined;
         return Boolean(
           tree &&
-          Array.isArray(tree.childFrames) &&
-          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+          frameTreeContains(
+            includeRoot ? tree : { childFrames: tree.childFrames },
+            frameId,
+          ),
         );
       },
       placeholderOrigin: async (frameId) => {
@@ -1400,7 +1405,7 @@ class PaymentInterceptor {
           )
         : { kind: "none" as const };
     if (handler.kind === "refused")
-      return { action: "fail", reason: "handler_conflict" };
+      return { action: "fail", reason: handler.reason ?? "handler_conflict" };
     if (
       handler.kind === "matched" &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
@@ -1552,10 +1557,18 @@ class PaymentInterceptor {
     } else {
       route = {};
     }
+    const uncertaintyKey =
+      handler.kind === "matched" && handler.recognised.uncertaintyUrl
+        ? paymentIdempotencyKey(
+            request.method,
+            handler.recognised.uncertaintyUrl,
+            read.body,
+          )
+        : idempotencyKey;
     if (
       this.unknownKeys.has(idempotencyKey) ||
       (handler.kind === "matched" &&
-        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+        this.handlerUnknownKeys.get(handler.profileId)?.has(uncertaintyKey))
     ) {
       return { action: "fail", reason: "unknown" };
     }
@@ -1576,6 +1589,13 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
+    // A JSONP answer is valid for just one callback in one frame. Reserve before
+    // dispatch so a concurrent tab cannot join a flight or start a second one.
+    if (handler.kind === "matched" && handler.recognised.uncertaintyUrl) {
+      if (this.reservedOperations.has(uncertaintyKey))
+        return { action: "fail", reason: "handler_conflict" };
+      this.reservedOperations.add(uncertaintyKey);
+    }
     const decision = await this.awaitRelay(
       {
         injectionRef: this.options.placeholder.injectionRef,
@@ -1599,7 +1619,7 @@ class PaymentInterceptor {
     ) {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
-      keys.add(idempotencyKey);
+      keys.add(uncertaintyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (
