@@ -29,7 +29,7 @@ import { z } from "zod/v4";
  *              (no_child_ran_today, cooldown_due, stale_no_result).
  *   - assess   hands the situations to a model that may ONLY pick from a fixed
  *              allow-list of "plays"; the JSON is re-validated against that list.
- *   - actuate  executes the plan deterministically behind six guardrails
+ *   - actuate  executes the plan deterministically behind the actuate guardrails
  *              (allow-list re-check, escalate-only, only-surfaced-targets,
  *              per-day cooldown, single-open, fan-out cap), launching each member
  *              as a child agent and appending a member.launched row.
@@ -44,13 +44,14 @@ import { z } from "zod/v4";
  * append a `member.result` row when they finish, so the brain can tell a launch
  * that produced a result from one that went silent.
  *
- * ── Known platform gap: child launch is a raw HTTP call ───────────────────────
- * The clean `ctx.sapiom.agents.launch` posts to a `/agents/v1` route that 404s on
- * the deployed backend today. So children are launched by a raw
+ * ── Reported platform gap: child launch is a raw HTTP call ────────────────────
+ * The clean `ctx.sapiom.agents.launch` posts to a `/agents/v1` route that was
+ * reported as returning 404; the report was never reproduced against production
+ * (see the comment above `WF_BASE`). So children are launched by a raw
  * `POST https://api.sapiom.ai/v1/workflows/executions` with `x-api-key`, resolving
  * slug->definitionId from a cached `/definitions` list with a static fallback map.
  * This template copies that pattern rather than fighting it; migrate to
- * `agents.launch` if/when it is fixed (see README).
+ * `agents.launch` once it is confirmed working (see README).
  *
  * ── Determinism / offline tracing ─────────────────────────────────────────────
  * Raw Postgres/Slack sockets and the raw-HTTP child launch aren't stubbable by

@@ -50,6 +50,9 @@ export interface BaseSapiomIntegrationConfig {
    */
   servicesDomain?: string;
 
+  /** Exact Vault base URL, overriding the services domain. */
+  vaultBaseURL?: string;
+
   /**
    * Request timeout in milliseconds
    * @internal
@@ -170,6 +173,7 @@ export function initializeSapiomClient(
     headers: config?.headers,
     retry: config?.retry,
     vaultReadRetry: config?.vaultReadRetry,
+    vaultBaseURL: config?.vaultBaseURL,
     backgroundRefresh: config?.backgroundRefresh,
   });
 }

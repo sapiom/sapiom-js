@@ -33,8 +33,7 @@ import { z } from "zod/v4";
  * reasoning (`ctx.sapiom.llm.run`), and the
  * attestation upload (`fileStorage.upload`).
  *
- * Side-effect discipline (copied from `scheduled-research-brief` /
- * `human-in-the-loop`):
+ * Side-effect discipline (copied from `human-in-the-loop`):
  *   - `dryRun` gates the one irreversible action: `archive` computes the
  *     attestation and returns it as a preview WITHOUT uploading anything. The
  *     upload's presigned PUT is a raw `fetch` (not a stubbed capability), so it

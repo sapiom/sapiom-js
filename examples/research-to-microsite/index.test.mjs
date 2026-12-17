@@ -177,9 +177,9 @@ test("builtNotPublished is a meaningful terminal that names the local-mode limit
   assert.match(out.note, /deployed Sapiom stack/i);
 });
 
-// `gather` absorbs `web-research-digest`'s search step and adds multi-query
-// dedupe: complementary queries routinely resurface the same page, and
-// `gather` must not pay to scrape it twice.
+// `gather` runs several queries and dedupes across them: complementary
+// queries routinely resurface the same page, and `gather` must not pay to
+// scrape it twice.
 
 test("gather dedupes candidates across queries by normalized URL before scraping", async () => {
   const scrapeCalls = [];

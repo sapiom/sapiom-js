@@ -20,10 +20,9 @@ score parser, the same shape `eval-gate/judge.ts` uses. Inside a step's
 `ctx.sapiom.sandboxes.attach` + `box.deployPreview`,
 `ctx.sapiom.domains.dns.create`).
 
-This template absorbed and replaces `web-research-digest` — its
-search → cited-digest shape is a strict subset of `gather` → `synthesize`
-here (multiple queries, deduped, full-text scraped, rather than one search's
-synthesized answer).
+A plain search → cited-digest agent is a strict subset of `gather` →
+`synthesize` here (multiple queries, deduped, full-text scraped, rather than
+one search's synthesized answer).
 
 ## Authoring
 

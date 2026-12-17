@@ -476,7 +476,8 @@ await browser.profiles.delete({
 
 Recording methods require a session created with `recording: true`. Pause and
 resume apply while it is active. List, fetch, and delete use the same secret session
-ID. `fetch` streams the primary video through Sapiom and returns a standard
+ID. `list` takes it as a string or as `{ sessionId }`. `fetch` streams the
+primary video through Sapiom and returns a standard
 `Response`, including HTTP 206 and range headers when requested. It does not return
 a provider download URL. Consume or cancel the body; supply `signal` to abort.
 

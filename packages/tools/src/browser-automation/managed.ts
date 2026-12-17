@@ -157,7 +157,11 @@ function pathOf({ template, ids }: Route): string {
     const id = (ids as Record<string, unknown>)[name];
     if (typeof id !== "string" || id === "" || id === "." || id === "..")
       throw new BrowserAutomationHttpError(
-        `${name} is required and must be a non-empty string other than . or ..`,
+        // Usually `{ sessionId }` given to a call that takes the ID itself. Say so, and that
+        // nothing was sent, so the 400 isn't read as the server's answer.
+        typeof id === "object" && id !== null
+          ? `${name} must be a string, not an object. Nothing was sent.`
+          : `${name} is required and must be a non-empty string other than . or ..`,
         400,
         { error: "invalid_id" },
       );
@@ -326,13 +330,18 @@ export function managedBrowserApi(
         }>("DELETE", route("/profiles/:profileId", input), undefined, input.idempotencyKey),
     },
     recordings: {
-      list: (sessionId: string) =>
-        requests
+      /** Takes the session ID, or `{ sessionId }` as the other recording calls do. */
+      list: (session: string | { sessionId: string }) => {
+        // `?.`: a missing session still gets pathOf's invalid_id error, not a TypeError.
+        const sessionId =
+          typeof session === "string" ? session : session?.sessionId;
+        return requests
           .forSession(sessionId)
           .call<BrowserRecordings>(
             "GET",
             route("/sessions/:sessionId/recordings", { sessionId }),
-          ),
+          );
+      },
       pause: (input: BrowserRecordingControl) =>
         recordingControl("pause", input),
       resume: (input: BrowserRecordingControl) =>

@@ -621,6 +621,74 @@ it("rejects a missing or dot-segment ID before sending a request", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("lists recordings from the session ID or from { sessionId }, as the other recording calls take it", async () => {
+  const { sent, api } = fixture(reply({ items: [] }));
+  for (const sessionId of ["kb_session-1", "session/1"]) {
+    await api.recordings.list(sessionId);
+    await api.recordings.list({ sessionId });
+  }
+  expect(sent().map(({ method, url }) => `${method} ${url}`)).toEqual([
+    "GET https://sessions.fixture.test/v1/browser/sessions/kb_session-1/recordings",
+    "GET https://sessions.fixture.test/v1/browser/sessions/kb_session-1/recordings",
+    "GET https://fixture.test/v1/browser/sessions/session%2F1/recordings",
+    "GET https://fixture.test/v1/browser/sessions/session%2F1/recordings",
+  ]);
+  // The local stub takes the method's type from the same place, so it accepts both too.
+  const stub = createStubClient();
+  expect(
+    (
+      await stub.browserAutomation.recordings.list({
+        sessionId: "stub-session",
+      })
+    ).items,
+  ).toHaveLength(1);
+});
+
+it("refuses a recordings list without a session ID with invalid_id, not a TypeError", async () => {
+  const { api, fetch } = fixture();
+  for (const session of [undefined, null, {}]) {
+    await expect(
+      api.recordings.list(session as unknown as string),
+    ).rejects.toMatchObject({
+      status: 400,
+      body: { error: "invalid_id" },
+      message:
+        "sessionId is required and must be a non-empty string other than . or ..",
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("says when a call that takes an ID gets an object, and that nothing was sent", async () => {
+  const { api, fetch } = fixture();
+  // What an untyped caller sends when it gives these calls an object, as the others take.
+  const asId = (ids: object) => ids as unknown as string;
+  const calls: Array<[name: string, call: () => Promise<unknown>]> = [
+    ["sessionId", () => api.sessions.get(asId({ sessionId: "kb_session-1" }))],
+    [
+      "sessionId",
+      () => api.sessions.closeManaged(asId({ sessionId: "session-1" })),
+    ],
+    [
+      "idempotencyKey",
+      () => api.sessions.recover(asId({ idempotencyKey: "open-key" })),
+    ],
+    ["profileId", () => api.profiles.get(asId({ profileId: "kp_profile-1" }))],
+    ["taskId", () => api.tasks.get(asId({ taskId: "task-1" }))],
+    ["taskId", () => api.tasks.interventions(asId({ taskId: "task-1" }))],
+  ];
+  for (const [name, call] of calls) {
+    const error = await call().catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(BrowserAutomationHttpError);
+    expect(error).toMatchObject({
+      status: 400,
+      body: { error: "invalid_id" },
+      message: `${name} must be a string, not an object. Nothing was sent.`,
+    });
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 it("binds profile and recording methods to the explicit client and Local Run overrides", async () => {
   const fetch = jest.fn(reply({ profileId: "profile-1", status: "ready" }));
   const client = createClient({ apiKey: "test-key", fetch });

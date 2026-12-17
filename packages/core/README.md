@@ -389,3 +389,9 @@ millisecond. After a failed attempt, if less than **50ms** remains before the
 next attempt, the SDK stops and rethrows the last failure. This can skip a final
 recovery opportunity but avoids replacing a useful server/network error with a
 near-zero timeout. The first attempt is still allowed with a budget below 50ms.
+
+Set `vaultBaseURL` to an exact Vault endpoint (including any path prefix) when
+your deployment uses a custom URL. It overrides `servicesDomain` for Vault only;
+the API endpoint and credential transport protections are unchanged. Vault reads
+require valid JSON on successful responses: malformed JSON rejects instead of
+being mistaken for an empty secret set.

@@ -6,9 +6,8 @@ and deploy it as a **live site** — not just a document. (The deployed
 preview is currently short-lived; a durable public URL is tracked in
 SAP-2211 — see **publish** below.)
 
-This template absorbs and replaces `web-research-digest`: a plain search →
-cited digest is a strict subset of what `gather` → `synthesize` does here
-(multiple queries, deduped, full-text scraped).
+A plain search → cited digest is a strict subset of what `gather` →
+`synthesize` does here (multiple queries, deduped, full-text scraped).
 
 ## What it does
 

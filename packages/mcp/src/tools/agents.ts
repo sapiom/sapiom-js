@@ -384,7 +384,7 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
         .string()
         .optional()
         .describe(
-          "Registry template id to fork then clone (e.g. 'web-research-digest'). Mutually exclusive with forkId and definitionId.",
+          "Registry template id to fork then clone (e.g. 'research-to-microsite'). Mutually exclusive with forkId and definitionId.",
         ),
       forkId: z
         .string()

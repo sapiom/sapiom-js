@@ -2,10 +2,7 @@
 
 Research a niche, dedupe and rank the sources, write and self-edit the issue
 against a quality bar, illustrate it, and email it to your subscribers — on a
-weekly cadence. This template absorbs two siblings that used to ship
-separately: `news-roundup` (the dedupe/rank discipline) and
-`scheduled-research-brief` (the honest zero-setup, demo-inbox delivery). Fork
-this one instead of either.
+weekly cadence.
 
 ## What it does
 

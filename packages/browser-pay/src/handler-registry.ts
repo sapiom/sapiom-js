@@ -1,5 +1,6 @@
 import { cardConnectHandler } from "./cardconnect-handler.js";
 import { cloverHandler } from "./clover-handler.js";
+import { wixHandler } from "./wix-handler.js";
 import type {
   HandlerPorts,
   HeldRequest,
@@ -12,6 +13,7 @@ import { worldpayEprotectHandler } from "./worldpay-eprotect-handler.js";
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
+  wixHandler,
   worldpayEprotectHandler,
 ];
 export function isPspCandidateUrl(value: string): boolean {

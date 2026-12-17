@@ -21,6 +21,7 @@ describe("VaultAPI", () => {
     expect(result).toEqual({ OPENAI_API_KEY: "sk-test" });
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      responseType: "json",
       retry: false,
       signal: undefined,
       timeoutMs: expect.any(Number),
@@ -36,6 +37,7 @@ describe("VaultAPI", () => {
     expect(result).toEqual({ A: "1", B: "2" });
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      responseType: "json",
       retry: false,
       signal: undefined,
       timeoutMs: expect.any(Number),
@@ -52,6 +54,7 @@ describe("VaultAPI", () => {
     expect(result).toEqual({});
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      responseType: "json",
       retry: false,
       signal: undefined,
       timeoutMs: expect.any(Number),
@@ -71,6 +74,7 @@ describe("VaultAPI", () => {
     expect(result).toBe("sk-test");
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      responseType: "json",
       retry: false,
       signal: undefined,
       timeoutMs: expect.any(Number),
@@ -144,6 +148,7 @@ describe("VaultAPI", () => {
 
     expect(requestMock).toHaveBeenCalledWith({
       method: "GET",
+      responseType: "json",
       retry: false,
       signal: undefined,
       timeoutMs: expect.any(Number),

@@ -47,11 +47,10 @@ import {
  *     ─▶ build (models.coding → a git repo) ─▶ publish (durable sandbox + deployPreview from git)
  *     ─▶ mapDomain (domains.dns) ─▶ live
  *
- * This template absorbs and replaces `web-research-digest` (search → cited
- * digest): everything that one showed off — a real `web.search`, a numbered
- * `[n]` source list a reader can click through — is a strict subset of the
- * `gather` → `synthesize` path here, now backed by full-text scrapes and
- * multiple queries instead of a single search's synthesized answer.
+ * A plain search → cited digest — a real `web.search`, a numbered `[n]`
+ * source list a reader can click through — is a strict subset of the
+ * `gather` → `synthesize` path here, which is backed by full-text scrapes
+ * and multiple queries instead of a single search's synthesized answer.
  *
  * The self-critique loop: `synthesize` produces a report; `critique` — a
  * second, independent model call reading the FIRST call's output, i.e.

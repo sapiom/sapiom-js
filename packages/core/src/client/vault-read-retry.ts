@@ -56,6 +56,7 @@ export async function readVault<T>(
   options: VaultReadOptions | undefined,
   request: HttpRequestConfig,
 ): Promise<T> {
+  request = { ...request, responseType: "json" };
   const signal = options?.signal;
   signal?.throwIfAborted();
   if (retry === false)
