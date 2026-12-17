@@ -61,6 +61,8 @@ describe("Worldpay eProtect held Script requests", () => {
     hosted = false,
     environment: "test" | "live" = "live",
     selectWix = false,
+    pageOrigin = origin,
+    frameOrigin = pageOrigin,
   ) {
     heldSession = hosted ? "hosted" : "page";
     heldFrame = hosted ? "hosted-frame" : "root-frame";
@@ -68,7 +70,7 @@ describe("Worldpay eProtect held Script requests", () => {
       ? environment === "test"
         ? "https://request.eprotect.vantivprelive.com"
         : "https://request.eprotect.vantivcnp.com"
-      : origin;
+      : frameOrigin;
     calls = [];
     events = [];
     answer = async () => response;
@@ -94,7 +96,7 @@ describe("Worldpay eProtect held Script requests", () => {
         if (command.params.expression === "location.origin")
           return {
             result: {
-              value: command.sessionId === "hosted" ? heldOrigin : origin,
+              value: command.sessionId === "hosted" ? heldOrigin : pageOrigin,
             },
           };
       }
@@ -134,7 +136,7 @@ describe("Worldpay eProtect held Script requests", () => {
       params: {
         sessionId: "page",
         waitingForDebugger: true,
-        targetInfo: { targetId: "page-target", type: "page", url: origin },
+        targetInfo: { targetId: "page-target", type: "page", url: pageOrigin },
       },
     });
     await waitFor(
@@ -218,6 +220,189 @@ describe("Worldpay eProtect held Script requests", () => {
     await handle?.detach();
     await stub?.close();
     handlers.splice(0, handlers.length, ...registered);
+  });
+
+  describe("Summit guest checkout", () => {
+    const summit = "https://www.summitracing.com";
+    const endpoint = summit + "/data/checkout/paymentcomplete";
+    const guest = url().replace("orderId=order-1", "orderId=");
+    const body = JSON.stringify({
+      PaymentMethod: "CreditCard",
+      PurchaseOrder: null,
+      IoBlackBox: "synthetic",
+      EprotectCard: {
+        RegistrationId: "tok_fixture",
+        Type: "MC",
+        VantivTxnId: "txn",
+        FirstSix: "424242",
+        LastFour: "4242",
+      },
+      Expiration: { ExpirationMonth: 12, ExpirationYear: 2031 },
+    });
+    const headers = {
+      "Content-Type": "application/json; charset=utf-8",
+      Cookie: "session=synthetic",
+      "X-CSRF-TOKEN": "csrf",
+    };
+    function post(id: string, postData = body, address = endpoint, extra = {}) {
+      pause(id, address, {
+        resourceType: "Fetch",
+        request: { url: address, method: "POST", postData, headers, ...extra },
+      });
+    }
+    async function register() {
+      await arm(true, false, "live", true, summit);
+      pause("register", guest);
+      await settled("register", "Fetch.fulfillRequest");
+      // eProtect replaces the original input with a mask before the merchant POST.
+      field.value = "XXXXXXXXXXXX4242";
+    }
+    it.each(["CreditCard", "DebitCard"])(
+      "relays the matching %s once, retaining body bytes, session and CSRF",
+      async (method) => {
+        await register();
+        const value = body.replace("CreditCard", method);
+        answer = async () => ({
+          outcome: "relayed",
+          response: {
+            status: 200,
+            headers: {},
+            body: '{"CheckoutResult":{"CheckoutStatus":"Confirmation"}}',
+          },
+        });
+        post("complete", "ignored decoded text", endpoint, {
+          postDataEntries: [{ bytes: Buffer.from(value).toString("base64") }],
+        });
+        await settled("complete", "Fetch.fulfillRequest");
+        post("duplicate", value);
+        await settled("duplicate");
+        expect(calls).toHaveLength(2);
+        expect(calls[0].request.url).toBe(guest);
+        expect(calls[1]).toMatchObject({
+          profileId: "worldpay-eprotect",
+          pageOrigin: summit,
+          request: {
+            url: endpoint,
+            method: "POST",
+            body: value,
+            headers: {
+              origin: summit,
+              cookie: headers.Cookie,
+              "x-csrf-token": "csrf",
+            },
+          },
+        });
+        expect(JSON.stringify(events)).not.toMatch(
+          /tok_fixture|session=synthetic|IoBlackBox/,
+        );
+      },
+    );
+    it("refuses missing or implicit orderId and an unobserved PCI flag", async () => {
+      await arm(true, false, "live", false, summit);
+      for (const [id, value] of Object.entries({
+        omitted: guest.replace("&orderId=", ""),
+        bare: guest.replace("orderId=", "orderId"),
+        invalid: guest.replace(
+          "pciNonSensitive=false",
+          "pciNonSensitive=undefined",
+        ),
+      })) {
+        pause(id, value);
+        await settled(id);
+      }
+      expect(calls).toHaveLength(0);
+    });
+    it.each([
+      [origin, origin],
+      [summit, origin],
+      [origin, summit],
+    ])(
+      "never grants guest metadata to an unrelated page or frame %s %s",
+      async (page, frame) => {
+        await arm(true, false, "live", false, page, frame);
+        pause("foreign", guest);
+        await settled("foreign");
+        expect(calls).toHaveLength(0);
+      },
+    );
+    it("blocks early, malformed, unbound and cross-origin completion without native fallback", async () => {
+      await arm(true, false, "live", false, summit);
+      post("early");
+      await settled("early");
+      pause("register", guest);
+      await settled("register", "Fetch.fulfillRequest");
+      post("malformed", "{");
+      post("different", body.replace("tok_fixture", "another"));
+      post("wallet", body.replace("CreditCard", "PayPal"));
+      post("query", body, endpoint + "?other");
+      post("foreign", body, endpoint.replace(summit, origin));
+      post("bad-origin", body, endpoint, {
+        headers: { ...headers, Origin: origin },
+      });
+      post("missing-cookie", body, endpoint, {
+        headers: { ...headers, Cookie: "" },
+      });
+      post("missing-csrf", body, endpoint, {
+        headers: { ...headers, "X-CSRF-TOKEN": "" },
+      });
+      post("unreadable", body, endpoint, {
+        postDataEntries: [{ bytes: "/w==" }],
+      });
+      for (const id of [
+        "malformed",
+        "different",
+        "wallet",
+        "query",
+        "foreign",
+        "bad-origin",
+        "missing-cookie",
+        "missing-csrf",
+        "unreadable",
+      ])
+        await settled(id);
+      expect(calls).toHaveLength(1);
+    });
+    it.each(["unknown", "mismatched-callback", "refused"])(
+      "never follows %s registration with native payment or new ciphertext",
+      async (reason) => {
+        await arm(true, false, "live", false, summit);
+        answer = async () =>
+          reason === "unknown"
+            ? { outcome: "unknown" }
+            : {
+                outcome: "relayed",
+                response: {
+                  status: 200,
+                  headers: {},
+                  body:
+                    reason === "refused"
+                      ? 'JS1_2({"response":"889"});'
+                      : 'JS9_9({"response":"870","paypageRegistrationId":"tok_fixture"});',
+                },
+              };
+        pause("register", guest);
+        await settled(
+          "register",
+          reason === "unknown" ? "Fetch.failRequest" : "Fetch.fulfillRequest",
+        );
+        post("complete");
+        await settled("complete");
+        pause("again", url(3));
+        await settled("again");
+        expect(calls).toHaveLength(1);
+      },
+    );
+    it("consumes registration before dispatch and refuses a changed POST after uncertainty", async () => {
+      await register();
+      answer = async () => ({ outcome: "unknown" });
+      post("one");
+      post("two", body.replace("synthetic", "changed"));
+      await settled("one");
+      await settled("two");
+      post("three", body.replace("synthetic", "again"));
+      await settled("three");
+      expect(calls).toHaveLength(2);
+    });
   });
 
   it.each([
