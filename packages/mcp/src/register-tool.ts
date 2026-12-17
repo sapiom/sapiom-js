@@ -37,10 +37,14 @@ export interface RegisterToolOptions {
  * not name fails validation before the handler runs. A misspelled or stale
  * argument is an error the caller sees, never a value silently dropped.
  *
- * A zero-argument tool passes `{}` as `schema`, which accepts only an empty
- * argument object, and the handler just ignores its (empty) `args`. This is
- * the pre-existing convention of the direct `server.tool` call sites this
- * seam replaced, preserved as-is; no schema-less overload is needed.
+ * A zero-argument tool passes `{}` as `schema`, and the handler just ignores
+ * its `args`. This is the pre-existing convention of the direct `server.tool`
+ * call sites this seam replaced, preserved as-is; no schema-less overload is
+ * needed. That input is not strict: extra keys are dropped before the handler
+ * runs. Some clients are reported to add a placeholder key to tools that take
+ * no arguments, and the agent cannot remove it, so refusing the key would make
+ * those tools (`sapiom_authenticate` among them) impossible to call. With no
+ * declared argument, a stray key cannot be a misspelling of one.
  */
 export function registerTool<Args extends ZodRawShape>(
   server: McpServer,
@@ -51,7 +55,8 @@ export function registerTool<Args extends ZodRawShape>(
   options: RegisterToolOptions = {},
 ): void {
   const mode = options.telemetryArgs ?? "full";
-  const inputSchema = z.strictObject(schema);
+  const inputSchema =
+    Object.keys(schema).length > 0 ? z.strictObject(schema) : z.object(schema);
   const wrapped = (async (args: unknown, extra: unknown) => {
     const startedAt = performance.now();
     try {
