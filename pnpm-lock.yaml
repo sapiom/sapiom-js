@@ -11,21 +11,9 @@ importers:
       '@changesets/cli':
         specifier: ^2.27.1
         version: 2.31.0(@types/node@20.19.43)
-      '@types/node':
-        specifier: ^20.11.30
-        version: 20.19.43
-      '@typescript-eslint/eslint-plugin':
-        specifier: ^7.3.1
-        version: 7.18.0(@typescript-eslint/parser@7.18.0(eslint@8.57.1)(typescript@5.9.3))(eslint@8.57.1)(typescript@5.9.3)
-      '@typescript-eslint/parser':
-        specifier: ^7.3.1
-        version: 7.18.0(eslint@8.57.1)(typescript@5.9.3)
       ajv:
         specifier: ^8.12.0
         version: 8.20.0
-      eslint:
-        specifier: ^8.57.0
-        version: 8.57.1
       playwright:
         specifier: ^1.61.0
         version: 1.61.1
@@ -286,9 +274,6 @@ importers:
 
   packages/cli:
     dependencies:
-      '@sapiom/agent':
-        specifier: workspace:^
-        version: link:../agent
       '@sapiom/agent-core':
         specifier: workspace:^
         version: link:../agent-core
@@ -301,9 +286,6 @@ importers:
       commander:
         specifier: ^14.0.2
         version: 14.0.3
-      zod:
-        specifier: ^3.25.76
-        version: 3.25.76
     devDependencies:
       '@types/jest':
         specifier: ^29.5.14
@@ -403,9 +385,6 @@ importers:
       typescript:
         specifier: ^5.4.2
         version: 5.9.3
-      undici:
-        specifier: ^7.16.0
-        version: 7.28.0
 
   packages/langchain:
     dependencies:
@@ -449,9 +428,6 @@ importers:
       typescript:
         specifier: ^5.4.2
         version: 5.9.3
-      zod:
-        specifier: ^3.23.0
-        version: 3.25.76
 
   packages/langchain-classic:
     dependencies:
@@ -554,9 +530,6 @@ importers:
       '@types/jest':
         specifier: ^29.5.14
         version: 29.5.14
-      '@types/nock':
-        specifier: ^11.1.0
-        version: 11.1.0
       '@types/node':
         specifier: ^20.11.30
         version: 20.19.43
@@ -1941,10 +1914,6 @@ packages:
 
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
-
-  '@types/nock@11.1.0':
-    resolution: {integrity: sha512-jI/ewavBQ7X5178262JQR0ewicPAcJhXS/iFaNJl0VHLfyosZ/kwSrsa6VNQNSO8i9d8SqdRgOtZSOKJ/+iNMw==}
-    deprecated: This is a stub types definition. nock provides its own type definitions, so you do not need this installed.
 
   '@types/node@12.20.55':
     resolution: {integrity: sha512-J8xLz7q2OFulZ2cyGTLE1TbbZcjpno7FaN6zdJNrgAdrJ+DZzh/uFR6YrTb4C+nXakvud8Q4+rbhoIWlYQbUFQ==}
@@ -4099,10 +4068,6 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
-  undici@7.28.0:
-    resolution: {integrity: sha512-cRZYrTDwWznlnRiPjggAGxZXanty6M8RV1ff8Wm4LWXBp7/IG8v5DnOm74DtUBp9OONpK75YlPnIjQqX0dBDtA==}
-    engines: {node: '>=20.18.1'}
-
   unicorn-magic@0.3.0:
     resolution: {integrity: sha512-+QBBXBCvifc56fsbuxZQ6Sic3wqqc3WWaqxs58gvJrcOuN83HGTCwz3oS5phzU9LthRNE9VrJCFCLUgHeeFnfA==}
     engines: {node: '>=18'}
@@ -5676,10 +5641,6 @@ snapshots:
 
   '@types/ms@2.1.0':
     optional: true
-
-  '@types/nock@11.1.0':
-    dependencies:
-      nock: 14.0.15
 
   '@types/node@12.20.55': {}
 
@@ -8016,8 +7977,6 @@ snapshots:
   underscore@1.13.8: {}
 
   undici-types@6.21.0: {}
-
-  undici@7.28.0: {}
 
   unicorn-magic@0.3.0: {}
 
