@@ -1070,6 +1070,55 @@ describe("reportOutcome", () => {
     },
   );
 
+  it("preserves the original report ID when the server normalizes UUID case", async () => {
+    const original = "ABCD1234-0000-4000-8000-00000000000F";
+    const fetchImpl = answering({
+      ...receipt("unknown"),
+      reportId: original.toLowerCase(),
+    });
+    const result = await reportOutcome({
+      ...options,
+      injectionRef,
+      reportId: original,
+      status: "unknown",
+      fetchImpl,
+    });
+    expect(result.reportId).toBe(original);
+    expect(requestBody(fetchImpl)).toMatchObject({ reportId: original });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { type: "update_checkout", actor: "system" },
+    { type: "wait", actor: "agent" },
+    { type: "wait", actor: "system", stage: "pending_review" },
+    { type: "wait", actor: "system", blocker: "new_blocker" },
+  ])(
+    "preserves the receipt and asks for human review on unfamiliar vocabulary (%#)",
+    async ({ type, actor, ...extra }) => {
+      const result = receipt("unknown");
+      const fetchImpl = answering({
+        ...result,
+        reportedOutcome: { ...result.reportedOutcome, ...extra },
+        nextAction: {
+          type,
+          actor,
+          message: "unrecognized",
+          retryAfterSeconds: 1,
+        },
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).resolves.toStrictEqual(result);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it("keeps the strongest result when an uncertain report is replayed after confirmation", async () => {
     const result = { ...receipt("placed"), reportId, order: PLACED };
     const fetchImpl = answering({
@@ -1236,6 +1285,10 @@ describe("reportOutcome", () => {
 
   it.each([
     { nextAction: { type: "payment_ready", actor: "agent" } },
+    { nextAction: { type: "wait" } },
+    { nextAction: { type: null, actor: "human" } },
+    { reportedOutcome: { ...receipt("unknown").reportedOutcome, stage: 123 } },
+    { reportedOutcome: { ...receipt("unknown").reportedOutcome, blocker: "" } },
     { nextAction: { type: "none", actor: "none" } },
     { nextAction: { type: "wait", actor: "system", retryAfterSeconds: -1 } },
     { reportId: injectionRef },

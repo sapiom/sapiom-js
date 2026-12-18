@@ -647,6 +647,17 @@ function uuid(value: unknown): value is string {
   );
 }
 
+// Preserve the exact original idempotency key on retries even if the response
+// serializes the UUID with a different case.
+function matchesReportId(sent: string | undefined, echoed: unknown) {
+  if (sent === undefined) return echoed === undefined;
+  return uuid(echoed) && sent.toLowerCase() === echoed.toLowerCase();
+}
+
+function outcomeLabel(value: unknown) {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value);
+}
+
 function optionalText(value: unknown, max: number) {
   return (
     value === undefined ||
@@ -765,7 +776,7 @@ export async function reportOutcome(
   if (
     typeof version !== "string" ||
     !version.trim() ||
-    reportId !== evidence.reportId ||
+    !matchesReportId(evidence.reportId, reportId) ||
     reportedOutcome.status !== order.status ||
     reportedOutcome.source !== "agent" ||
     reportedAt !== order.reportedAt ||
@@ -778,17 +789,13 @@ export async function reportOutcome(
         !validCharged(charged) ||
         charged.amount !== order.charged?.amount ||
         charged.currency !== order.charged.currency)) ||
-    reportedOutcome.stage !== stage ||
-    reportedOutcome.blocker !== blocker ||
-    !(
-      (type === "reconcile_checkout" && actor === "human") ||
-      (type === "wait" && actor === "system") ||
-      ((type === "closed" ||
-        type === "none" ||
-        type === "blocked" ||
-        type === "payment_submitted") &&
-        actor === "none")
-    ) ||
+    (reportedOutcome.stage !== undefined &&
+      !outcomeLabel(reportedOutcome.stage)) ||
+    (reportedOutcome.blocker !== undefined &&
+      !outcomeLabel(reportedOutcome.blocker)) ||
+    !outcomeLabel(type) ||
+    !outcomeLabel(actor) ||
+    type === "payment_ready" ||
     (order.status === "unknown" && type === "none") ||
     (reason !== undefined && typeof reason !== "string") ||
     (message !== undefined && typeof message !== "string") ||
@@ -798,6 +805,26 @@ export async function reportOutcome(
         retryAfterSeconds < 0))
   )
     throw invalid();
+  // New vocabulary can describe a recorded report. Never pass an unfamiliar
+  // instruction or its message through to an agent that might act on it.
+  const action: ReportOutcomeResult["nextAction"] =
+    reportedOutcome.stage === stage &&
+    reportedOutcome.blocker === blocker &&
+    ((type === "reconcile_checkout" && actor === "human") ||
+      (type === "wait" && actor === "system") ||
+      ((type === "closed" ||
+        type === "none" ||
+        type === "blocked" ||
+        type === "payment_submitted") &&
+        actor === "none"))
+      ? {
+          type,
+          actor,
+          ...(reason !== undefined && { reason }),
+          ...(message !== undefined && { message }),
+          ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
+        }
+      : { type: "reconcile_checkout", actor: "human" };
   return {
     order,
     ...(evidence.reportId !== undefined && { reportId: evidence.reportId }),
@@ -817,12 +844,6 @@ export async function reportOutcome(
       ...(stage && { stage }),
       ...(blocker && { blocker }),
     },
-    nextAction: {
-      type,
-      actor,
-      ...(reason !== undefined && { reason }),
-      ...(message !== undefined && { message }),
-      ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
-    },
+    nextAction: action,
   };
 }
