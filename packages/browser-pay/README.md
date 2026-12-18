@@ -25,7 +25,7 @@ import { chromium } from "playwright";
 import {
   attachInterceptor,
   httpPaymentRelay,
-  reportOrder,
+  reportOutcome,
 } from "@sapiom/browser-pay";
 
 const baseUrl = "https://api.sapiom.ai";
@@ -71,14 +71,15 @@ try {
   const orderNumber = await page
     .locator("#order-number")
     .innerText({ timeout: 120_000 });
-  await reportOrder({
+  const { nextAction } = await reportOutcome({
     baseUrl,
     apiKey,
     transactionId,
+    injectionRef: placeholder.injectionRef,
     status: "placed",
     orderNumber,
   });
-  console.log("Reported order", orderNumber);
+  console.log("Reported order", orderNumber, nextAction.type);
 } finally {
   await handle.detach();
   await browser.close();
@@ -89,22 +90,24 @@ If the script stops after it clicks pay, do not run it again. [Read the purchase
 
 ## Report how checkout ended
 
-Use `reportOutcome()` when the purchase includes `purchase.paymentTransactionId`. Save that ID before payment and keep it on retries. If the page times out after submission, report uncertainty and check the existing order.
+Keep the original `placeholder.injectionRef` or the payment attempt's `paymentTransactionId`. Pass exactly one to `reportOutcome()`. Use `placed` for a visible order confirmation and include the order number when available. Use `not_placed` for a definite stop. Only request `finalize: true` if the checkout stopped before submission and you want to cancel it.
+
+If the page times out after submission, report `unknown` on the same attempt.
 
 ```js
-import { reportOutcome } from "@sapiom/browser-pay";
-
-const { nextAction } = await reportOutcome({
+const { reportedOutcome, nextAction } = await reportOutcome({
   baseUrl,
   apiKey,
   transactionId,
-  paymentTransactionId: purchase.paymentTransactionId,
+  injectionRef: placeholder.injectionRef,
   status: "unknown",
   stage: "submitted",
 });
 ```
 
-For `reconcile_checkout`, stop and check with the merchant. Never submit payment again because a report failed or timed out. If confirmation arrives later, report `placed` with the visible order number on the same attempt. For a definite stop, use `not_placed` with the blocker. Set `finalize: true` only to request cancellation before submission. Sapiom checks whether cancellation is safe.
+Follow `nextAction`. For `reconcile_checkout`, check the existing order with the merchant. Never pay again to recover a missing response. If you supply a `reportId` (UUID), reuse it and the same evidence when retrying the report. Send a later confirmation with a new ID. The result reflects the strongest outcome recorded so far.
+
+Existing `reportOrder()` callers can keep using their original inputs and receipt.
 
 ## Reference
 

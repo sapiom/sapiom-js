@@ -4,6 +4,7 @@ import {
   reportOutcome,
   RelayHttpError,
   type ReportOrderOptions,
+  type ReportOutcomeOptions,
 } from "./index";
 
 const OPTIONS = {
@@ -1022,9 +1023,22 @@ describe("reportOutcome", () => {
     baseUrl: OPTIONS.baseUrl,
     apiKey: OPTIONS.apiKey,
     transactionId: OPTIONS.transactionId,
-    paymentTransactionId: "00000000-0000-4000-8000-000000000001",
   };
+  const paymentTransactionId = "00000000-0000-4000-8000-000000000001";
+  const injectionRef = "00000000-0000-4000-8000-000000000002";
+  const reportId = "00000000-0000-4000-8000-000000000003";
+  const receipt = (status: ReportOutcomeOptions["status"]) => ({
+    order: { ...PLACED, status, orderNumber: null },
+    version: "v2",
+    reportedOutcome: { status, source: "agent", reportedAt: REPORTED_AT },
+    nextAction:
+      status === "unknown"
+        ? { type: "reconcile_checkout", actor: "human" }
+        : { type: "none", actor: "none" },
+  });
+
   it.each([
+    { status: "placed" },
     {
       status: "placed",
       orderNumber: "ORD-1",
@@ -1032,47 +1046,171 @@ describe("reportOutcome", () => {
     },
     { status: "not_placed", blocker: "captcha", finalize: true },
     { status: "unknown", stage: "submitted" },
-  ] as const)("reports $status on the original attempt", async (input) => {
-    const nextAction =
-      input.status === "unknown"
-        ? { type: "reconcile_checkout", actor: "human" }
-        : { type: "none", actor: "none" };
-    const result = {
-      version: "v2",
-      reportedOutcome: {
-        status: input.status,
-        source: "agent",
-        reportedAt: REPORTED_AT,
-      },
-      nextAction,
-    };
-    const fetchImpl = answering({ ...result, order: { private: "ignore" } });
+  ] as const)(
+    "reports $status on the original payment attempt",
+    async (input) => {
+      const result = receipt(input.status);
+      const fetchImpl = answering(result);
+      await expect(
+        reportOutcome({
+          ...options,
+          paymentTransactionId,
+          ...input,
+          fetchImpl,
+        }),
+      ).resolves.toEqual(result);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0][0]).toBe(
+        "https://api.example/prefix/v1/transactions/tx%2Forder/order",
+      );
+      expect(requestBody(fetchImpl)).toEqual({
+        paymentTransactionId,
+        ...input,
+      });
+    },
+  );
+
+  it("keeps the strongest result when an uncertain report is replayed after confirmation", async () => {
+    const result = { ...receipt("placed"), reportId, order: PLACED };
+    const fetchImpl = answering({
+      ...result,
+      order: { ...PLACED, private: "ignore" },
+    });
     await expect(
-      reportOutcome({ ...options, ...input, fetchImpl }),
+      reportOutcome({
+        ...options,
+        injectionRef,
+        reportId,
+        status: "unknown",
+        fetchImpl,
+      }),
     ).resolves.toEqual(result);
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const [url, init] = fetchImpl.mock.calls[0]!;
-    expect(url).toBe(
-      "https://api.example/prefix/v1/transactions/tx%2Forder/order",
-    );
-    expect(JSON.parse(String(init?.body))).toEqual({
-      paymentTransactionId: options.paymentTransactionId,
-      ...input,
+    expect(requestBody(fetchImpl)).toEqual({
+      injectionRef,
+      reportId,
+      status: "unknown",
     });
   });
-  it("rejects a payment instruction on uncertainty without resubmitting", async () => {
-    const fetchImpl = answering({
-      version: "v2",
-      reportedOutcome: {
-        status: "unknown",
-        source: "agent",
-        reportedAt: REPORTED_AT,
+
+  it("sends only the named evidence with the screenshot and accepts a stopped checkout", async () => {
+    const result = {
+      ...receipt("not_placed"),
+      reportId,
+      nextAction: {
+        type: "blocked",
+        actor: "none",
+        reason: "checkout_stopped",
+        message: "Checkout stopped",
       },
-      nextAction: { type: "payment_ready", actor: "agent" },
+    };
+    const fetchImpl = answering(result);
+    const evidence = {
+      injectionRef,
+      reportId,
+      status: "not_placed",
+      stage: "payment",
+      blocker: "other",
+      runId: "00000000-0000-4000-8000-000000000004",
+      requestId: "00000000-0000-4000-8000-000000000005",
+      observedAt: REPORTED_AT,
+      details: "Card entry blocked",
+      sdkReason: "placeholder_not_sent",
+      provenance: "processor_response",
+      processorCode: "invalid",
+      processorReference: "test-reference",
+      processorReason: "Missing field",
+      processorEvidenceSource: "merchant_response",
+      screenshotSha256: "a".repeat(64),
+    } as const;
+    const input = {
+      ...options,
+      ...evidence,
+      fetchImpl,
+      extra: "private",
+      screenshot: { contentType: "image/png" as const, data: PNG },
+    };
+    await expect(reportOutcome(input)).resolves.toEqual(result);
+    expect(requestBody(fetchImpl)).toEqual({
+      ...evidence,
+      screenshot: { contentType: "image/png", data: PNG_BASE64 },
     });
+  });
+
+  it.each([
+    { injectionRef: undefined },
+    { paymentTransactionId },
+    { injectionRef: "bad" },
+    { reportId: "bad" },
+    { requestId: "bad" },
+    { runId: "bad" },
+    { finalize: true },
+    { status: "not_placed", finalize: false },
+    { blocker: "unsupported" },
+    { stage: "done" },
+    { details: "a\0b" },
+    { observedAt: "yesterday" },
+    { sdkReason: "raw message" },
+    { processorCode: "invalid code" },
+    { processorReason: "a".repeat(257) },
+    { screenshotSha256: "invalid" },
+    { screenshot: { contentType: "image/png", data: PNG } },
+  ])("refuses invalid outcome fields before fetch (%#)", async (extra) => {
+    const fetchImpl = answering({});
+    const input = {
+      ...options,
+      injectionRef,
+      status: "unknown",
+      ...extra,
+      fetchImpl,
+    };
     await expect(
-      reportOutcome({ ...options, status: "unknown", fetchImpl }),
-    ).rejects.toThrow("Do not pay again");
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
+      reportOutcome(input as ReportOutcomeOptions),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { nextAction: { type: "payment_ready", actor: "agent" } },
+    { nextAction: { type: "none", actor: "none" } },
+    { nextAction: { type: "wait", actor: "system", retryAfterSeconds: -1 } },
+    { reportId: injectionRef },
+    { reportId: undefined },
+    { order: PLACED },
+  ])(
+    "rejects inconsistent responses without resubmitting (%#)",
+    async (extra) => {
+      const fetchImpl = answering({
+        ...receipt("unknown"),
+        reportId,
+        ...extra,
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          reportId,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).rejects.toThrow("Do not pay again");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the old wire format even if an existing caller has extra fields", async () => {
+    const fetchImpl = answering({ ...receipt("placed"), order: PLACED });
+    const input = {
+      ...OPTIONS,
+      fetchImpl,
+      injectionRef,
+      reportId,
+      stage: "confirmed",
+      finalize: true,
+    };
+    await expect(reportOrder(input)).resolves.toStrictEqual(PLACED);
+    expect(requestBody(fetchImpl)).toEqual({
+      status: "placed",
+      orderNumber: OPTIONS.orderNumber,
+    });
   });
 });
