@@ -77,7 +77,7 @@ export class GatewayClient {
   /**
    * POST to a path rooted at the API HOST instead of the `/v1/workflows` base.
    * `path` must be the full route including its version segment
-   * (e.g. `/v1/studio-feedback`).
+   * (e.g. `/v1/capabilities/decisions.evaluate`).
    *
    * Most of the tenant API lives under `/v1/workflows`, so that prefix is baked
    * into {@link base}. A few routes are not workflow resources but reach the

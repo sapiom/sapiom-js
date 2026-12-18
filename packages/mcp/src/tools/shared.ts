@@ -3,12 +3,6 @@
  * cached credential, bail with a consistent not-authenticated result, and shape
  * success/failure into a CallToolResult.
  *
- * Extracted from `agents.ts` when a second module (`feedback.ts`) needed the
- * same three lines. It lives in its own module rather than being exported from
- * `agents.ts` so that a tool module never has to import another tool module —
- * that edge would be a cycle waiting to happen, and `agents.ts` is not a
- * utility.
- *
  * `sandbox.ts` still has its own near-twins, and they are NOT equivalent: its
  * `fail` keys off `PreviewOperationError` rather than `AgentOperationError`,
  * and its `ok` predates the serialization fallback below, so a value that

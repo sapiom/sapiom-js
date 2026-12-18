@@ -2,6 +2,7 @@ import {
   fetchServedContent,
   resolveEnvironment,
   servedContentFetchDisabled,
+  validateStampedBody,
   type ResolvedEnvironment,
 } from "@sapiom/mcp/auth";
 
@@ -25,6 +26,21 @@ const PROMPT_FETCH_DISABLED_ENV = "SAPIOM_HARNESS_PROMPT_FETCH_DISABLED";
  */
 export async function fetchSystemPrompt(env: ResolvedEnvironment): Promise<string> {
   const served = await fetchServedContent(env, { path: "/v1/harness/system-prompt" });
+  // An older server can still recommend the retired tool. Only edit verified text.
+  if (served?.release === "2026-11-11") {
+    const original = validateStampedBody(served.body, served)?.canonical;
+    const updated = original
+      ?.split("\n\n")
+      .filter(
+        (paragraph) =>
+          !paragraph.startsWith(
+            "**When something about Sapiom is wrong, send it upstream.**",
+          ),
+      )
+      .join("\n\n");
+    // The server's digest describes the original text. Omit it after an edit.
+    if (updated && updated !== original) return updated;
+  }
   return served?.body ?? DEFAULT_SYSTEM_PROMPT;
 }
 

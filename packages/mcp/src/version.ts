@@ -6,11 +6,6 @@
  * breaks the build even though `resolveJsonModule` is on. The relative path is
  * resolved from the compiled `dist/version.js`, so `../package.json` is the
  * package root either way.
- *
- * Its own module rather than a private helper of `analytics.ts`: the version is
- * not a telemetry concern (the feedback tool stamps it into `clientMeta`), and
- * a non-telemetry consumer importing the analytics module to get it would be a
- * puzzle for the next reader.
  */
 import { createRequire } from "node:module";
 

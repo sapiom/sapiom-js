@@ -161,10 +161,6 @@ export type {
   EventOutcome,
 } from "./events.js";
 
-// feedback (networked) — relay a user's product feedback to the Sapiom team
-export { sendFeedback } from "./feedback.js";
-export type { SendFeedbackOptions, SendFeedbackResult } from "./feedback.js";
-
 // schedules / triggers (networked)
 export {
   createSchedule,
