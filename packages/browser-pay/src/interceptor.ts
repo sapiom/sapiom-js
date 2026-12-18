@@ -67,6 +67,7 @@ import {
 } from "./detect.js";
 import { isPspCandidateUrl, recognisePsp } from "./handler-registry.js";
 import { isNeweggGuestSave, NEWEGG_CARD_ORIGIN } from "./newegg-guest.js";
+import { SummitCheckout } from "./worldpay-eprotect-handler.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -443,6 +444,7 @@ class PaymentInterceptor {
   private readonly reservedOperations = new Set<string>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
+  private readonly summit = new SummitCheckout();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
   /** Every client key Adyen's own requests named: frame URLs and paused requests. */
@@ -1221,7 +1223,11 @@ class PaymentInterceptor {
         return { action: "fail", reason: "unsupported_encrypted_checkout" };
       }
     }
+    const candidate = isPspCandidateUrl(request.url);
+    if (candidate && redirectWatch)
+      return { action: "fail", reason: "handler_conflict" };
     const adyen =
+      !candidate &&
       read.kind === "miss" &&
       adyenHandler.recognise(
         read.body,
@@ -1432,6 +1438,19 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
+    const worldpay =
+      handler.kind === "matched" && handler.profileId === "worldpay-eprotect";
+    if (worldpay) {
+      const reason = this.summit.reserve(
+        handler.recognised,
+        pageOrigin,
+        request.frameId,
+        request.method,
+        headers,
+        read.body,
+      );
+      if (reason) return { action: "fail", reason };
+    }
     // A JSONP answer is valid for just one callback in one frame. Reserve before
     // dispatch so a concurrent tab cannot join a flight or start a second one.
     if (handler.kind === "matched" && handler.recognised.uncertaintyUrl) {
@@ -1467,14 +1486,16 @@ class PaymentInterceptor {
     }
     if (
       handler.kind === "matched" &&
-      handler.profileId === "wix" &&
-      request.url === WIX_TOKENIZE_URL &&
       decision.action === "relayed" &&
-      decision.response.status === 200
+      decision.response.status === 200 &&
+      ((handler.profileId === "wix" && request.url === WIX_TOKENIZE_URL) ||
+        (worldpay &&
+          request.method === "GET" &&
+          this.summit.register(pageOrigin, request.url, decision.response)))
     ) {
       // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
       const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
-      profiles.add("wix");
+      profiles.add(handler.profileId);
       this.relayedProfiles.set(page, profiles);
     }
     if (challenge && decision.action === "relayed") {
