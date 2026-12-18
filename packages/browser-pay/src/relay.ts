@@ -617,12 +617,14 @@ export interface ReportOutcomeResult {
   reportId?: string;
   version: string;
   reportedOutcome: {
-    status: ReportOutcomeOptions["status"];
     source: "agent";
     reportedAt: string;
     stage?: Stage;
     blocker?: Blocker;
-  };
+  } & (
+    | { status: "placed"; orderNumber?: string; charged?: OrderCharged }
+    | { status: "not_placed" | "unknown"; orderNumber?: never; charged?: never }
+  );
   nextAction: {
     type:
       | "reconcile_checkout"
@@ -756,7 +758,7 @@ export async function reportOutcome(
     throw invalid();
   const order = parseReceipt(result, invalid);
   const { version, reportId, reportedOutcome, nextAction } = result;
-  const { reportedAt } = reportedOutcome;
+  const { reportedAt, orderNumber, charged } = reportedOutcome;
   const { type, actor, reason, message, retryAfterSeconds } = nextAction;
   const stage = stages.find((value) => value === reportedOutcome.stage);
   const blocker = blockers.find((value) => value === reportedOutcome.blocker);
@@ -767,6 +769,15 @@ export async function reportOutcome(
     reportedOutcome.status !== order.status ||
     reportedOutcome.source !== "agent" ||
     reportedAt !== order.reportedAt ||
+    (orderNumber !== undefined &&
+      (order.status !== "placed" ||
+        typeof orderNumber !== "string" ||
+        orderNumber !== order.orderNumber)) ||
+    (charged !== undefined &&
+      (order.status !== "placed" ||
+        !validCharged(charged) ||
+        charged.amount !== order.charged?.amount ||
+        charged.currency !== order.charged.currency)) ||
     reportedOutcome.stage !== stage ||
     reportedOutcome.blocker !== blocker ||
     !(
@@ -792,7 +803,15 @@ export async function reportOutcome(
     ...(evidence.reportId !== undefined && { reportId: evidence.reportId }),
     version,
     reportedOutcome: {
-      status: order.status,
+      ...(order.status === "placed"
+        ? {
+            status: order.status,
+            ...(orderNumber !== undefined && { orderNumber }),
+            ...(charged !== undefined && {
+              charged: { amount: charged.amount, currency: charged.currency },
+            }),
+          }
+        : { status: order.status }),
       source: "agent",
       reportedAt,
       ...(stage && { stage }),

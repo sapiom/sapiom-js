@@ -1092,6 +1092,68 @@ describe("reportOutcome", () => {
     });
   });
 
+  it("recovers the placed order and reported total without exposing extra fields", async () => {
+    const placed = receipt("placed");
+    const charged = { amount: "12.50", currency: "USD" };
+    const order = {
+      ...PLACED,
+      charged: {
+        ...charged,
+        matchesPaymentCurrency: true,
+        exceedsAuthorized: false,
+      },
+    };
+    const reportedOutcome = {
+      ...placed.reportedOutcome,
+      orderNumber: order.orderNumber,
+      charged,
+    };
+    const fetchImpl = answering({
+      ...placed,
+      order,
+      reportedOutcome: {
+        ...reportedOutcome,
+        charged: { ...charged, private: "ignore" },
+      },
+    });
+    await expect(
+      reportOutcome({
+        ...options,
+        injectionRef,
+        status: "unknown",
+        fetchImpl,
+      }),
+    ).resolves.toStrictEqual({ ...placed, order, reportedOutcome });
+  });
+
+  it.each([
+    { status: "unknown", extra: { orderNumber: PLACED.orderNumber } },
+    {
+      status: "not_placed",
+      extra: { charged: { amount: "12", currency: "USD" } },
+    },
+    { status: "placed", extra: { orderNumber: "different" } },
+    { status: "placed", extra: { charged: { amount: "12", currency: "USD" } } },
+  ] as const)(
+    "rejects conflicting receipt details for $status",
+    async ({ status, extra }) => {
+      const result = receipt(status);
+      const fetchImpl = answering({
+        ...result,
+        order: status === "placed" ? PLACED : result.order,
+        reportedOutcome: { ...result.reportedOutcome, ...extra },
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).rejects.toThrow("Do not pay again");
+    },
+  );
+
   it("sends only the named evidence with the screenshot and accepts a stopped checkout", async () => {
     const result = {
       ...receipt("not_placed"),

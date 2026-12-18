@@ -99,6 +99,8 @@ Use `unknown` if submission may have succeeded. Include the last stage you saw, 
 
 Follow `nextAction`. For `reconcile_checkout`, check the existing order with the merchant. Never pay again to recover a missing response. If you supply a `reportId` (UUID), reuse it and the same evidence when retrying the report. Send a later confirmation with a new ID. The result reflects the strongest outcome recorded so far.
 
+After a reconnect, read the same purchase. When `reportedOutcome.status` is `placed`, the reported `orderNumber` and `charged` total may be available there. These fields describe what the agent saw. They do not establish settlement.
+
 Existing `reportOrder()` callers can keep using their original inputs and receipt.
 
 ## Reference
