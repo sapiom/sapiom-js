@@ -1,4 +1,4 @@
-import { isRecord } from "../guards";
+import { isRecord } from "../guards.js";
 
 interface CheckoutScope {
   checkoutId: string;
@@ -28,16 +28,20 @@ function exact(value: Record<string, unknown>, fields: string[]): boolean {
 }
 
 function origin(value: unknown): value is string {
-  if (
-    typeof value !== "string" ||
-    value.length > 260 ||
-    !/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*$/.test(
-      value,
-    )
-  )
-    return false;
+  if (typeof value !== "string" || value.length > 261) return false;
   try {
-    return new URL(value).origin === value;
+    const url = new URL(value);
+    const labels = url.hostname.split(".");
+    return (
+      url.protocol === "https:" &&
+      !url.port &&
+      url.origin === value &&
+      labels.length > 1 &&
+      /^[a-z]/.test(labels[labels.length - 1]) &&
+      labels.every((label) =>
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label),
+      )
+    );
   } catch {
     return false;
   }
