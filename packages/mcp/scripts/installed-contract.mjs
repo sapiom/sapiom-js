@@ -48,6 +48,7 @@ try {
   await stdio.connect(transport, { timeout: 8_000 });
   const tools = (await stdio.listTools()).tools;
   assert.equal(tools.length, 26);
+  assert(!tools.some((tool) => tool.name === "sapiom_send_feedback"));
   assert.equal(new Set(tools.map((tool) => tool.name)).size, tools.length);
   assert(!tools.some((tool) => tool.name.includes("agent_map")));
   assert.match(stdio.getInstructions(), /sapiom_dev_agents_scaffold/);

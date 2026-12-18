@@ -38,9 +38,9 @@ in the cloud. The `sapiom_dev_` prefix leaves room for other non-capability
 developer tooling later (e.g. governance, log inspection) without colliding with
 the capability namespace.
 
-The authentication tools `sapiom_authenticate`, `sapiom_status`, and
-`sapiom_logout` manage the client's Sapiom session. They omit the `_dev_`
-infix, which marks developer operations on a project.
+The local server uses `sapiom_authenticate`, `sapiom_status`, and
+`sapiom_logout` to manage your sign-in. Its developer tools use the
+`sapiom_dev_` prefix.
 
 It deliberately does **not** expose capability tools. There is no
 `sapiom_dev_scrape` or `sapiom_dev_sandbox_create`. Instead you write a agent
