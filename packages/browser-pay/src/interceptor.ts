@@ -1,3 +1,4 @@
+import { heldRule, type CheckoutCapture } from "./capture/held.js";
 import type {
   ProcessorProfileSelection,
   ProcessorEnvironment,
@@ -51,6 +52,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
+  /** Restrict held requests to one server-bound, same-origin test checkout. */
+  capture?: CheckoutCapture;
   /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
@@ -1464,6 +1467,34 @@ class PaymentInterceptor {
         )
       : undefined;
     if (this.closed) return { action: "fail", reason: "detached" };
+    let captureRuleId: string | undefined;
+    if (this.options.capture !== undefined) {
+      if (
+        read.kind !== "held" ||
+        handler.kind !== "none" ||
+        adyen ||
+        details ||
+        redirectWatch ||
+        this.options.profileId
+      )
+        return { action: "fail", reason: "destination_not_allowed" };
+      captureRuleId = await heldRule(
+        this.options.capture,
+        {
+          pageOrigin,
+          injectionRef: this.options.placeholder.injectionRef,
+          frameId: request.frameId,
+          resourceType: request.resourceType,
+          url: request.url,
+          method: request.method,
+          contentType: headerValue(request.headers, "content-type"),
+          body: read.body,
+        },
+        this.handlerPorts(entry.sessionId),
+      );
+      if (!captureRuleId || this.closed)
+        return { action: "fail", reason: "destination_not_allowed" };
+    }
     const idempotencyKey = paymentIdempotencyKey(
       request.method,
       request.url,
@@ -1591,6 +1622,7 @@ class PaymentInterceptor {
         idempotencyKey,
       },
       entry,
+      captureRuleId,
     );
     if (
       handler.kind === "matched" &&
@@ -1926,12 +1958,19 @@ class PaymentInterceptor {
   private async awaitRelay(
     relayRequest: RelayRequest,
     entry: Inflight,
+    captureRuleId?: string,
   ): Promise<Decision> {
     const { idempotencyKey } = relayRequest;
     const flight = this.relayOnce(
       idempotencyKey,
       entry.requestOrdinal,
-      (signal) => this.pollRelay(relayRequest, signal, entry.requestOrdinal),
+      (signal) =>
+        this.pollRelay(
+          relayRequest,
+          signal,
+          entry.requestOrdinal,
+          captureRuleId,
+        ),
     );
     entry.relayRequestOrdinal = flight.requestOrdinal;
     let response: RelayResponse;
@@ -1953,6 +1992,7 @@ class PaymentInterceptor {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    captureRuleId?: string,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
     let poll = 0;
@@ -1966,6 +2006,7 @@ class PaymentInterceptor {
           relayRequest,
           signal,
           requestOrdinal,
+          captureRuleId,
         );
         if (response.outcome === "unknown") {
           this.unknownKeys.add(idempotencyKey);
@@ -1985,6 +2026,7 @@ class PaymentInterceptor {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    captureRuleId?: string,
   ): Promise<RelayResponse> {
     const attempt = new AbortController();
     let timedOut = false;
@@ -2001,6 +2043,7 @@ class PaymentInterceptor {
     try {
       return await this.options.relay.relay(relayRequest, {
         signal: attempt.signal,
+        ...(captureRuleId ? { captureRuleId } : {}),
         ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
       });
     } catch (error) {

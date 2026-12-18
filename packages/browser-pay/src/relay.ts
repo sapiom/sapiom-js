@@ -24,6 +24,8 @@ import {
 } from "./contract.js";
 
 export interface RelayCallOptions {
+  /** Local match evidence for the managed caller. Never part of an HTTP relay body. */
+  captureRuleId?: string;
   /** SDK-local correlation only; httpPaymentRelay never puts this in the wire request. */
   requestOrdinal?: number;
   signal?: AbortSignal;
