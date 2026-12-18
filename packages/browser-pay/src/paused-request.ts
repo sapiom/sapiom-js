@@ -230,6 +230,7 @@ export function frameTreeContains(tree: unknown, targetId: string): boolean {
 export function topPageSession(
   sessions: Map<string, Session>,
   sessionId: string,
+  mode: "strict" | "allow-single-page" = "allow-single-page",
 ): string | undefined {
   let current: string | undefined = sessionId;
   const visited = new Set<string>();
@@ -241,6 +242,7 @@ export function topPageSession(
     if (!session.parentSessionId) break;
     current = session.parentSessionId;
   }
+  if (mode === "strict") return undefined;
   const pages = [...sessions.values()].filter(
     (session) => session.type === "page",
   );
