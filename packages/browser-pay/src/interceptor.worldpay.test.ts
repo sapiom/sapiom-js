@@ -297,6 +297,39 @@ describe("Worldpay eProtect held Script requests", () => {
         );
       },
     );
+    it("leaves an unrelated checkout alone when the profile is disabled and no card is held", async () => {
+      await arm(false, false, "live", false, summit);
+      field.value = "";
+      post("wallet", JSON.stringify({ PaymentMethod: "PayPal" }));
+      await settled("wallet", "Fetch.continueRequest");
+      post("unsolicited");
+      await settled("unsolicited");
+      expect(calls).toHaveLength(0);
+    });
+    it("does not let a disabled profile bypass the held card check", async () => {
+      await arm(false, false, "live", false, summit);
+      post("disabled");
+      await settled("disabled");
+      expect(calls).toHaveLength(0);
+    });
+    it("leaves a document navigation to the endpoint alone", async () => {
+      await arm(true, false, "live", false, summit);
+      pause("document", endpoint, { resourceType: "Document" });
+      await settled("document", "Fetch.continueRequest");
+      expect(calls).toHaveLength(0);
+    });
+    it("retains the registration when a required origin would exceed the relay header limit", async () => {
+      await register();
+      const full = Object.fromEntries(
+        Array.from({ length: 29 }, (_, i) => ["X-Fixture-" + i, "v"]),
+      );
+      post("overflow", body, endpoint, { headers: { ...headers, ...full } });
+      await settled("overflow");
+      expect(calls).toHaveLength(1);
+      post("valid");
+      await settled("valid", "Fetch.fulfillRequest");
+      expect(calls).toHaveLength(2);
+    });
     it("preserves the literal PCI flag on a live Summit guest registration", async () => {
       await arm(true, false, "live", false, summit);
       const script = guest.replace(
