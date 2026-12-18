@@ -297,15 +297,28 @@ describe("Worldpay eProtect held Script requests", () => {
         );
       },
     );
+    it("preserves the literal PCI flag on a live Summit guest registration", async () => {
+      await arm(true, false, "live", false, summit);
+      const script = guest.replace(
+        "pciNonSensitive=false",
+        "pciNonSensitive=undefined",
+      );
+      pause("guest", script);
+      await settled("guest", "Fetch.fulfillRequest");
+      expect(calls).toHaveLength(1);
+      expect(calls[0].request.url).toBe(script);
+    });
     it("refuses missing or implicit orderId and an unobserved PCI flag", async () => {
       await arm(true, false, "live", false, summit);
       for (const [id, value] of Object.entries({
         omitted: guest.replace("&orderId=", ""),
         bare: guest.replace("orderId=", "orderId"),
-        invalid: guest.replace(
+        invalid: guest.replace("pciNonSensitive=false", "pciNonSensitive=null"),
+        member: url().replace(
           "pciNonSensitive=false",
           "pciNonSensitive=undefined",
         ),
+        duplicate: guest + "&pciNonSensitive=undefined",
       })) {
         pause(id, value);
         await settled(id);

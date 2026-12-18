@@ -256,8 +256,6 @@ export const worldpayEprotectHandler: PspHandler = {
       ) ||
       query.get("requestType") !== "eProtect" ||
       query.get("targetServer") !== "primary" ||
-      (query.has("pciNonSensitive") &&
-        !["", "true", "false"].includes(query.get("pciNonSensitive")!)) ||
       (query.has("_") && !/^\d{1,20}$/.test(query.get("_")!))
     )
       return invalid();
@@ -273,6 +271,13 @@ export const worldpayEprotectHandler: PspHandler = {
       query.get("orderId") === "" &&
       url.search.slice(1).split("&").includes("orderId=");
     if (!guest && !metadata(query.get("orderId"))) return invalid();
+    const pci = query.get("pciNonSensitive");
+    if (
+      pci !== null &&
+      !["", "true", "false"].includes(pci) &&
+      !(guest && pci === "undefined")
+    )
+      return invalid();
     // JSONP retries change their callback and cache buster without changing the card request.
     query.delete("jsoncallback");
     query.delete("_");
