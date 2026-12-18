@@ -65,6 +65,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
+import { isNeweggGuestSave, NEWEGG_CARD_ORIGIN } from "./newegg-guest.js";
 import { recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
@@ -1200,6 +1201,20 @@ class PaymentInterceptor {
     );
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
+    }
+    if (request.frameId && isNeweggGuestSave(request, read.body)) {
+      // Don't associate an orphaned payment frame with an unrelated open tab.
+      const owner = topPageSession(this.sessions, entry.sessionId, "strict");
+      const page = owner ? this.sessions.get(owner) : undefined;
+      const ports = this.handlerPorts(entry.sessionId);
+      if (
+        page?.type === "page" &&
+        page.url.startsWith("https://secure.newegg.com/") &&
+        (await ports.frameInSession(request.frameId)) &&
+        (await ports.placeholderOrigin(request.frameId)) === NEWEGG_CARD_ORIGIN
+      ) {
+        return { action: "fail", reason: "unsupported_encrypted_checkout" };
+      }
     }
     const adyen =
       read.kind === "miss" &&
