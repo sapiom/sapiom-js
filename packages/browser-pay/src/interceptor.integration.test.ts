@@ -18,6 +18,7 @@ import type {
   HeldPlaceholder,
   RelayRequest,
 } from "./index";
+import { guestSave } from "../test/newegg-guest";
 import { stubPaymentRelay } from "../test/stub-relay";
 
 const nodeRequire = createRequire(__filename);
@@ -189,6 +190,10 @@ function chromeArgs(userDataDir: string): string[] {
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // Playwright asserts when a built-in extension's worker attaches without a
+    // browser context, so its own launch passes these two as well.
+    "--disable-component-extensions-with-background-pages",
+    "--disable-default-apps",
     // Keep Chrome out of the macOS keychain ("Chrome Safe Storage" prompt),
     // as Playwright's own launch does.
     "--use-mock-keychain",
@@ -1493,6 +1498,76 @@ addEventListener("message", (event) => {
       },
       60_000,
     );
+
+    it("refuses the serialized Newegg guest save in the card frame before relay", async () => {
+      const { chromium } = await import("playwright");
+      const browser = await chromium.connectOverCDP(cdpUrl);
+      const context = await browser.newContext({
+        offline: true,
+        serviceWorkers: "block",
+      });
+      const events: InterceptorEvent[] = [];
+      const relay = jest.fn(async () => ({ outcome: "unknown" as const }));
+      let handle: Awaited<ReturnType<typeof attachInterceptor>> | undefined;
+      try {
+        const page = await context.newPage();
+        const frameUrl = guestSave.origin + "/payment/edit";
+        await page.route("**/*", (route) => {
+          switch (route.request().url()) {
+            case guestSave.page:
+              return route.fulfill({
+                contentType: "text/html",
+                body: `<iframe src="${frameUrl}"></iframe>`,
+              });
+            case frameUrl:
+              return route.fulfill({
+                contentType: "text/html",
+                body: '<input aria-label="Card number">',
+              });
+            default:
+              return route.abort();
+          }
+        });
+        await page.goto(guestSave.page);
+        // Leave only Browser Pay listening for Fetch pauses. The context
+        // stays offline, so a missed interception cannot contact the site.
+        await page.unrouteAll();
+        handle = await attachInterceptor(cdpUrl, {
+          placeholder: PLACEHOLDER,
+          relay: stubPaymentRelay(relay),
+        });
+        handle.on((event) => events.push(event));
+        const field = page.frameLocator("iframe").getByLabel("Card number");
+        const save = () =>
+          field.evaluate(`new Promise(resolve => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", "/payment/api/SaveCardEdit");
+          xhr.setRequestHeader("Content-Type", "application/json");
+          xhr.onload = () => resolve("loaded");
+          xhr.onerror = () => resolve("blocked");
+          xhr.send(JSON.stringify(${JSON.stringify(guestSave.data)}));
+        })`);
+        // A previous input event alone must not block a later unrelated save.
+        await field.fill(NUMBER);
+        await field.fill("");
+        await save();
+        expect(events.some((event) => event.type === "failed")).toBe(false);
+
+        await field.fill(NUMBER);
+        expect(await save()).toBe("blocked");
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "failed",
+            reason: "unsupported_encrypted_checkout",
+            url: guestSave.origin,
+          }),
+        );
+        expect(relay).not.toHaveBeenCalled();
+      } finally {
+        await handle?.detach();
+        await context.close();
+      }
+    }, 60_000);
 
     // Chrome resolves every `*.localhost` name to loopback. Hosts under one
     // registrable name share a CDP target, so the frame is not among the
