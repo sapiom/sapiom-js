@@ -41,3 +41,23 @@ export async function recognisePsp(
   }
   return match ?? { kind: "none" };
 }
+
+export async function recogniseCapture(
+  request: HeldRequest,
+  ports: HandlerPorts,
+  planned: readonly PspHandler[],
+): Promise<HandlerMatch & { planned?: true }> {
+  if (!planned.length) return recognisePsp(request, ports);
+  const match = await recognisePsp(request, ports, planned);
+  if (match.kind !== "matched") {
+    // A known placeholder outside the plan must still hit the legacy refusal guard.
+    return match.kind === "refused" ? match : recognisePsp(request, ports);
+  }
+  const others = PSP_HANDLERS.filter(
+    (handler) => handler.profileId !== match.profileId,
+  );
+  const other = await recognisePsp(request, ports, others);
+  return other.kind === "none"
+    ? { ...match, planned: true }
+    : { kind: "refused" };
+}

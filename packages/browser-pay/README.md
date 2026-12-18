@@ -51,10 +51,8 @@ const { placeholder } = purchase.payment;
 const browser = await chromium.connectOverCDP(cdpUrl);
 const handle = await attachInterceptor(cdpUrl, {
   relay: httpPaymentRelay({ baseUrl, apiKey, transactionId }),
-  placeholder: {
-    number: placeholder.number,
-    injectionRef: placeholder.injectionRef,
-  },
+  // Keep the purchase’s capture rules with the placeholder.
+  placeholder,
 });
 handle.on((event) => console.log("Sapiom Browser Pay:", event.type));
 

@@ -4,6 +4,8 @@ import { ADYEN_RESULT_CODES, type AdyenResultCode } from "./contract.js";
 import { isRecord } from "./guards.js";
 
 export interface HeldPlaceholder {
+  /** Opaque selectors from the authenticated purchase response. */
+  capturePlan?: unknown;
   number: string;
   injectionRef: string;
 }

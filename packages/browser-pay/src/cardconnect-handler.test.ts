@@ -13,6 +13,36 @@ import { httpPaymentRelay } from "./relay";
 import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import type { RelayRequest, RelayResponse } from "./contract";
 
+const capturePlan = {
+  version: 1,
+  injectionRef: "22222222-2222-4222-8222-222222222222",
+  rules: [
+    {
+      profileId: "cardconnect",
+      environment: "test",
+      url: "https://fts-uat.cardconnect.com/cardsecure/api/v1/ccn/tokenize",
+      origin: "https://fts-uat.cardconnect.com",
+      headers: ["accept", "content-type", "origin", "referer", "user-agent"],
+      proof: "typed_frame",
+      encryptedField: "account",
+      equals: { encryptionhandler: "RSA_OAEP", source: "iToke", unique: false },
+    },
+    {
+      profileId: "clover",
+      environment: "test",
+      url: "https://token-sandbox.dev.clover.com/v1/tokens",
+      origin: "https://checkout.sandbox.dev.clover.com",
+      headers: ["accept", "apikey", "content-type", "user-agent"],
+      proof: "number_parts",
+      container: "card",
+      encryptedField: "encrypted_pan",
+      absent: "public_key_hash",
+      firstSix: "first6",
+      lastFour: "last4",
+    },
+  ],
+};
+
 const origin = "https://fts-uat.cardconnect.com";
 const url = origin + "/cardsecure/api/v1/ccn/tokenize";
 const number = "4242424242424242";
@@ -49,6 +79,7 @@ describe("registered CardConnect relay protocol", () => {
     },
     processorOrigin = origin,
     merchantOrigin = "https://merchant.example",
+    plan?: unknown,
   ) {
     const origin = processorOrigin;
     activeOrigin = origin;
@@ -113,6 +144,7 @@ describe("registered CardConnect relay protocol", () => {
       ...selection,
       placeholder: {
         number,
+        capturePlan: plan,
         injectionRef: "22222222-2222-4222-8222-222222222222",
       },
       relay,
@@ -208,6 +240,56 @@ describe("registered CardConnect relay protocol", () => {
     );
     await handle?.detach();
     await stub?.close();
+  });
+  it("applies purchase rules without a bundled handler or app selection", async () => {
+    await arm(false, {}, origin, undefined, capturePlan);
+    pause("planned");
+    await settled("planned");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      profileId: "cardconnect",
+      request: { url },
+    });
+  });
+  it("uses a changed selector on the same SDK and pins it for this attachment", async () => {
+    const changed = {
+      ...capturePlan.rules[0],
+      url: origin + "/updated-tokenizer",
+    };
+    await arm(false, {}, origin, undefined, {
+      ...capturePlan,
+      rules: [changed],
+    });
+    changed.url = origin + "/mutated";
+    pause("old");
+    await settled("old", "Fetch.continueRequest");
+    pause("new", 1, {
+      request: {
+        method: "POST",
+        url: origin + "/updated-tokenizer",
+        postData: body(),
+        headers: { Cookie: "never", Authorization: "never" },
+      },
+    });
+    await settled("new");
+    expect(calls).toHaveLength(1);
+    expect(calls[0].request.headers).toEqual({ origin });
+  });
+  it("keeps an explicit empty selection restrictive even with a plan", async () => {
+    await arm(true, { processorProfiles: [] }, origin, undefined, capturePlan);
+    pause("restricted");
+    await settled("restricted", "Fetch.failRequest");
+    expect(calls).toHaveLength(0);
+  });
+  it("stops on disagreement with another registered profile", async () => {
+    const conflicting = {
+      ...capturePlan,
+      rules: [{ ...capturePlan.rules[0], profileId: "different" }],
+    };
+    await arm(true, {}, origin, undefined, conflicting);
+    pause("conflict");
+    await settled("conflict", "Fetch.failRequest");
+    expect(calls).toHaveLength(0);
   });
   it.each([
     ["omitted", {}],

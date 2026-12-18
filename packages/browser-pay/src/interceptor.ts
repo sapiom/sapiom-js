@@ -31,7 +31,8 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { captureHandlers } from "./capture-plan.js";
+import { recogniseCapture } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -51,7 +52,7 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
-  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  /** Explicit legacy selection takes precedence over purchase capture rules. */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
@@ -530,9 +531,16 @@ export async function attachInterceptor(
   options: AttachOptions,
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
+  const placeholder = { ...options.placeholder };
+  const planned =
+    options.processorProfiles === undefined ? captureHandlers(placeholder) : [];
   const connection = await CdpConnection.connect(resolveCdpUrl(target));
   try {
-    return await new PaymentInterceptor(connection, options).start();
+    return await new PaymentInterceptor(
+      connection,
+      { ...options, placeholder },
+      planned,
+    ).start();
   } catch (error) {
     connection.close();
     throw error;
@@ -605,6 +613,7 @@ class PaymentInterceptor {
   constructor(
     private readonly connection: CdpConnection,
     private readonly options: AttachOptions,
+    private readonly planned: ReturnType<typeof captureHandlers>,
   ) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.attemptTimeoutMs =
@@ -1382,7 +1391,7 @@ class PaymentInterceptor {
       );
     const handler =
       !adyen && !redirectWatch
-        ? await recognisePsp(
+        ? await recogniseCapture(
             {
               url: request.url,
               method: request.method,
@@ -1397,12 +1406,14 @@ class PaymentInterceptor {
               ],
             },
             this.handlerPorts(entry.sessionId),
+            this.planned,
           )
         : { kind: "none" as const };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
     if (
       handler.kind === "matched" &&
+      !handler.planned &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
     )
       return { action: "fail", reason: "unsupported_encrypted_checkout" };
