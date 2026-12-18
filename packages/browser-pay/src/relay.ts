@@ -581,6 +581,8 @@ export type ReportOutcomeOptions = HttpRelayOptions &
     processorReason?: string;
     processorEvidenceSource?: "merchant_response" | "relay_response";
     screenshotSha256?: string;
+    /** UUID of evidence retained by the caller. */
+    evidenceReference?: string;
   } & (
     | {
         status: "placed";
@@ -673,13 +675,19 @@ function outcomeEvidence(options: ReportOutcomeOptions) {
     processorReason,
     processorEvidenceSource,
     screenshotSha256,
+    evidenceReference,
     finalize,
   } = options;
   if (
     (injectionRef === undefined) === (paymentTransactionId === undefined) ||
-    [injectionRef, paymentTransactionId, reportId, runId, requestId].some(
-      (id) => id !== undefined && !uuid(id),
-    ) ||
+    [
+      injectionRef,
+      paymentTransactionId,
+      reportId,
+      runId,
+      requestId,
+      evidenceReference,
+    ].some((id) => id !== undefined && !uuid(id)) ||
     (status === "placed" && blocker !== undefined) ||
     (stage !== undefined && !stages.includes(stage)) ||
     (blocker !== undefined && !blockers.includes(blocker)) ||
@@ -688,7 +696,8 @@ function outcomeEvidence(options: ReportOutcomeOptions) {
     (sdkReason !== undefined &&
       (typeof sdkReason !== "string" ||
         !/^[a-z][a-z_]{0,63}$/.test(sdkReason))) ||
-    (observedAt !== undefined && !isReportTime(observedAt)) ||
+    (observedAt !== undefined &&
+      (!isReportTime(observedAt) || observedAt.length > 40)) ||
     (provenance !== undefined &&
       provenance !== "browser_page" &&
       provenance !== "processor_response") ||
@@ -724,6 +733,7 @@ function outcomeEvidence(options: ReportOutcomeOptions) {
     processorReason,
     processorEvidenceSource,
     screenshotSha256,
+    evidenceReference,
     finalize,
   };
 }

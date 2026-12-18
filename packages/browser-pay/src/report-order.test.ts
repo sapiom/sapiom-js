@@ -1121,6 +1121,7 @@ describe("reportOutcome", () => {
       processorReason: "Missing field",
       processorEvidenceSource: "merchant_response",
       screenshotSha256: "a".repeat(64),
+      evidenceReference: "00000000-0000-4000-8000-000000000006",
     } as const;
     const input = {
       ...options,
@@ -1153,6 +1154,8 @@ describe("reportOutcome", () => {
     { processorCode: "invalid code" },
     { processorReason: "a".repeat(257) },
     { screenshotSha256: "invalid" },
+    { evidenceReference: "invalid" },
+    { observedAt: "2026-12-04T07:07:35.123456789012345678901Z" },
     { screenshot: { contentType: "image/png", data: PNG } },
   ])("refuses invalid outcome fields before fetch (%#)", async (extra) => {
     const fetchImpl = answering({});

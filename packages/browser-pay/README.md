@@ -67,19 +67,22 @@ try {
   await page.fill("#card-cvc", placeholder.cvc);
   await page.click("#pay");
 
-  // 3. Report the order number that the merchant's confirmation page shows.
+  // 3. If the confirmation never appears, the order may still have gone through.
   const orderNumber = await page
     .locator("#order-number")
-    .innerText({ timeout: 120_000 });
-  const { nextAction } = await reportOutcome({
+    .innerText({ timeout: 120_000 })
+    .then((text) => text.trim())
+    .catch(() => null);
+  const { reportedOutcome, nextAction } = await reportOutcome({
     baseUrl,
     apiKey,
     transactionId,
     injectionRef: placeholder.injectionRef,
-    status: "placed",
-    orderNumber,
+    ...(orderNumber
+      ? { status: "placed", stage: "confirmed", orderNumber }
+      : { status: "unknown", stage: "submitted" }),
   });
-  console.log("Reported order", orderNumber, nextAction.type);
+  console.log(reportedOutcome.status, nextAction.type);
 } finally {
   await handle.detach();
   await browser.close();
@@ -92,18 +95,7 @@ If the script stops after it clicks pay, do not run it again. [Read the purchase
 
 Keep the original `placeholder.injectionRef` or the payment attempt's `paymentTransactionId`. Pass exactly one to `reportOutcome()`. Use `placed` for a visible order confirmation and include the order number when available. Use `not_placed` for a definite stop. Only request `finalize: true` if the checkout stopped before submission and you want to cancel it.
 
-If the page times out after submission, report `unknown` on the same attempt.
-
-```js
-const { reportedOutcome, nextAction } = await reportOutcome({
-  baseUrl,
-  apiKey,
-  transactionId,
-  injectionRef: placeholder.injectionRef,
-  status: "unknown",
-  stage: "submitted",
-});
-```
+Use `unknown` if submission may have succeeded. Include the last stage you saw, a blocker if known and a brief sanitized description in `details`. Omit personal information, credentials and raw page contents. You can point to evidence you retain with `evidenceReference` (UUID).
 
 Follow `nextAction`. For `reconcile_checkout`, check the existing order with the merchant. Never pay again to recover a missing response. If you supply a `reportId` (UUID), reuse it and the same evidence when retrying the report. Send a later confirmation with a new ID. The result reflects the strongest outcome recorded so far.
 
