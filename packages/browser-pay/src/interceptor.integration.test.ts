@@ -189,6 +189,10 @@ function chromeArgs(userDataDir: string): string[] {
     `--user-data-dir=${userDataDir}`,
     "--no-first-run",
     "--no-default-browser-check",
+    // Playwright asserts when a built-in extension's worker attaches without a
+    // browser context, so its own launch passes these two as well.
+    "--disable-component-extensions-with-background-pages",
+    "--disable-default-apps",
     // Keep Chrome out of the macOS keychain ("Chrome Safe Storage" prompt),
     // as Playwright's own launch does.
     "--use-mock-keychain",
