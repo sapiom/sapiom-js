@@ -1598,6 +1598,13 @@ class PaymentInterceptor {
     const worldpay =
       handler.kind === "matched" && handler.profileId === "worldpay-eprotect";
     if (worldpay) {
+      // The continuation requires both the cookie and Origin. Don't consume a registration for an oversized request.
+      if (
+        request.method === "POST" &&
+        headers.origin === undefined &&
+        Object.keys(headers).length >= MAX_FORWARDED_HEADERS
+      )
+        return { action: "fail", reason: "headers_unrelayable" };
       const reason = this.summit.reserve(
         handler.recognised,
         pageOrigin,
