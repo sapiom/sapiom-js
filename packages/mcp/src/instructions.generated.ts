@@ -10,7 +10,7 @@
 export const AUTHORING_INSTRUCTIONS = `# Sapiom local authoring MCP
 
 This package (\`@sapiom/mcp\`) is **the local authoring server**: the terminal surface for
-building and managing your Sapiom projects. Agent Studio pre-wires it; in Claude Code,
+building and managing your Sapiom projects. In Claude Code,
 register it with \`claude mcp add sapiom -- npx -y @sapiom/mcp\`. Today it drives
 **agent authoring, sandbox app previews, and durable app publishing** (more
 dev/management tools will land here over time). Agent authoring: build, test, and deploy a
@@ -23,27 +23,32 @@ dashboard required.
 Use **the local authoring server** (this one) to **author agents** — the \`sapiom_dev_agents_*\`
 tools scaffold, typecheck, run with stubs, and deploy from a local checkout. For a **one-off
 capability call** without an agent (a search, a scrape, one image), use **the hosted capability
-server** at \`https://api.sapiom.ai/v1/mcp\`. Agent Studio pre-wires it too; in Claude Code,
-register it with
+server** at \`https://api.sapiom.ai/v1/mcp\`. In Claude Code, register it with
 \`claude mcp add --scope user --transport http sapiom-direct https://api.sapiom.ai/v1/mcp --header "x-api-key: $SAPIOM_API_KEY"\`.
 Its runtime \`tools/list\` response is authoritative; use \`tool_discover\` to find a direct
 \`sapiom_*\` capability tool.
-If the hosted \`sapiom_check_transaction_compatibility\` tool is in your tools, call it with the
-merchant's domain before buying, and use UCP checkout only when \`status\` is \`supported\`.
+For a new purchase, prefer managed checkout when the hosted server lists
+\`sapiom_checkout_create\` and \`sapiom_checkout_get\`. Confirm the items, delivery, saved
+card and maximum USD total with the user before creating a checkout. Give each line item
+by the store's own item id (\`merchantItemId\`), not a product URL. Sapiom can pay
+automatically. Keep the exact request and its \`idempotencyKey\`. If create is interrupted,
+resume only with both unchanged. Once you have the checkout \`id\`, use it as \`checkoutId\`
+to read with \`sapiom_checkout_get\` or cancel with \`sapiom_checkout_cancel\` if offered.
+Follow \`nextAction\`. Report success only if the checkout is completed and the merchant
+confirmed the order with a nonempty order ID. If uncertain, stop and reconcile with the
+merchant. Never submit another purchase or switch to a transaction to recover.
+
+For a transaction you drive yourself, if the hosted \`sapiom_check_transaction_compatibility\`
+tool is listed, call it with the merchant's domain before buying. Use UCP checkout only
+when \`status\` is \`supported\`.
 Otherwise use browser checkout only with Browser Pay, ready for the merchant's
 payment flow. If Browser Pay is unavailable or the payment flow is unsupported, stop.
 If the hosted capability server lists a transactions guide resource, it is an optional guide to
 the full transaction flow; tool descriptions and results stay authoritative.
 The endpoint may also advertise implemented cloud tools for
 deployed agents and governance tools, but the supported public authoring route is this local
-MCP or Agent Studio. A governance tool may be hidden or refused for a credential without the
-permission its REST route needs (\`org.read\` to list agents or spending rules; \`org.write\`, or on a
-legacy credential the narrower \`org.payments.write\`, to create a spending rule). The same write
-grant sets card spending limits. A tool can also be absent
-because an \`X-Sapiom-Scopes\` category filter or a restricted surface (such as the pay surface)
-leaves it out, so a missing governance tool does not by itself mean a missing permission.
-Check those first; if neither applies, tell the user the credential likely lacks the
-permission rather than retrying.
+MCP. Use the governance tools the server lists for the connection.
+To create a spending rule, ask the developer to use the Rules REST API.
 Rule of thumb: author an agent for anything multi-step, scheduled, or deployable; use the
 hosted capability server or the TypeScript SDK for a single action.
 A capability call that fails, for any reason, costs nothing: its usage and charge are reversed.
@@ -166,6 +171,13 @@ to your agent, Make a test purchase, Customize branding, Go live.
 
 ## Cards and transactions
 
+On the Payments MCP (\`/v1/mcp/pay\`), use \`sapiom_submit_feedback\` once for a checkout problem,
+a Sapiom error or a stop without a confirmed order. Describe the steps, the result and any
+recovery in one plain-text \`message\`. A transaction is optional. Sapiom saves the message and shares
+it with the team in Slack. Never include card numbers, security codes, authorization headers,
+passwords, tokens, personal data, full URLs or raw logs. Feedback cannot change an order.
+Never report a feedback failure through this tool.
+
 Payment cards, card spending limits and transactions run on the hosted capability server
 (\`sapiom_list_payment_methods\`, \`sapiom_add_payment_method\`, \`sapiom_delete_payment_method\`,
 \`sapiom_get_card_spending_limits\`, \`sapiom_set_card_spending_limits\`, \`sapiom_request_transaction\`,
@@ -175,7 +187,9 @@ act on, and every transaction that ended without completing, carries an \`instru
 older actions) that says what to do now; follow it. When its actor is \`human\`,
 stop: a person or trusted platform must reconcile through the existing REST/merchant recovery;
 do not act on it yourself. The update and cancel tools change only unfinished checkouts and never
-place or refund an order. A \`payment_ready\` next action is not an order confirmation. Its result
+place or refund an order. Once a purchase's card has reached the merchant, its cancel is refused with
+\`card_relayed\`: never pay or buy again for it, and tell the user to check with the merchant.
+A \`payment_ready\` next action is not an order confirmation. Its result
 carries \`payment.placeholder\`, a stand-in card for this purchase only and not the user's card:
 finish paying at \`continueUrl\` with Browser Pay, which swaps it for the user's
 card on the way to the merchant. Attach Browser Pay to the browser first, with the placeholder's
@@ -204,6 +218,13 @@ unconfirmed: never buy again for those.
 \`continueUrl\` comes from the merchant and can be on another host than the merchant origin (a
 Shopify store's \`myshopify.com\` link redirects to the store's own domain): open it, and don't
 compare it with the merchant origin. The card is accepted only from a page on the merchant origin.
+If the store is password-protected, open the store in the same browser and enter its password
+before you open \`continueUrl\` (Sapiom's sandbox test store, \`shop.sandbox.sapiom.ai\`, has no
+password). If \`continueUrl\` first lands on the store's \`/password\` page, the link is used up:
+reopening it opens a different, empty checkout whose order Sapiom never sees. Do not pay there;
+cancel the transaction, and start a new one under a new idempotency key only if the cancel
+result's \`nextAction\` says to. If the cancel times out, leaves the checkout open or its \`nextAction\`
+is for a person (\`actor: human\`), stop.
 An \`update_checkout\` next action is a normal checkout step, not a failure: the merchant needs more
 (often a shipping address or delivery option), which you send with \`sapiom_update_transaction\`.
 If an update or cancel result carries \`change\`, Sapiom read the checkout after an unusable
@@ -248,6 +269,16 @@ cancel can be refused with \`card_relayed\`:
 the purchase can no longer be canceled here, so never pay or buy again for it. Its cancel contacts no
 merchant. If it times out or may not have been saved, call \`sapiom_get_transaction\`;
 if the purchase is not closed, retry the same cancellation with the same \`idempotencyKey\`.
+
+\`nextAction.type: wait\` with \`reason: payment_result\` means Browser Pay sent the payment to the
+merchant's payment provider and is waiting for its final answer. Do not press the page's Pay button
+again; poll \`sapiom_get_transaction\` with \`since\`: the answer completes the transaction or ends it
+with \`closed\` and \`reason: payment_refused\`. With no answer within 30 minutes it ends with \`closed\`
+and \`reason: payment_result_missing\`. Never pay again or start another transaction while it waits.
+
+\`nextAction.type: wait\` with \`reason: three_d_secure\` means the payment provider asked the shopper
+to verify in the checkout page (3-D Secure). Complete the challenge the page shows; do not press Pay
+again. Then poll as above: the final answer completes the transaction or ends it the same way.
 
 \`sapiom_request_transaction\` takes an optional \`shipping\` for a UCP checkout: \`shipping.address\` is
 where the order ships (with no fulfillment in the checkout, it becomes a shipping method for every
@@ -318,6 +349,12 @@ Every other \`closed\` reason also means the transaction has ended; follow its \
   an unanswered create still opening must use the same request and key, as its error instructs.
 - \`payment_declined\`: the card network declined the payment, so the card wasn't used. Tell the user;
   a new transaction on the same budget may be declined the same way.
+- \`payment_refused\`: the merchant's payment provider refused the payment the checkout page submitted.
+  Tell the user what the page showed. Do not pay again under this transaction; start a new one only
+  if the user wants to try again.
+- \`payment_result_missing\`: the checkout page never reported whether its payment went through, so the
+  payment is unconfirmed. Do not pay again under this transaction. Tell the user and ask them to check
+  the merchant's site or email for an order before starting a new transaction.
 - \`merchant_refused\`: the merchant refused to open the checkout. Its \`messages\` say what it rejected:
   each \`path\` names the request field (for example \`$.line_items[0].item.id\`) and \`content\` says why.
   Correct the checkout request and start a new transaction with a new idempotency key. Item ids must
@@ -337,6 +374,11 @@ A card that can't pay says why in its \`readinessCodes\`: \`card_removed\`, \`ca
 \`brand_not_supported\` and \`wrong_environment\` need a new setup link; \`enrollment_pending\`
 needs the same setup link submitted again; \`setup_pending\` needs the user to finish adding the
 card. \`agentic_token_unsupported\` is informational: the card pays with its card number.
+In the sandbox, a test card pays with its card number even when its budget is verified: the
+sandbox's network token is a mock number that test stores decline. Setting
+\`credentialRoute: "network_agentic_token"\` asks for the token anyway, on the same terms as in
+production: it is refused unless the purchase states the merchant's name and country, the card
+supports the token and its budget is verified; a total outside USD still pays by card number.
 
 When \`sapiom_add_payment_method\` returns \`setup_unavailable\`, card setup is broken on Sapiom's
 side: do not retry. Tell the user and give them the \`requestId\` from the error's \`details\` to
@@ -491,8 +533,8 @@ Full reference: the \`AGENTS.md\` and \`sapiom-agent-authoring\` skill inside yo
 project.`;
 
 /** `X-Sapiom-Content-Release` of the response this snapshot was taken from. */
-export const AUTHORING_INSTRUCTIONS_RELEASE = "2026-11-22.3";
+export const AUTHORING_INSTRUCTIONS_RELEASE = "2026-12-18";
 
 /** Full sha-256 hex of {@link AUTHORING_INSTRUCTIONS}; the served header carries its first 12 characters. */
 export const AUTHORING_INSTRUCTIONS_DIGEST =
-  "8fd85f75d34f3647c80f98484c805c3ce15f21a48c4189c94205aacc4b1e31e6";
+  "0c93b4d2f33fce3e5b30fd45b62c5104bc93431e654cf6d5ac3b20536ab84dea";

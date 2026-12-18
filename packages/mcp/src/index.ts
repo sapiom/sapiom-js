@@ -11,7 +11,6 @@ import { register as registerSandbox } from "./tools/sandbox.js";
 import { register as registerAppPublish } from "./tools/app-publish.js";
 import { register as registerAppManage } from "./tools/app-manage.js";
 import { register as registerMap } from "./tools/map.js";
-import { clientInstructions } from "./instructions.js";
 import { resolveInstructions } from "./instructions-fetch.js";
 
 async function main(): Promise<void> {
@@ -56,7 +55,7 @@ async function main(): Promise<void> {
       // Returned in the MCP `initialize` handshake; capable clients surface it to the
       // model on connect, so an agent that adds this server gets the authoring primer
       // automatically. Resolved above: live, last-known-good, or bundled snapshot.
-      instructions: clientInstructions(primer.body),
+      instructions: primer.body,
     },
   );
 

@@ -7,14 +7,13 @@ import {
   AUTHORING_INSTRUCTIONS,
   AUTHORING_INSTRUCTIONS_DIGEST,
   AUTHORING_INSTRUCTIONS_RELEASE,
-  clientInstructions,
 } from "./instructions.js";
 
 describe("server instructions", () => {
   it("are delivered to a client over the initialize handshake", async () => {
     const server = new McpServer(
       { name: "sapiom-dev", version: "0.1.0" },
-      { instructions: clientInstructions(AUTHORING_INSTRUCTIONS) },
+      { instructions: AUTHORING_INSTRUCTIONS },
     );
     const client = new Client({ name: "test-client", version: "0.0.0" });
     const [clientTransport, serverTransport] =
@@ -26,20 +25,9 @@ describe("server instructions", () => {
     ]);
 
     // This is the channel a capable client injects into the agent's context.
+    expect(client.getInstructions()).toBe(AUTHORING_INSTRUCTIONS);
     expect(client.getInstructions()).toContain("claude mcp add sapiom");
     expect(client.getInstructions()).not.toMatch(/Agent Studio/i);
-  });
-
-  it("drops the old footer only when adapting an older primer", () => {
-    const footer =
-      "\n\n_Sapiom teaching content · authoring · release 2.14 · 055076ab6773 · served live._";
-    const current = "In Claude Code, register it.";
-    expect(clientInstructions(current + footer)).toBe(current + footer);
-    expect(
-      clientInstructions(
-        "Agent Studio pre-wires it too; in Claude Code, register it." + footer,
-      ),
-    ).toBe(current);
   });
 
   it("bundled snapshot is self-consistent: sha-256(body) equals the stamped digest", () => {

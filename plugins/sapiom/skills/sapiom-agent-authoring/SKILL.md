@@ -34,10 +34,10 @@ only summarized here; each such chapter is bracketed by `section:` markers namin
 section it points at. A pointer's `#name` fragment names that section's marker (an HTML
 comment, `section: name`) in the served text — the endpoint serves raw Markdown, so search for
 the marker rather than expecting a browser to jump to it. When a summary below and the served text disagree, the served text wins.
-This copy was written against release 1.1 of it; `sapiom_dev_agents_check` warns when the
+This copy was written against release 2026-12-18 of it; `sapiom_dev_agents_check` warns when the
 served copy differs.
 
-<!-- sapiom-authoring-rules release=1.1 digest=8ed17f08af11 -->
+<!-- sapiom-authoring-rules release=2026-12-18 digest=827749d24755 -->
 
 <!-- section: one-off-vs-agent -->
 
@@ -435,11 +435,9 @@ example is the served section
 
 ## Naming Conventions
 
-"agent", "run", "task", "session", "dispatch" and "label" each carry several meanings on this
-platform, and conflating two costs you a wrong capability choice, not just a wrong word. The
-glossary — and the rule for new capabilities: don't re-overload "agent" or "run", give a new
-verb its own name — is the served section
-[Platform vocabulary](https://api.sapiom.ai/v1/agents/authoring-rules#platform-vocabulary).
+A `session` reserves LLM capacity. The meaning of `run` depends on the client you call.
+See [Platform vocabulary](https://api.sapiom.ai/v1/agents/authoring-rules#platform-vocabulary)
+for the three `run` methods and how they differ from `launch`.
 
 <!-- /section: platform-vocabulary -->
 
@@ -732,5 +730,5 @@ Write each step the way it should run in production — never weaken logic to sh
 
 | Resource                                                                     | What it covers                                                                                                 |
 | ---------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| [Platform rules (served)](https://api.sapiom.ai/v1/agents/authoring-rules)   | The live text every platform chapter above summarizes and points at; this copy was written against release 1.1 |
+| [Platform rules (served)](https://api.sapiom.ai/v1/agents/authoring-rules)   | The live text every platform chapter above summarizes and points at; this copy was written against release 2026-12-18 |
 | `AGENTS.md` in your scaffold                                                 | The quick in-project reference                                                                                 |
