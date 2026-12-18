@@ -650,7 +650,7 @@ function uuid(value: unknown): value is string {
 // Preserve the exact original idempotency key on retries even if the response
 // serializes the UUID with a different case.
 function matchesReportId(sent: string | undefined, echoed: unknown) {
-  if (sent === undefined) return echoed === undefined;
+  if (sent === undefined) return echoed === undefined || echoed === null;
   return uuid(echoed) && sent.toLowerCase() === echoed.toLowerCase();
 }
 
@@ -769,10 +769,17 @@ export async function reportOutcome(
     throw invalid();
   const order = parseReceipt(result, invalid);
   const { version, reportId, reportedOutcome, nextAction } = result;
-  const { reportedAt, orderNumber, charged } = reportedOutcome;
-  const { type, actor, reason, message, retryAfterSeconds } = nextAction;
-  const stage = stages.find((value) => value === reportedOutcome.stage);
-  const blocker = blockers.find((value) => value === reportedOutcome.blocker);
+  const { reportedAt } = reportedOutcome;
+  const orderNumber = reportedOutcome.orderNumber ?? undefined;
+  const charged = reportedOutcome.charged ?? undefined;
+  const { type, actor } = nextAction;
+  const reason = nextAction.reason ?? undefined;
+  const message = nextAction.message ?? undefined;
+  const retryAfterSeconds = nextAction.retryAfterSeconds ?? undefined;
+  const stageLabel = reportedOutcome.stage ?? undefined;
+  const blockerLabel = reportedOutcome.blocker ?? undefined;
+  const stage = stages.find((value) => value === stageLabel);
+  const blocker = blockers.find((value) => value === blockerLabel);
   if (
     typeof version !== "string" ||
     !version.trim() ||
@@ -789,10 +796,8 @@ export async function reportOutcome(
         !validCharged(charged) ||
         charged.amount !== order.charged?.amount ||
         charged.currency !== order.charged.currency)) ||
-    (reportedOutcome.stage !== undefined &&
-      !outcomeLabel(reportedOutcome.stage)) ||
-    (reportedOutcome.blocker !== undefined &&
-      !outcomeLabel(reportedOutcome.blocker)) ||
+    (stageLabel !== undefined && !outcomeLabel(stageLabel)) ||
+    (blockerLabel !== undefined && !outcomeLabel(blockerLabel)) ||
     !outcomeLabel(type) ||
     !outcomeLabel(actor) ||
     type === "payment_ready" ||
@@ -808,8 +813,8 @@ export async function reportOutcome(
   // New vocabulary can describe a recorded report. Never pass an unfamiliar
   // instruction or its message through to an agent that might act on it.
   const action: ReportOutcomeResult["nextAction"] =
-    reportedOutcome.stage === stage &&
-    reportedOutcome.blocker === blocker &&
+    stageLabel === stage &&
+    blockerLabel === blocker &&
     ((type === "reconcile_checkout" && actor === "human") ||
       (type === "wait" && actor === "system") ||
       ((type === "closed" ||

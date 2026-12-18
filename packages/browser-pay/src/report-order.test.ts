@@ -1070,6 +1070,36 @@ describe("reportOutcome", () => {
     },
   );
 
+  it("normalizes nullable optional fields when the caller omitted the report ID", async () => {
+    const expected = receipt("not_placed");
+    const fetchImpl = answering({
+      ...expected,
+      reportId: null,
+      reportedOutcome: {
+        ...expected.reportedOutcome,
+        orderNumber: null,
+        charged: null,
+        stage: null,
+        blocker: null,
+      },
+      nextAction: {
+        ...expected.nextAction,
+        reason: null,
+        message: null,
+        retryAfterSeconds: null,
+      },
+    });
+    await expect(
+      reportOutcome({
+        ...options,
+        paymentTransactionId,
+        status: "not_placed",
+        fetchImpl,
+      }),
+    ).resolves.toEqual(expected);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it("preserves the original report ID when the server normalizes UUID case", async () => {
     const original = "ABCD1234-0000-4000-8000-00000000000F";
     const fetchImpl = answering({
@@ -1293,6 +1323,7 @@ describe("reportOutcome", () => {
     { nextAction: { type: "wait", actor: "system", retryAfterSeconds: -1 } },
     { reportId: injectionRef },
     { reportId: undefined },
+    { reportId: null },
     { order: PLACED },
   ])(
     "rejects inconsistent responses without resubmitting (%#)",
