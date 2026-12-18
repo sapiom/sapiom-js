@@ -49,6 +49,20 @@ function summitRegistration(
   }
 }
 
+function otherPaymentMethod(body: string): boolean {
+  try {
+    const value: unknown = JSON.parse(body);
+    return (
+      isRecord(value) &&
+      typeof value.PaymentMethod === "string" &&
+      !/card/i.test(value.PaymentMethod) &&
+      !("EprotectCard" in value)
+    );
+  } catch {
+    return false;
+  }
+}
+
 function matchesSummitPayment(body: string, registration: string): boolean {
   try {
     const payment: unknown = JSON.parse(body);
@@ -211,6 +225,21 @@ export const worldpayEprotectHandler: PspHandler = {
       (url.hostname === "www.summitracing.com" ||
         ports.profileRelayed?.("worldpay-eprotect"))
     ) {
+      // A normal page load cannot carry a payment. An unselected checkout without a held card is unrelated.
+      if (
+        request.url === SUMMIT_ORIGIN + SUMMIT_PATH &&
+        ((request.method === "GET" &&
+          request.resourceType === "Document" &&
+          !request.body) ||
+          (request.method === "POST" &&
+            !ports.profileSelected?.("worldpay-eprotect", "live") &&
+            otherPaymentMethod(request.body) &&
+            !ports.profileRelayed?.("worldpay-eprotect") &&
+            request.frameId &&
+            (await ports.frameInSession(request.frameId, true)) &&
+            !(await ports.placeholderOrigin(request.frameId))))
+      )
+        return undefined;
       if (
         request.url !== SUMMIT_ORIGIN + SUMMIT_PATH ||
         request.method !== "POST" ||
