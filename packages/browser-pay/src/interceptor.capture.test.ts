@@ -51,6 +51,7 @@ it("restricts a held child-frame POST before calling the local relay", async () 
     },
   });
   try {
+    plan.expiresAt = 0;
     stub.emit({
       method: "Target.attachedToTarget",
       params: {
@@ -84,10 +85,11 @@ it("restricts a held child-frame POST before calling the local relay", async () 
       frameId: string,
       path: string,
       expected: string,
+      sessionId = "tab",
     ) => {
       stub.emit({
         method: "Fetch.requestPaused",
-        sessionId: "tab",
+        sessionId,
         params: {
           requestId: id,
           frameId,
@@ -117,6 +119,37 @@ it("restricts a held child-frame POST before calling the local relay", async () 
     expect(options?.captureRuleId).toBe(rule.id);
     expect(body).not.toHaveProperty("captureRuleId");
     expect(body).not.toHaveProperty("profileId");
+    stub.emit({
+      method: "Target.attachedToTarget",
+      params: {
+        sessionId: "second",
+        waitingForDebugger: true,
+        targetInfo: { targetId: "other-page", type: "page", url: origin },
+      },
+    });
+    await waitFor(
+      () =>
+        stub.commands.some(
+          (c) =>
+            c.method === "Runtime.runIfWaitingForDebugger" &&
+            c.sessionId === "second",
+        ),
+      "second tab ready",
+    );
+    stub.emit({
+      method: "Runtime.executionContextCreated",
+      sessionId: "second",
+      params: {
+        context: {
+          id: 8,
+          name: ADYEN_WATCH_WORLD,
+          auxData: { isDefault: false, frameId: "child" },
+        },
+      },
+    });
+    await pause("same-site", "child", rule.path, "Fetch.failRequest", "second");
+    await pause("lost-exclusivity", "child", rule.path, "Fetch.failRequest");
+    expect(relay).toHaveBeenCalledTimes(1);
   } finally {
     await handle.detach();
     await stub.close();
