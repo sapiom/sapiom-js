@@ -1,8 +1,10 @@
 import {
   httpPaymentRelay,
   reportOrder,
+  reportOutcome,
   RelayHttpError,
   type ReportOrderOptions,
+  type ReportOutcomeOptions,
 } from "./index";
 
 const OPTIONS = {
@@ -1015,3 +1017,349 @@ it.each([undefined, "true", 1, null])(
     expect(error).not.toHaveProperty("retryable");
   },
 );
+
+describe("reportOutcome", () => {
+  const options = {
+    baseUrl: OPTIONS.baseUrl,
+    apiKey: OPTIONS.apiKey,
+    transactionId: OPTIONS.transactionId,
+  };
+  const paymentTransactionId = "00000000-0000-4000-8000-000000000001";
+  const injectionRef = "00000000-0000-4000-8000-000000000002";
+  const reportId = "00000000-0000-4000-8000-000000000003";
+  const receipt = (status: ReportOutcomeOptions["status"]) => ({
+    order: { ...PLACED, status, orderNumber: null },
+    version: "v2",
+    reportedOutcome: { status, source: "agent", reportedAt: REPORTED_AT },
+    nextAction:
+      status === "unknown"
+        ? { type: "reconcile_checkout", actor: "human" }
+        : { type: "none", actor: "none" },
+  });
+
+  it.each([
+    { status: "placed" },
+    {
+      status: "placed",
+      orderNumber: "ORD-1",
+      charged: { amount: "12", currency: "USD" },
+    },
+    { status: "not_placed", blocker: "captcha", finalize: true },
+    { status: "unknown", stage: "submitted" },
+  ] as const)(
+    "reports $status on the original payment attempt",
+    async (input) => {
+      const result = receipt(input.status);
+      const fetchImpl = answering(result);
+      await expect(
+        reportOutcome({
+          ...options,
+          paymentTransactionId,
+          ...input,
+          fetchImpl,
+        }),
+      ).resolves.toEqual(result);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0][0]).toBe(
+        "https://api.example/prefix/v1/transactions/tx%2Forder/order",
+      );
+      expect(requestBody(fetchImpl)).toEqual({
+        paymentTransactionId,
+        ...input,
+      });
+    },
+  );
+
+  it("normalizes nullable optional fields when the caller omitted the report ID", async () => {
+    const expected = receipt("not_placed");
+    const fetchImpl = answering({
+      ...expected,
+      reportId: null,
+      reportedOutcome: {
+        ...expected.reportedOutcome,
+        orderNumber: null,
+        charged: null,
+        stage: null,
+        blocker: null,
+      },
+      nextAction: {
+        ...expected.nextAction,
+        reason: null,
+        message: null,
+        retryAfterSeconds: null,
+      },
+    });
+    await expect(
+      reportOutcome({
+        ...options,
+        paymentTransactionId,
+        status: "not_placed",
+        fetchImpl,
+      }),
+    ).resolves.toEqual(expected);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves the original report ID when the server normalizes UUID case", async () => {
+    const original = "ABCD1234-0000-4000-8000-00000000000F";
+    const fetchImpl = answering({
+      ...receipt("unknown"),
+      reportId: original.toLowerCase(),
+    });
+    const result = await reportOutcome({
+      ...options,
+      injectionRef,
+      reportId: original,
+      status: "unknown",
+      fetchImpl,
+    });
+    expect(result.reportId).toBe(original);
+    expect(requestBody(fetchImpl)).toMatchObject({ reportId: original });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { type: "update_checkout", actor: "system" },
+    { type: "wait", actor: "agent" },
+    { type: "wait", actor: "system", stage: "pending_review" },
+    { type: "wait", actor: "system", blocker: "new_blocker" },
+  ])(
+    "preserves the receipt and asks for human review on unfamiliar vocabulary (%#)",
+    async ({ type, actor, ...extra }) => {
+      const result = receipt("unknown");
+      const fetchImpl = answering({
+        ...result,
+        reportedOutcome: { ...result.reportedOutcome, ...extra },
+        nextAction: {
+          type,
+          actor,
+          message: "unrecognized",
+          retryAfterSeconds: 1,
+        },
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).resolves.toStrictEqual(result);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the strongest result when an uncertain report is replayed after confirmation", async () => {
+    const result = { ...receipt("placed"), reportId, order: PLACED };
+    const fetchImpl = answering({
+      ...result,
+      order: { ...PLACED, private: "ignore" },
+    });
+    await expect(
+      reportOutcome({
+        ...options,
+        injectionRef,
+        reportId,
+        status: "unknown",
+        fetchImpl,
+      }),
+    ).resolves.toEqual(result);
+    expect(requestBody(fetchImpl)).toEqual({
+      injectionRef,
+      reportId,
+      status: "unknown",
+    });
+  });
+
+  it("recovers the placed order and reported total without exposing extra fields", async () => {
+    const placed = receipt("placed");
+    const charged = { amount: "12.50", currency: "USD" };
+    const order = {
+      ...PLACED,
+      charged: {
+        ...charged,
+        matchesPaymentCurrency: true,
+        exceedsAuthorized: false,
+      },
+    };
+    const reportedOutcome = {
+      ...placed.reportedOutcome,
+      orderNumber: order.orderNumber,
+      charged,
+    };
+    const fetchImpl = answering({
+      ...placed,
+      order,
+      reportedOutcome: {
+        ...reportedOutcome,
+        charged: { ...charged, private: "ignore" },
+      },
+    });
+    await expect(
+      reportOutcome({
+        ...options,
+        injectionRef,
+        status: "unknown",
+        fetchImpl,
+      }),
+    ).resolves.toStrictEqual({ ...placed, order, reportedOutcome });
+  });
+
+  it.each([
+    { status: "unknown", extra: { orderNumber: PLACED.orderNumber } },
+    {
+      status: "not_placed",
+      extra: { charged: { amount: "12", currency: "USD" } },
+    },
+    { status: "placed", extra: { orderNumber: "different" } },
+    { status: "placed", extra: { charged: { amount: "12", currency: "USD" } } },
+  ] as const)(
+    "rejects conflicting receipt details for $status",
+    async ({ status, extra }) => {
+      const result = receipt(status);
+      const fetchImpl = answering({
+        ...result,
+        order: status === "placed" ? PLACED : result.order,
+        reportedOutcome: { ...result.reportedOutcome, ...extra },
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).rejects.toThrow("Do not pay again");
+    },
+  );
+
+  it("sends only the named evidence with the screenshot and accepts a stopped checkout", async () => {
+    const result = {
+      ...receipt("not_placed"),
+      reportId,
+      nextAction: {
+        type: "blocked",
+        actor: "none",
+        reason: "checkout_stopped",
+        message: "Checkout stopped",
+      },
+    };
+    const fetchImpl = answering(result);
+    const evidence = {
+      injectionRef,
+      reportId,
+      status: "not_placed",
+      stage: "payment",
+      blocker: "other",
+      runId: "00000000-0000-4000-8000-000000000004",
+      requestId: "00000000-0000-4000-8000-000000000005",
+      observedAt: REPORTED_AT,
+      details: "Card entry blocked",
+      sdkReason: "placeholder_not_sent",
+      provenance: "processor_response",
+      processorCode: "invalid",
+      processorReference: "test-reference",
+      processorReason: "Missing field",
+      processorEvidenceSource: "merchant_response",
+      screenshotSha256: "a".repeat(64),
+      evidenceReference: "00000000-0000-4000-8000-000000000006",
+    } as const;
+    const input = {
+      ...options,
+      ...evidence,
+      fetchImpl,
+      extra: "private",
+      screenshot: { contentType: "image/png" as const, data: PNG },
+    };
+    await expect(reportOutcome(input)).resolves.toEqual(result);
+    expect(requestBody(fetchImpl)).toEqual({
+      ...evidence,
+      screenshot: { contentType: "image/png", data: PNG_BASE64 },
+    });
+  });
+
+  it.each([
+    { injectionRef: undefined },
+    { paymentTransactionId },
+    { injectionRef: "bad" },
+    { reportId: "bad" },
+    { requestId: "bad" },
+    { runId: "bad" },
+    { finalize: true },
+    { status: "not_placed", finalize: false },
+    { blocker: "unsupported" },
+    { stage: "done" },
+    { details: "a\0b" },
+    { observedAt: "yesterday" },
+    { sdkReason: "raw message" },
+    { processorCode: "invalid code" },
+    { processorReason: "a".repeat(257) },
+    { screenshotSha256: "invalid" },
+    { evidenceReference: "invalid" },
+    { observedAt: "2026-12-04T07:07:35.123456789012345678901Z" },
+    { screenshot: { contentType: "image/png", data: PNG } },
+  ])("refuses invalid outcome fields before fetch (%#)", async (extra) => {
+    const fetchImpl = answering({});
+    const input = {
+      ...options,
+      injectionRef,
+      status: "unknown",
+      ...extra,
+      fetchImpl,
+    };
+    await expect(
+      reportOutcome(input as ReportOutcomeOptions),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { nextAction: { type: "payment_ready", actor: "agent" } },
+    { nextAction: { type: "wait" } },
+    { nextAction: { type: null, actor: "human" } },
+    { reportedOutcome: { ...receipt("unknown").reportedOutcome, stage: 123 } },
+    { reportedOutcome: { ...receipt("unknown").reportedOutcome, blocker: "" } },
+    { nextAction: { type: "none", actor: "none" } },
+    { nextAction: { type: "wait", actor: "system", retryAfterSeconds: -1 } },
+    { reportId: injectionRef },
+    { reportId: undefined },
+    { reportId: null },
+    { order: PLACED },
+  ])(
+    "rejects inconsistent responses without resubmitting (%#)",
+    async (extra) => {
+      const fetchImpl = answering({
+        ...receipt("unknown"),
+        reportId,
+        ...extra,
+      });
+      await expect(
+        reportOutcome({
+          ...options,
+          injectionRef,
+          reportId,
+          status: "unknown",
+          fetchImpl,
+        }),
+      ).rejects.toThrow("Do not pay again");
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps the old wire format even if an existing caller has extra fields", async () => {
+    const fetchImpl = answering({ ...receipt("placed"), order: PLACED });
+    const input = {
+      ...OPTIONS,
+      fetchImpl,
+      injectionRef,
+      reportId,
+      stage: "confirmed",
+      finalize: true,
+    };
+    await expect(reportOrder(input)).resolves.toStrictEqual(PLACED);
+    expect(requestBody(fetchImpl)).toEqual({
+      status: "placed",
+      orderNumber: OPTIONS.orderNumber,
+    });
+  });
+});
