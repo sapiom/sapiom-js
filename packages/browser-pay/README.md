@@ -87,6 +87,25 @@ try {
 
 If the script stops after it clicks pay, do not run it again. [Read the purchase](https://docs.sapiom.ai/transactions/confirm-and-recover) to see whether the card was sent.
 
+## Report how checkout ended
+
+Use `reportOutcome()` when the purchase includes `purchase.paymentTransactionId`. Save that ID before payment and keep it on retries. If the page times out after submission, report uncertainty and check the existing order.
+
+```js
+import { reportOutcome } from "@sapiom/browser-pay";
+
+const { nextAction } = await reportOutcome({
+  baseUrl,
+  apiKey,
+  transactionId,
+  paymentTransactionId: purchase.paymentTransactionId,
+  status: "unknown",
+  stage: "submitted",
+});
+```
+
+For `reconcile_checkout`, stop and check with the merchant. Never submit payment again because a report failed or timed out. If confirmation arrives later, report `placed` with the visible order number on the same attempt. For a definite stop, use `not_placed` with the blocker. Set `finalize: true` only to request cancellation before submission. Sapiom checks whether cancellation is safe.
+
 ## Reference
 
 The [Sapiom Browser Pay SDK reference](https://docs.sapiom.ai/api-reference/browser-pay-sdk) has every option, event and failure reason, 3-D Secure, and the rules for order reports.

@@ -1,6 +1,7 @@
 import {
   httpPaymentRelay,
   reportOrder,
+  reportOutcome,
   RelayHttpError,
   type ReportOrderOptions,
 } from "./index";
@@ -1015,3 +1016,63 @@ it.each([undefined, "true", 1, null])(
     expect(error).not.toHaveProperty("retryable");
   },
 );
+
+describe("reportOutcome", () => {
+  const options = {
+    baseUrl: OPTIONS.baseUrl,
+    apiKey: OPTIONS.apiKey,
+    transactionId: OPTIONS.transactionId,
+    paymentTransactionId: "00000000-0000-4000-8000-000000000001",
+  };
+  it.each([
+    {
+      status: "placed",
+      orderNumber: "ORD-1",
+      charged: { amount: "12", currency: "USD" },
+    },
+    { status: "not_placed", blocker: "captcha", finalize: true },
+    { status: "unknown", stage: "submitted" },
+  ] as const)("reports $status on the original attempt", async (input) => {
+    const nextAction =
+      input.status === "unknown"
+        ? { type: "reconcile_checkout", actor: "human" }
+        : { type: "none", actor: "none" };
+    const result = {
+      version: "v2",
+      reportedOutcome: {
+        status: input.status,
+        source: "agent",
+        reportedAt: REPORTED_AT,
+      },
+      nextAction,
+    };
+    const fetchImpl = answering({ ...result, order: { private: "ignore" } });
+    await expect(
+      reportOutcome({ ...options, ...input, fetchImpl }),
+    ).resolves.toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0]!;
+    expect(url).toBe(
+      "https://api.example/prefix/v1/transactions/tx%2Forder/order",
+    );
+    expect(JSON.parse(String(init?.body))).toEqual({
+      paymentTransactionId: options.paymentTransactionId,
+      ...input,
+    });
+  });
+  it("rejects a payment instruction on uncertainty without resubmitting", async () => {
+    const fetchImpl = answering({
+      version: "v2",
+      reportedOutcome: {
+        status: "unknown",
+        source: "agent",
+        reportedAt: REPORTED_AT,
+      },
+      nextAction: { type: "payment_ready", actor: "agent" },
+    });
+    await expect(
+      reportOutcome({ ...options, status: "unknown", fetchImpl }),
+    ).rejects.toThrow("Do not pay again");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+});

@@ -484,6 +484,10 @@ export async function reportOrder(
     true,
     (status) => new RelayHttpError(status, "unrecognized"),
   );
+  return parseOrderResult(reportResponse(status, text));
+}
+
+function reportResponse(status: number, text: string): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -504,5 +508,201 @@ export async function reportOrder(
         : undefined,
     );
   }
-  return parseOrderResult(parsed);
+  return parsed;
+}
+
+const stages = [
+  "cart",
+  "details",
+  "payment",
+  "submitted",
+  "confirmed",
+] as const;
+const blockers = [
+  "captcha",
+  "bot_wall",
+  "login_required",
+  "page_not_loading",
+  "step_limit",
+  "gave_up",
+  "item_unavailable",
+  "not_shippable",
+  "needs_info",
+  "buyer_canceled",
+  "other",
+] as const;
+type Stage = (typeof stages)[number];
+type Blocker = (typeof blockers)[number];
+
+export type ReportOutcomeOptions = HttpRelayOptions &
+  RelayCallOptions & {
+    /** Copy purchase.paymentTransactionId from the original checkout, including on retries. */
+    paymentTransactionId: string;
+    stage?: Stage;
+    /** Sanitized summary only. Omit page contents, personal data and credentials. */
+    details?: string;
+    runId?: string;
+    requestId?: string;
+    sdkReason?: string;
+  } & (
+    | {
+        status: "placed";
+        orderNumber: string;
+        charged?: OrderCharged;
+        finalize?: never;
+        blocker?: never;
+      }
+    | {
+        status: "not_placed";
+        blocker?: Blocker;
+        finalize?: boolean;
+        orderNumber?: never;
+        charged?: never;
+      }
+    | {
+        status: "unknown";
+        blocker?: Blocker;
+        finalize?: never;
+        orderNumber?: never;
+        charged?: never;
+      }
+  );
+
+export interface ReportOutcomeResult {
+  version: string;
+  reportedOutcome: {
+    status: ReportOutcomeOptions["status"];
+    source: "agent";
+    reportedAt: string;
+    stage?: Stage;
+    blocker?: Blocker;
+  };
+  nextAction: {
+    type:
+      | "reconcile_checkout"
+      | "none"
+      | "wait"
+      | "closed"
+      | "payment_submitted";
+    actor: "human" | "none" | "system";
+    reason?: string;
+    message?: string;
+    retryAfterSeconds?: number;
+  };
+}
+
+/** Report a checkout observation once. A lost response never authorizes another payment. */
+export async function reportOutcome(
+  options: ReportOutcomeOptions,
+): Promise<ReportOutcomeResult> {
+  if (!isRecord(options)) throw new TypeError("Invalid checkout outcome");
+  const {
+    paymentTransactionId,
+    status,
+    stage,
+    blocker,
+    details,
+    runId,
+    requestId,
+    sdkReason,
+    finalize,
+    orderNumber,
+    charged,
+  } = options;
+  if (
+    typeof paymentTransactionId !== "string" ||
+    !paymentTransactionId.trim() ||
+    !["placed", "not_placed", "unknown"].includes(status) ||
+    (status === "placed" &&
+      (!validOrderNumber(orderNumber) ||
+        !orderNumber.trim() ||
+        blocker !== undefined)) ||
+    (status !== "placed" &&
+      (orderNumber !== undefined || charged !== undefined)) ||
+    (charged !== undefined && !validCharged(charged)) ||
+    (stage !== undefined && !stages.includes(stage)) ||
+    (blocker !== undefined && !blockers.includes(blocker)) ||
+    (details !== undefined &&
+      (typeof details !== "string" || details.length > 4000)) ||
+    (finalize !== undefined &&
+      (status !== "not_placed" || typeof finalize !== "boolean"))
+  )
+    throw new TypeError("Invalid checkout outcome");
+  const response = await postTransaction(
+    requireHttpOptions(options),
+    "order",
+    {
+      paymentTransactionId,
+      status,
+      stage,
+      blocker,
+      details,
+      runId,
+      requestId,
+      sdkReason,
+      finalize,
+      orderNumber: orderNumber?.trim(),
+      charged: charged && {
+        amount: charged.amount,
+        currency: charged.currency,
+      },
+    },
+    options.signal,
+    true,
+    (code) => new RelayHttpError(code, "unrecognized"),
+  );
+  const result = reportResponse(response.status, response.text);
+  const invalid = () =>
+    new TypeError(
+      "Invalid checkout outcome response. Check the existing purchase. Do not pay again.",
+    );
+  if (
+    !isRecord(result) ||
+    !isRecord(result.reportedOutcome) ||
+    !isRecord(result.nextAction)
+  )
+    throw invalid();
+  const { version, reportedOutcome, nextAction } = result;
+  const { reportedAt } = reportedOutcome;
+  const { type, actor, reason, message, retryAfterSeconds } = nextAction;
+  if (
+    typeof version !== "string" ||
+    !version ||
+    reportedOutcome.status !== status ||
+    reportedOutcome.source !== "agent" ||
+    typeof reportedAt !== "string" ||
+    !Number.isFinite(Date.parse(reportedAt)) ||
+    !(
+      (type === "reconcile_checkout" && actor === "human") ||
+      (type === "wait" && actor === "system") ||
+      ((type === "closed" || type === "none" || type === "payment_submitted") &&
+        actor === "none")
+    ) ||
+    (status === "unknown" && type === "none") ||
+    (reason !== undefined && typeof reason !== "string") ||
+    (message !== undefined && typeof message !== "string") ||
+    (retryAfterSeconds !== undefined && typeof retryAfterSeconds !== "number")
+  )
+    throw invalid();
+  const reportedStage = stages.find((value) => value === reportedOutcome.stage);
+  const reportedBlocker = blockers.find(
+    (value) => value === reportedOutcome.blocker,
+  );
+  return {
+    version,
+    reportedOutcome: {
+      status,
+      source: "agent",
+      reportedAt,
+      ...(reportedStage && { stage: reportedStage }),
+      ...(reportedBlocker && { blocker: reportedBlocker }),
+    },
+    nextAction: {
+      type,
+      actor,
+      ...(reason !== undefined && { reason }),
+      ...(message !== undefined && { message }),
+      ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
+    },
+  };
 }
