@@ -561,6 +561,8 @@ class PaymentInterceptor {
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly mainWorldFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
+  /** Newegg PlaceOrderApi page locks whose relay has not answered yet. */
+  private readonly neweggOrderInFlight = new Set<string>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
@@ -1728,7 +1730,8 @@ class PaymentInterceptor {
       (handler.kind === "matched" &&
         this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey)) ||
       (placeOrderLock !== undefined &&
-        this.handlerUnknownKeys.get("newegg")?.has(placeOrderLock))
+        (this.neweggOrderInFlight.has(placeOrderLock) ||
+          this.handlerUnknownKeys.get("newegg")?.has(placeOrderLock)))
     ) {
       return { action: "fail", reason: "unknown" };
     }
@@ -1765,22 +1768,32 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
-    const decision = await this.awaitRelay(
-      {
-        injectionRef: this.options.placeholder.injectionRef,
-        ...route,
-        pageOrigin,
-        ...(pageUrl !== undefined ? { pageUrl } : {}),
-        request: {
-          method: request.method,
-          url: request.url,
-          headers,
-          body: read.body,
+    // A second order sent while the first is relaying would carry the real
+    // CVV too; claimed synchronously after the lock check so it can't race.
+    if (placeOrderLock !== undefined)
+      this.neweggOrderInFlight.add(placeOrderLock);
+    let decision: Decision;
+    try {
+      decision = await this.awaitRelay(
+        {
+          injectionRef: this.options.placeholder.injectionRef,
+          ...route,
+          pageOrigin,
+          ...(pageUrl !== undefined ? { pageUrl } : {}),
+          request: {
+            method: request.method,
+            url: request.url,
+            headers,
+            body: read.body,
+          },
+          idempotencyKey,
         },
-        idempotencyKey,
-      },
-      entry,
-    );
+        entry,
+      );
+    } finally {
+      if (placeOrderLock !== undefined)
+        this.neweggOrderInFlight.delete(placeOrderLock);
+    }
     if (
       handler.kind === "matched" &&
       decision.action === "fail" &&

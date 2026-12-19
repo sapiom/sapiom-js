@@ -77,6 +77,8 @@ interface NeweggFixture {
   windowGlobals?: Record<string, unknown>;
   /** The merchant's answer to each relayed request. */
   answer?: (call: RelayRequest) => { status: number; body: string } | "unknown";
+  /** Holds the relay's answer until it resolves, to keep a request in flight. */
+  hold?: (call: RelayRequest) => Promise<void> | undefined;
 }
 
 async function startNewegg(fixture: NeweggFixture) {
@@ -161,6 +163,7 @@ async function startNewegg(fixture: NeweggFixture) {
       fetchImpl: async (_input, init) => {
         const call = JSON.parse(init?.body as string) as RelayRequest;
         calls.push(call);
+        await fixture.hold?.(call);
         const response = fixture.answer?.(call) ?? { status: 200, body: "{}" };
         return new Response(
           JSON.stringify(
@@ -505,6 +508,36 @@ describe("newegg PlaceOrderApi arming", () => {
     expect(
       await run.placeOrder("order-2", placeOrderUrl + "?t=2&nonce=b"),
     ).toBe("Fetch.failRequest");
+
+    expect(run.calls.map((c) => c.request.url)).toEqual([
+      NEWEGG_CARD_ORIGIN + "/payment/api/SaveCardEdit",
+      placeOrderUrl + "?t=1&nonce=a",
+    ]);
+  });
+
+  it("refuses a second PlaceOrderApi while the first is still relaying", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const placeOrderUrl = "https://secure.newegg.com/shop/api/PlaceOrderApi";
+    const run = await startNewegg({
+      resource: "",
+      answer: () => ({
+        status: 200,
+        body: JSON.stringify({ Result: "Success" }),
+      }),
+      hold: (call) =>
+        call.request.url.startsWith(placeOrderUrl) ? held : undefined,
+    });
+    ({ stub, handle } = run);
+
+    await run.save();
+    const first = run.placeOrder("order-1", placeOrderUrl + "?t=1&nonce=a");
+    await waitFor(() => run.calls.length === 2, "first order relaying");
+    expect(
+      await run.placeOrder("order-2", placeOrderUrl + "?t=2&nonce=b"),
+    ).toBe("Fetch.failRequest");
+    release();
+    expect(await first).toBe("Fetch.fulfillRequest");
 
     expect(run.calls.map((c) => c.request.url)).toEqual([
       NEWEGG_CARD_ORIGIN + "/payment/api/SaveCardEdit",
