@@ -32,19 +32,17 @@ function canonicalEnvironmentName(name: string): string {
   return ENVIRONMENT_ALIASES[name] ?? name;
 }
 
-/** Delegated user tokens for Studio's host only; never expose to MCP tools. */
-export interface StudioCredentials {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: string;
-}
-
 export interface CredentialEntry {
   apiKey: string;
   tenantId: string;
   organizationName: string;
   apiKeyId: string;
-  studioCredentials?: StudioCredentials;
+}
+
+/** Older stores and token responses can carry extra delegated credentials. */
+export function apiKeyCredentials(entry: CredentialEntry): CredentialEntry {
+  const { apiKey, tenantId, organizationName, apiKeyId } = entry;
+  return { apiKey, tenantId, organizationName, apiKeyId };
 }
 
 export interface EnvironmentConfig {
@@ -76,7 +74,7 @@ export function sapiomStateDirPath(): string {
   return path.join(os.homedir(), ".sapiom");
 }
 
-/** Absolute path of the credential store shared by CLI, MCP, and Studio. */
+/** Absolute path of the credential store shared by the CLI and MCP. */
 export function credentialsFilePath(): string {
   return path.join(sapiomStateDirPath(), "credentials.json");
 }
@@ -185,7 +183,9 @@ export async function resolveEnvironment(
       appURL: envConfig.appURL,
       apiURL: envConfig.apiURL,
       services: envConfig.services ?? {},
-      credentials: envConfig.credentials ?? null,
+      credentials: envConfig.credentials
+        ? apiKeyCredentials(envConfig.credentials)
+        : null,
     };
   }
 
@@ -225,8 +225,11 @@ export async function resolveEnvironment(
 export async function readCredentials(
   envName: string,
 ): Promise<CredentialEntry | null> {
-  const file = await readCredentialsFile();
-  return file?.environments[envName]?.credentials ?? null;
+  try {
+    return await readCredentialsOrThrow(envName);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -240,7 +243,8 @@ export async function readCredentialsOrThrow(
   envName: string,
 ): Promise<CredentialEntry | null> {
   const file = await readCredentialsFileOrThrow();
-  return file?.environments[envName]?.credentials ?? null;
+  const entry = file?.environments[envName]?.credentials;
+  return entry ? apiKeyCredentials(entry) : null;
 }
 
 export async function writeCredentials(
@@ -259,7 +263,7 @@ export async function writeCredentials(
     ...existing.environments[envName],
     appURL,
     apiURL,
-    credentials: entry,
+    credentials: apiKeyCredentials(entry),
   };
 
   await writeCredentialsFile(existing);

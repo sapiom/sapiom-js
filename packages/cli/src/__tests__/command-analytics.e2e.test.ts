@@ -82,6 +82,21 @@ describe('command.run analytics (built CLI against a mock collector)', () => {
     await collector.close();
   });
 
+  it('lists standalone commands and rejects dev without starting an action', async () => {
+    const env = cliEnv(freshHome(), { SAPIOM_ANALYTICS_ENDPOINT: collector.url });
+    const help = await runCli(['--help'], env);
+    expect(help.code).toBe(0);
+    for (const name of ['login', 'logout', 'config', 'agents', 'sandbox']) {
+      expect(help.stdout).toMatch(new RegExp(`^ {2}${name}\\b`, 'm'));
+    }
+    expect(help.stdout).not.toMatch(/^ {2}dev\b/m);
+
+    const result = await runCli(['dev'], env);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("unknown command 'dev'");
+    expect(collector.requests).toHaveLength(0);
+  }, 20_000);
+
   it('emits one command.run envelope with command path, flag names, duration, and exit status', async () => {
     const home = freshHome();
     const result = await runCli(

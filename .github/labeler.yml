@@ -5,13 +5,6 @@
           - packages/agent-core/**
           - packages/agent-runtime/**
 
-"area: studio":
-  - changed-files:
-      - any-glob-to-any-file:
-          - packages/agent-studio/**
-          - packages/harness/**
-          - packages/harness-desktop/**
-
 "area: sdk":
   - changed-files:
       - any-glob-to-any-file:

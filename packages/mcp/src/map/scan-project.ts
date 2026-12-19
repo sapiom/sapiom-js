@@ -274,7 +274,7 @@ function manifestToSteps(
 }
 
 // Agent code runs when `check` loads it; a top-level loop or `process.exit` must not take the MCP
-// server down, so it runs in a child `node` with a timeout, as Studio's Canvas does.
+// server down, so it runs in a child `node` with a timeout.
 const CHECK_RUNNER = `
 import { check, AgentOperationError } from "@sapiom/agent-core";
 let out;
@@ -289,15 +289,8 @@ process.stdout.write("\\n${"@@sapiom-map@@"}" + JSON.stringify(out));
 process.exit(0);
 `;
 
-function packageRoot(): string {
-  // src/map/ or dist/map/, two levels below the package; the unpacked twin inside Electron's asar.
-  const root = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    "..",
-    "..",
-  );
-  return root.replace(/([\\/])app\.asar([\\/])/, "$1app.asar.unpacked$2");
-}
+// Both src/map and dist/map are two levels below the package root.
+const PACKAGE_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
 /** Steps through `agents check`, in a child process (needs the agent's dependencies installed). */
 export const checkSteps: StepSource = async (agentDir) => {
@@ -314,11 +307,10 @@ export const checkSteps: StepSource = async (agentDir) => {
       process.execPath,
       ["--input-type=module", "-e", CHECK_RUNNER],
       {
-        cwd: packageRoot(),
+        cwd: PACKAGE_ROOT,
         env: {
           ...process.env,
           SAPIOM_MAP_CHECK_DIR: agentDir,
-          ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}),
         },
         timeout: CHECK_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,

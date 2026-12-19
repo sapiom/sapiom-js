@@ -315,6 +315,33 @@ describe("resolveInstructions", () => {
     expect(resolved.source).toBe("bundled");
   });
 
+  it("uses the bundled primer offline after upgrading from the unversioned cache", async () => {
+    const hash = digestOf(env.apiURL).slice(0, 8);
+    const oldCache = path.join(
+      cacheDir,
+      `mcp-instructions-cache-api.sapiom.ai-${hash}.json`,
+    );
+    const body = "# Prior instructions";
+    await writeFile(
+      oldCache,
+      JSON.stringify({
+        apiURL: env.apiURL,
+        key: "authoring",
+        body,
+        release: "2.14",
+        digest: digestOf(body),
+        fetchedAt: new Date().toISOString(),
+      }),
+    );
+    mockFetch(() => Promise.reject(new Error("network down")));
+    await expect(resolveInstructions(env, { cacheDir })).resolves.toMatchObject(
+      {
+        body: AUTHORING_INSTRUCTIONS,
+        source: "bundled",
+      },
+    );
+  });
+
   it("ignores a corrupt cache and serves the bundled snapshot", async () => {
     await writeFile(
       instructionsCachePath(env.apiURL, cacheDir),
@@ -356,10 +383,10 @@ describe("resolveInstructions", () => {
     expect(new Set([prod, staging, local]).size).toBe(3);
     expect(path.dirname(prod)).toBe(cacheDir);
     expect(path.basename(prod)).toMatch(
-      /^mcp-instructions-cache-api\.sapiom\.ai-[0-9a-f]{8}\.json$/,
+      /^mcp-instructions-cache-v2-api\.sapiom\.ai-[0-9a-f]{8}\.json$/,
     );
     expect(path.basename(local)).toMatch(
-      /^mcp-instructions-cache-localhost_3000-[0-9a-f]{8}\.json$/,
+      /^mcp-instructions-cache-v2-localhost_3000-[0-9a-f]{8}\.json$/,
     );
 
     mockFetch(() => Promise.resolve(stampedResponse("# Production")));

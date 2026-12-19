@@ -16,8 +16,8 @@ const platformCache = new Map<
 
 /**
  * Answers for one account are reused for 30 s, so refreshing the map, or re-reading it after a
- * file save, does not repeat a round trip per agent. `cacheKey` names the account (Studio and the
- * tool pass a hash of the credential); without it nothing is cached.
+ * file save, does not repeat a round trip per agent. `cacheKey` identifies the account.
+ * Without it nothing is cached.
  */
 function cached<T>(
   cacheKey: string | undefined,

@@ -20,8 +20,6 @@ const STATIC_PROVIDER_NEUTRAL_COPY_TARGETS = [
   "examples/personalized-media-at-scale/AGENTS.md",
   "examples/personalized-media-at-scale/README.md",
   "examples/personalized-media-at-scale/index.ts",
-  "packages/harness/web/src/components/SecretAddDialog.tsx",
-  "packages/harness/web/src/components/SecretImportDialog.tsx",
   "packages/sandbox/README.md",
   "packages/sandbox/src/multipart.ts",
   "packages/sandbox/src/types.ts",
@@ -129,20 +127,8 @@ async function collectRegisteredExampleAssets(
 /** Directories never walked when discovering published markdown. */
 const UNWALKED_DIRECTORIES = new Set([
   "node_modules",
-  // Build output.
-  //
-  // INVARIANT: no published package emits markdown into `dist`, so `dist` markdown could only be a
-  // copy of `src`, which IS audited. Every published build is `tsc` plus a one-line `package.json`
-  // write, with ONE exception worth knowing: `@sapiom/harness` also runs `vite build` into
-  // `dist/web`, and vite copies its `publicDir` VERBATIM — so a `.md` dropped in `web/public` would
-  // publish unaudited. There is none today. (`harness-desktop` also has a copy step but is
-  // `private: true`, so it never publishes.)
-  //
-  // RE-CHECK THIS if a build starts emitting or copying docs into `dist` — the exclusion becomes a
-  // silent hole and this entry should go. Note the set is deliberately asymmetric: other published
-  // output directories (`agent-studio`'s `bin` / `lib`, `agent-core`'s `skills` / `templates`) ARE
-  // walked; only generated-from-`src` output is skipped. Secondary benefit — the audited-file count
-  // does not depend on whether the tree happens to be built.
+  // No published build emits its own markdown into dist. Revisit this exclusion
+  // if that changes. Published skills and templates are always walked.
   "dist",
 ]);
 

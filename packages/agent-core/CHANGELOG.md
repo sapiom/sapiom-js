@@ -18,7 +18,7 @@
 
 ### Patch Changes
 
-- 862d04b: Remove links to retired docs.sapiom.ai capability pages, which now redirect to the Sapiom Pay docs home. The agent-authoring and sandbox-preview skills (and their scaffold template copies) no longer point at the capability catalog or App Links pages. Agent Studio's bundled system prompt drops its App Links link, and its command palette Docs tab no longer lists the retired AI models page. The footer still opens the docs site, and Enter on an empty palette tab with no query now runs that tab's footer action (Open documentation, Browse templates), so it stays reachable from the keyboard. A `liveViewUrl` doc comment in `@sapiom/tools` drops its `@see` link.
+- 862d04b: Remove links to retired docs.sapiom.ai capability pages, which now redirect to the Sapiom Pay docs home. The agent-authoring and sandbox-preview skills (and their scaffold template copies) no longer point at the capability catalog or App Links pages. A `liveViewUrl` doc comment in `@sapiom/tools` drops its `@see` link.
 - Updated dependencies [862d04b]
 - Updated dependencies [a81fcda]
   - @sapiom/tools@0.49.1
@@ -81,7 +81,7 @@
 
 ### Patch Changes
 
-- 1b9a5f6: Stop linking docs.sapiom.ai pages that no longer exist. The `sapiom-agent-authoring` skill and its scaffold copies, the Agent Studio system prompt, help palette and welcome screen, and the `@sapiom/agent` README drop links to the agent quick start, authoring guide, MCP setup, call-surface, credentials and signals guides. The first-run telemetry notice drops its link to a `/telemetry` page that never existed. Links to `/capabilities` pages are unchanged.
+- 1b9a5f6: Stop linking docs.sapiom.ai pages that no longer exist. The `sapiom-agent-authoring` skill, its scaffold copies and the `@sapiom/agent` README drop links to the agent quick start, authoring guide, MCP setup, call-surface, credentials and signals guides. The first-run telemetry notice drops its link to a `/telemetry` page that never existed. Links to `/capabilities` pages are unchanged.
 - Updated dependencies [1b9a5f6]
 - Updated dependencies [89f1829]
 - Updated dependencies [a76b8bd]
@@ -344,8 +344,7 @@ DispatchHandle`, so every handle you receive is pausable.
 
   - The `sapiom-agent-authoring` skill's platform chapters are now a short
     summary plus a pointer to the served section, bracketed by
-    `<!-- section: … -->` markers so a Studio session can splice the served text
-    in. The authoring mechanics (step model, directives, `ctx.shared`,
+    `<!-- section: … -->` markers. The authoring mechanics (step model, directives, `ctx.shared`,
     pause/resume, stubs) are unchanged.
   - Every scaffolded `AGENTS.md` (both `@sapiom/agent-core` templates, the
     `@sapiom/cli` template and all gallery examples) and `examples/AUTHORING.md`
@@ -420,17 +419,14 @@ DispatchHandle`, so every handle you receive is pausable.
   - **App Link webhooks** — `/hook/*` forwarding, off by default behind `webhooksEnabled`, 60 s
     hold, byte-exact body so third-party signature schemes verify inside the app.
 
-  `@sapiom/mcp`'s `AUTHORING_INSTRUCTIONS` (primer 2.9) and `@sapiom/harness`'s
-  `DEFAULT_SYSTEM_PROMPT` (1.1) move with their digest pins; the 2.9 primer also drops the
+  The `@sapiom/mcp` primer moves to 2.9 with an updated digest. It drops the
   `deadlineMinutes` clause that offered a knob `llm.run` does not have. The
   `sapiom-agent-authoring` skill gains a pointer to where these are taught, not a restatement.
 
   Naming note: the 2.9 primer spells the receipts and replay routes with their real
   `/v1/workflows/` REST prefix, because no tool or docs page covers them yet and the routes
   are the only surface that exists. The primer's guard is therefore scoped to the per-step
-  executions path it was written about. The Studio system prompt, which is Agent Studio
-  visible text and subject to the terminology gate, names the same routes without the prefix
-  and defers to the primer for the full paths.
+  executions path it was written about.
 
 - Updated dependencies [6ab81d9]
 - Updated dependencies [7eb17c5]
@@ -656,87 +652,28 @@ DispatchHandle`, so every handle you receive is pausable.
 
 ### Minor Changes
 
-- b1d791b: Add an artifact-first Studio run workspace for local and cloud agents. Studio now
-  collects schema-driven input, streams chronological attempt evidence, renders
-  bounded outputs with Rendered and Raw views, and provides an isolated Focus mode
-  for inspecting input, output, state, directives, logs, and recorded capability
-  calls.
-
-  Local agent execution now emits start and settled trace events with timing,
-  directive, shared-state, log, and capability-call evidence. Desktop development
-  launches rebuild Harness first so Electron always opens the current Studio UI.
+- b1d791b: Local agent execution now emits start and settled trace events with timing,
+  directive, shared-state, log, and capability-call evidence.
 
 ## 0.10.7
 
 ### Patch Changes
 
-- f21f6a6: Windows: sessions create and deliver their prompt, the canvas refreshes, and nothing pops a console window
-
-  The desktop app was unusable on Windows — every `POST /api/sessions` answered
-  `500 {"error":"internal error"}`, and when a session did start, its first
-  prompt never reached the agent. Root-caused on a real machine and fixed
-  end to end.
-
-  - **Sessions.** Claude Code's own native auto-updater had renamed the running
-    `claude.exe` to `claude.exe.old.<ts>` inside the app-managed npm prefix and
-    never written the replacement, so every spawn failed while `doctor` (which
-    shells `where`) still reported the agent present. Boot now verifies the
-    agent actually spawns, repairs the managed install when it doesn't, and sets
-    `DISABLE_AUTOUPDATER` for installs the app owns. The refusal itself names
-    the situation instead of "target could not be determined".
-  - **The first prompt.** It is held until the session reports ready, which only
-    happens when the generated `SessionStart` hook POSTs back — and Claude Code
-    runs hooks through Git Bash on Windows, which cannot resolve a `.cmd`, so
-    the desktop's `node.cmd`-only shims meant the hook never ran. The host now
-    ships npm's extensionless sh shim too, a 20s hook-timeout fallback rescues a
-    session whose hook chain is broken (gated on Claude's blocking-prompt
-    screens so it can never answer a trust dialog), `emit.cjs` gets budgets a
-    cold loopback survives (SessionStart only — the other hooks block the
-    agent), and multi-line prompts are paste-wrapped under ConPTY, which hides
-    the bracketed-paste announcement.
-  - **Console windows.** The `sapiom-dev` MCP server was launched via `npx`,
-    whose `cmd.exe` sat on screen as a persistent blank window; closing it
-    killed the server and every later tool call hung. The app now installs
-    `@sapiom/mcp` into its own prefix and launches it through the app binary
-    (GUI subsystem — no console can exist), and every `child_process` call
-    across the harness, agent-core, the MCP and the desktop passes
-    `windowsHide`.
-  - **Canvas.** `fs.watch` reports native separators, so the watcher's
-    POSIX-literal comparison never matched on Windows and `canvas.reload` was
-    never published — every canvas hot-reload was silently dead there (the
-    "Preparing your agent" placeholder outliving a finished install was the
-    visible symptom).
-  - **Diagnosis.** 500s now carry the real message (and errno) instead of
-    "internal error", the desktop tees its main-process log to
-    `<userData>/logs/main.log`, and spawn failures map to actionable 4xx.
-  - **Also:** Git is provisioned from git-for-windows' checksum-pinned MinGit
-    when a Windows machine has none (template clone and deploy shell out to a
-    real `git`); client-supplied `cwd` is normalized server-side and the SPA's
-    path helpers understand both separators; gateway requests time out instead
-    of hanging an MCP tool call for minutes; and the updater falls back to
-    HTTP/1.1, names a GitHub 429 for what it is, and bounds every path that can
-    reach GitHub.
+- f21f6a6: Hide subprocess console windows on Windows. Bound gateway JSON requests with a timeout, including the response body, and report stalled requests as `NETWORK` errors.
 
 ## 0.10.6
 
 ### Patch Changes
 
-- 651c407: Anchor esbuild to the agent project in `check()`, local runs, and `bundleForDeploy()` (`absWorkingDir`). Given no working directory esbuild adopts the caller's cwd and enumerates that cwd's ancestor chain in addition to the project's — so for the Studio Canvas, whose caller is the harness package buried inside the app, a directory nowhere near the user's agent could fail the build: reported as `Cannot read directory "../../../../../../../..": result too large` followed by `Could not resolve <project>/index.ts` on a project that was readable, installed, and passed `check` from a terminal (where cwd _is_ the project). Diagnostics become legible as a side effect — paths print relative to the working directory, so a project error reads `index.ts` instead of `../../../../../Users/me/agents/x/index.ts`.
-
-  Also report the real cause when a bundle fails because the project directory itself can't be read. `describeBundleFailure` probed only for a missing `node_modules`, which an unreadable or vanished project directory also answers — so a failure whose esbuild error was `Cannot read directory "…": permission denied` told the user to run `npm install` in a directory nothing could list. It now names the directory and the reason (permission denied, no longer exists, not a directory) and keeps the raw esbuild detail.
+- 651c407: Set `absWorkingDir` to the agent project in `check()`, local runs, and `bundleForDeploy()`. This prevents esbuild from reading unrelated parent directories and makes diagnostic paths relative to the project.
 
 ## 0.10.5
 
 ### Patch Changes
 
-- 19b8bbb: Install a new agent's dependencies on scaffold, and turn the Canvas's "Could not resolve …" render error into an actionable "run npm install" hint
+- 19b8bbb: Add the `installDependencies` option to `scaffold()` and report success through `dependenciesInstalled`. The `sapiom_dev_agents_scaffold` tool enables it. Scaffolding still succeeds when npm is missing or offline.
 
-  The Canvas step-graph extraction (`check` / `loadDefinition`) esbuild-bundles a project's `index.ts` resolving its imports — `@sapiom/agent`, `zod`, … — from the project's own `node_modules`. A newly-scaffolded (or freshly-cloned) agent whose deps were never installed therefore failed its very first, unprompted Canvas render with a raw esbuild wall (`Could not resolve "@sapiom/agent" … Could not resolve "zod"`), which the failure panel relayed verbatim.
-
-  Two fixes:
-
-  - `scaffold()` gains an opt-in `installDependencies` flag (returned as `dependenciesInstalled`), and the `sapiom_dev_agents_scaffold` MCP tool — the Studio's create path — now passes it, so a new agent opens with a working Canvas. Best-effort and non-fatal: a missing/offline npm still yields a successful scaffold. The `installProjectDependencies` helper (previously demo-only inside the harness's example seed) now lives in `@sapiom/agent-core` and is shared by both.
-  - `check` and `loadDefinition` now route bundle failures through `describeBundleFailure`, which detects the "no `node_modules` + unresolved import" case and returns `Dependencies are not installed. Run \`npm install\` in <dir>, then try again.` (preserving the raw esbuild detail). Every other bundle failure's message is unchanged.
+  `@sapiom/agent-core` exports `installProjectDependencies`. When imports fail because dependencies are missing, `check` and `loadDefinition` suggest running `npm install` and preserve the original esbuild diagnostics.
 
 ## 0.10.4
 
@@ -754,7 +691,6 @@ DispatchHandle`, so every handle you receive is pausable.
   account-free local validation from metered cloud builds and production runs,
   and make execution inspection's cost-agnostic evidence boundary explicit.
 - 25fc26f: Make local agent runs parse step inputs through their Zod schemas like production, normalize relative check directories, stage and retry gallery clones across branch-propagation delays, and clarify that local validation stubs Sapiom capability traffic without sandboxing arbitrary author-code side effects.
-- 9addb66: Keep Agent Studio workspace discovery consistent across scanning, live updates, and the folder picker; preserve Studio state when cloning gallery templates; and clarify bundled starter network requirements.
 - Updated dependencies [1ac32ef]
   - @sapiom/tools@0.26.1
 
@@ -762,7 +698,7 @@ DispatchHandle`, so every handle you receive is pausable.
 
 ### Patch Changes
 
-- 87636c1: Make bundled starters work from a fresh Agent Studio session by preserving Studio-owned state, writing the project discovery marker, and handing Claude the local scaffold MCP tool directly.
+- 87636c1: Scaffolded projects include a `sapiom.json` project marker.
 - Updated dependencies [cc1ac0c]
   - @sapiom/tools@0.26.0
   - @sapiom/agent@0.9.3
@@ -779,21 +715,7 @@ DispatchHandle`, so every handle you receive is pausable.
 
 ### Minor Changes
 
-- be2b81b: Studio feedback: `sendFeedback` SDK function + the `sapiom_send_feedback` MCP tool (SAP-2286).
-
-  `@sapiom/agent-core` gains `sendFeedback({ message, context?, clientMeta? }, client)`, which POSTs
-  to `/v1/studio-feedback` and returns the stored record's id. Because that route sits at the API host
-  root rather than under `/v1/workflows`, `GatewayClient` gains one new public method,
-  `postAtHostRoot(path, body?)` — a separate method rather than a special-cased path prefix, so a call
-  site always declares which base its path is relative to. Every JSON request now funnels through a
-  single private `send()` (`openStream` keeps its own handshake path); as a side effect a `NETWORK`
-  error message now names the full URL instead of only the base.
-
-  `@sapiom/mcp` registers `sapiom_send_feedback`, which relays a user's feedback along with
-  client-side context it gathers itself (package version, platform, arch, node version, environment,
-  timestamp) so the model never has to read that off the machine. Internal: `ok`/`fail`/`gatewayClient`
-  moved from `tools/agents.ts` to a new `tools/shared.ts`, and `packageVersion()` from `analytics.ts`
-  to a new `version.ts`.
+- be2b81b: Add `GatewayClient.postAtHostRoot(path, body?)` for API routes outside `/v1/workflows`. JSON requests share one implementation, and `NETWORK` errors identify the full request URL.
 
 ### Patch Changes
 
@@ -915,17 +837,8 @@ DispatchHandle`, so every handle you receive is pausable.
     to `{ agent: "0.6.2", tools: "0.17.1" }` to match current package versions.
     Only affects offline scaffolds (the online path still resolves npm-latest).
 
-- 58ec57f: Fix Sapiom skill registration in harness sessions. `@sapiom/agent-core` now
-  exposes its `package.json` through the `exports` map so consumers can resolve
-  its bundled `skills/` directory; previously `require.resolve` threw
-  `ERR_PACKAGE_PATH_NOT_EXPORTED` and the skill silently never loaded. The harness
-  skill-plugin resolver also gains a fallback that locates the skills directory by
-  resolving the package's main entry when the `package.json` subpath isn't
-  exported. Skills register under the `sapiom` plugin namespace, so the
-  agent-authoring skill is available as `/sapiom:sapiom-agent-authoring`.
-- Updated dependencies [95bfcd1]
+- 58ec57f: Export `@sapiom/agent-core/package.json` so consumers can locate the bundled `skills/` directory without triggering `ERR_PACKAGE_PATH_NOT_EXPORTED`.
 - Updated dependencies [bf44229]
-- Updated dependencies [dab6d44]
 - Updated dependencies [ebfa0bc]
   - @sapiom/analytics-core@0.2.1
 

@@ -1,15 +1,9 @@
 import type { ResolvedEnvironment } from "./credentials.js";
 
 /**
- * The one fetch for served teaching text (SAP-3225): the MCP authoring primer
- * (`/v1/mcp/instructions`), the Agent Studio system prompt
- * (`/v1/harness/system-prompt`) and the platform authoring rules
- * (`/v1/agents/authoring-rules`) are all public, unauthenticated `GET`s that
- * carry the `X-Sapiom-Content-*` stamp headers (SAP-3190), and every caller
- * must survive the backend being down. Each caller layers its own fallback on
- * the `null` this returns: the primer its last-known-good cache and bundled
- * snapshot, the Studio prompt and the session skill their bundled copies, the
- * drift check silence.
+ * Fetch public teaching content, including the MCP authoring primer and
+ * platform authoring rules, with its X-Sapiom-Content-* stamp headers.
+ * A failed fetch returns null so each caller can use its own fallback.
  */
 
 /** How long to wait for a served-content endpoint before giving up. */

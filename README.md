@@ -6,15 +6,22 @@
 > ⚠️ **Beta Status:** Currently in v0.x (beta). API may change before v1.0.0.
 > Production-ready and actively maintained.
 
-TypeScript SDK for **building, running, and operating AI agents on Sapiom**.
-Author agents as typed step graphs, call Sapiom paid tools (sandboxes, git
-repos, coding models, search, file storage, …) directly from your code, and ship
-them to the Sapiom engine from the CLI, your coding agent's MCP, or the
-**Sapiom Studio** desktop app.
+TypeScript SDK for **payments and financial infrastructure for AI agents**.
+Use Sapiom to authorize transactions, handle paid API calls, and pay at
+browser checkouts. The workspace also includes a typed client for Sapiom
+capabilities and tools for building and running agents.
 
 ## 📦 Packages
 
 This is a monorepo of focused packages. Install only what you need.
+
+### Payments
+
+| Package | Description |
+| --- | --- |
+| [@sapiom/core](./packages/core) | Create and authorize transactions and handle HTTP 402 responses |
+| [@sapiom/browser-pay](./packages/browser-pay) | Relay checkout payments without exposing card details to the agent |
+| [@sapiom/fetch](./packages/fetch), [@sapiom/axios](./packages/axios), [@sapiom/node-http](./packages/node-http) | Add payment handling to an HTTP client |
 
 ### Build & run agents
 
@@ -24,18 +31,6 @@ This is a monorepo of focused packages. Install only what you need.
 | [@sapiom/tools](./packages/tools) | [![npm](https://img.shields.io/npm/v/@sapiom/tools)](https://www.npmjs.com/package/@sapiom/tools) | Typed client for Sapiom capabilities — the same tools your agents call, callable from your code |
 | [@sapiom/cli](./packages/cli)     | [![npm](https://img.shields.io/npm/v/@sapiom/cli)](https://www.npmjs.com/package/@sapiom/cli)     | Command line: scaffold, validate, deploy, and schedule agents                                   |
 | [@sapiom/mcp](./packages/mcp)     | [![npm](https://img.shields.io/npm/v/@sapiom/mcp)](https://www.npmjs.com/package/@sapiom/mcp)     | Local developer MCP server (`sapiom-dev`) — build & operate agents from your coding agent       |
-
-### Agent Studio
-
-Agent Studio runs your coding agent (Claude Code or Codex) in a
-Sapiom-configured environment: MCP pre-wired, agent projects tracked, one-click
-deploy/run, and a live canvas for previews.
-
-| Package                                             | Version                                                                                                             | Description                                                                                     |
-| --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| [@sapiom/agent-studio](./packages/agent-studio)     | [![npm](https://img.shields.io/npm/v/@sapiom/agent-studio)](https://www.npmjs.com/package/@sapiom/agent-studio)     | Agent Studio launcher — `npx @sapiom/agent-studio@latest`                                       |
-| [@sapiom/harness](./packages/harness)               | [![npm](https://img.shields.io/npm/v/@sapiom/harness)](https://www.npmjs.com/package/@sapiom/harness)               | The Agent Studio implementation — a CLI-launched local web app                                  |
-| [@sapiom/harness-desktop](./packages/harness-desktop) | [![GitHub release](https://img.shields.io/github/v/release/sapiom/sapiom-js?filter=v*)](https://github.com/sapiom/sapiom-js/releases) | **Sapiom Studio** desktop app (Electron) — ships as signed installers, not to npm               |
 
 ### Runtime internals
 
@@ -49,9 +44,9 @@ directly, but they're published for advanced/host integrations.
 
 ## 🚀 Quick Start
 
-**New to Sapiom?** The fastest path is the CLI or the developer MCP — both
-scaffold a working agent for you. See the [examples folder](./examples) for
-complete, runnable projects.
+For payments, see the [transaction client](./packages/core/README.md) and
+[Browser Pay guide](./packages/browser-pay/README.md). For agent projects,
+start with the CLI or developer MCP and explore the [examples](./examples).
 
 ### Scaffold an agent with the CLI
 
@@ -61,19 +56,6 @@ cd my-app
 npx @sapiom/cli agents check         # validate locally (bundle, manifest, graph)
 npx @sapiom/cli agents deploy        # build and ship
 ```
-
-### Build with your coding agent in Agent Studio
-
-One command checks your environment, signs you in, and opens Agent Studio with
-your coding agent running in an embedded terminal:
-
-```bash
-npx @sapiom/agent-studio@latest [dir]
-```
-
-Prefer a native app? **Sapiom Studio** is the one-click desktop host for the
-same experience — download installers (macOS, Windows, Linux) from
-[GitHub Releases](https://github.com/sapiom/sapiom-js/releases).
 
 ### Author an agent
 
@@ -154,7 +136,6 @@ claude mcp add sapiom-dev -- npx -y @sapiom/mcp
 - **[@sapiom/browser-pay](./packages/browser-pay/README.md)** — Browser Pay for Sapiom Pay
 - **[@sapiom/cli](./packages/cli/README.md)** — command line
 - **[@sapiom/mcp](./packages/mcp/README.md)** — developer MCP
-- **[Agent Studio](./packages/harness/README.md)** — local app for building with your coding agent
 
 ## 🏗️ Package Architecture
 
@@ -171,9 +152,11 @@ claude mcp add sapiom-dev -- npx -y @sapiom/mcp
 
 @sapiom/browser-pay      Browser Pay over CDP (placeholder card to relay)
 
-@sapiom/harness          Agent Studio (local web app; launched via @sapiom/agent-studio)
+@sapiom/core             Transaction management and HTTP 402 handling
     ↑
-    └── @sapiom/harness-desktop   Sapiom Studio desktop app (Electron host, ships as installers)
+    ├── @sapiom/fetch
+    ├── @sapiom/axios
+    └── @sapiom/node-http
 ```
 
 ## 🛠️ Development

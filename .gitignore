@@ -46,8 +46,7 @@ Thumbs.db
 .claude/worktrees/
 .trees
 
-# Harness runtime output — canvas renders/cache + per-project context the CLI
-# writes into whatever directory it's launched in. Never source.
+# Local Sapiom state and caches
 .sapiom/
 
 # Local Verdaccio registry (SDK dev loop) — storage + runtime auth, never committed
@@ -56,7 +55,3 @@ Thumbs.db
 
 # Subagent-driven-development scratch (ledger, briefs, review packages) — never committed
 .superpowers/
-
-# Throwaway verification probes, never committed.
-packages/harness/.probe*.mjs
-packages/harness/.shot.mjs

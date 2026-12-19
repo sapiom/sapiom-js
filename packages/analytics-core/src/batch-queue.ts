@@ -25,7 +25,7 @@ export interface BatchQueueOptions {
 //
 // One process-level listener replaces the per-instance listener that existed
 // previously. This prevents MaxListenersExceededWarning when many short-lived
-// emitters are created (e.g. the harness consent-toggle pattern).
+// emitters are created.
 //
 // Invariants:
 // - The shared listener is registered lazily on the first queue registration.

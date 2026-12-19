@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASE_WORKFLOWS = [
   ".github/workflows/publish.yml",
-  ".github/workflows/desktop-release.yml",
   ".github/workflows/release-pr.yml",
 ];
 
@@ -92,47 +91,4 @@ test("mcp-publisher is a pinned, checksummed download", () => {
   const verify = workflow.indexOf("sha256sum -c");
   const extract = workflow.indexOf("tar xzf mcp-publisher.tar.gz");
   assert.ok(verify !== -1 && extract > verify, "verify before extracting");
-});
-
-test("desktop signing secrets only reach the environment-gated build job", () => {
-  const workflow = withoutCommentLines(
-    read(".github/workflows/desktop-release.yml"),
-  );
-  const prepare = job(workflow, "prepare");
-  const build = job(workflow, "build");
-  const release = job(workflow, "release");
-
-  assert.match(build, /^ {4}environment: desktop-release$/m);
-  assert.ok(count(build, /secrets\./g) > 0);
-  assert.equal(count(workflow, /secrets\./g), count(build, /secrets\./g));
-  assert.match(prepare, /node scripts\/assert-release-ref\.mjs/);
-  assert.match(release, /if: startsWith\(github\.ref, 'refs\/tags\/v'\)/);
-});
-
-test("desktop release passes ref names through env, not into scripts", () => {
-  const workflow = withoutCommentLines(
-    read(".github/workflows/desktop-release.yml"),
-  );
-  const runBlocks = [
-    ...workflow.matchAll(/^( +)run: \|\n((?:\1 {2}[^\n]*\n|\s*\n)*)/gm),
-  ].map(([, , body]) => body);
-  assert.ok(runBlocks.length > 0);
-  for (const body of runBlocks) {
-    assert.doesNotMatch(body, /\$\{\{\s*github\.ref_(?:name|type)\s*\}\}/);
-  }
-  assert.match(workflow, /REF_NAME: \$\{\{ github\.ref_name \}\}/);
-  assert.match(workflow, /REF_TYPE: \$\{\{ github\.ref_type \}\}/);
-});
-
-test("signing secrets are written to the desktop-release environment", () => {
-  const script = read(
-    "packages/harness-desktop/scripts/mac-signing-secrets.sh",
-  );
-  const writes = [...script.matchAll(/gh secret set\b[^\n]*/g)].map(
-    ([line]) => line,
-  );
-  assert.equal(writes.length, 7);
-  for (const line of writes) {
-    assert.match(line, /gh secret set --env desktop-release /, line);
-  }
 });

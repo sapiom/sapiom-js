@@ -14,6 +14,22 @@ test("moves the Markdown stamp and the prose release together", () => {
   );
 });
 
+test("updates dated releases and same-day revisions throughout a skill", () => {
+  const source =
+    "written against release 2026-12-17 of it.\n" +
+    "written against release 2026-12-17.2 |\n" +
+    "<!-- sapiom-authoring-rules release=2026-12-17.2 digest=1f3e5cd9648f -->";
+  const stamp = { release: "2026-12-18.1", digest: "abcdefabcdef" };
+  const updated = restamp(source, stamp);
+  assert.equal(
+    updated,
+    "written against release 2026-12-18.1 of it.\n" +
+      "written against release 2026-12-18.1 |\n" +
+      "<!-- sapiom-authoring-rules release=2026-12-18.1 digest=abcdefabcdef -->",
+  );
+  assert.equal(restamp(updated, stamp), updated);
+});
+
 test("moves both agent-core constants", () => {
   const before =
     'export const AUTHORING_RULES_RELEASE = "1.0";\nexport const AUTHORING_RULES_DIGEST = "1f3e5cd9648f";\n';
