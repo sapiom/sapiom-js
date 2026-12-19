@@ -1,5 +1,16 @@
 # @sapiom/browser-pay
 
+## 0.13.0
+
+### Minor Changes
+
+- 6e083a0: Add `reportOutcome()` to report a confirmed order, a definite stop or an uncertain submission and receive the next action. Existing `reportOrder()` calls continue to work.
+- 5f38cc0: Allow managed test checkouts to restrict a held placeholder request to a single server-provided JSON route and pass the matched rule ID to the local relay.
+
+### Patch Changes
+
+- 2c479dd: The README is now a quickstart: what the package does, how to install it, and one example. The reference is at https://docs.sapiom.ai/api-reference/browser-pay-sdk.
+
 ## 0.12.0
 
 ### Minor Changes
