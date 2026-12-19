@@ -30,9 +30,11 @@ export interface HandlerPorts {
   profileRelayed?(profileId: string): boolean;
   frameInSession(frameId: string): Promise<boolean>;
   placeholderOrigin(frameId: string): Promise<string | undefined>;
+  readFramePublicKeyPem?(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
   readonly environment: ProcessorEnvironment;
-  readonly forwardHeaders: readonly string[] | "request";
+  readonly forwardHeaders: readonly string[] | "request" | "browser";
   readonly origin?: string;
+  readonly newegg?: { readonly publicKeyPem: string };
 }

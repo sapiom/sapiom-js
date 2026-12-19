@@ -1,4 +1,5 @@
 import { cardConnectHandler } from "./cardconnect-handler.js";
+import { neweggHandler } from "./newegg-handler.js";
 import { cloverHandler } from "./clover-handler.js";
 import { wixHandler } from "./wix-handler.js";
 import type {
@@ -11,6 +12,7 @@ import type {
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
+  neweggHandler,
   wixHandler,
 ];
 export type HandlerMatch =

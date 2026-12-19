@@ -33,6 +33,8 @@ import {
 } from "./detect.js";
 import { recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
+import { createPublicKey } from "node:crypto";
+import { extractNeweggPublicKeyPem } from "./newegg-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
@@ -552,6 +554,7 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly mainWorldFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
@@ -785,6 +788,7 @@ class PaymentInterceptor {
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
     this.watchFrames.delete(sessionId);
+    this.mainWorldFrames.delete(sessionId);
     this.adyenBlobHashes.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
@@ -981,6 +985,19 @@ class PaymentInterceptor {
     if (event.method === "Runtime.executionContextCreated") {
       const context = event.params.context;
       if (
+        isRecord(context) &&
+        typeof context.id === "number" &&
+        isRecord(context.auxData) &&
+        context.auxData.isDefault === true &&
+        typeof context.auxData.frameId === "string"
+      ) {
+        const frames =
+          this.mainWorldFrames.get(sessionId) ?? new Map<number, string>();
+        frames.set(context.id, context.auxData.frameId);
+        this.mainWorldFrames.set(sessionId, frames);
+        return;
+      }
+      if (
         !isRecord(context) ||
         typeof context.id !== "number" ||
         context.name !== ADYEN_WATCH_WORLD
@@ -1004,10 +1021,12 @@ class PaymentInterceptor {
       if (typeof id === "number") {
         this.watchContexts.get(sessionId)?.delete(id);
         this.watchFrames.get(sessionId)?.delete(id);
+        this.mainWorldFrames.get(sessionId)?.delete(id);
       }
     } else if (event.method === "Runtime.executionContextsCleared") {
       this.watchContexts.delete(sessionId);
       this.watchFrames.delete(sessionId);
+      this.mainWorldFrames.delete(sessionId);
     }
   }
 
@@ -1351,7 +1370,125 @@ class PaymentInterceptor {
         }
         return undefined;
       },
+      readFramePublicKeyPem: async (frameId) => {
+        const sources = [
+          ["dom", () => this.readFrameDom(sessionId, frameId)],
+          ["resource", () => this.readFrameResource(sessionId, frameId)],
+          ["window", () => this.readFrameWindowKey(sessionId, frameId)],
+        ] as const;
+        for (const [source, read] of sources) {
+          const pem = extractNeweggPublicKeyPem(await read());
+          if (pem) {
+            this.warn("newegg_key_pickup", {
+              hasPublicKeyPem: true,
+              pemLen: pem.length,
+              keyBits: rsaKeyBits(pem),
+              source,
+            });
+            return pem;
+          }
+        }
+        this.warn("newegg_key_pickup", {
+          hasPublicKeyPem: false,
+          pemLen: 0,
+          keyBits: 0,
+          source: "none",
+        });
+        return undefined;
+      },
     };
+  }
+
+  private async evaluateString(
+    sessionId: string,
+    expression: string,
+    contextId: number,
+  ): Promise<string> {
+    const res = await this.connection
+      .send(
+        "Runtime.evaluate",
+        { expression, contextId, returnByValue: true },
+        sessionId,
+      )
+      .catch(() => null);
+    return isRecord(res) &&
+      isRecord(res.result) &&
+      typeof res.result.value === "string"
+      ? res.result.value
+      : "";
+  }
+
+  private async readFrameDom(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    for (const [contextId, observedFrame] of this.watchFrames.get(sessionId) ??
+      []) {
+      if (observedFrame !== frameId) continue;
+      const html = await this.evaluateString(
+        sessionId,
+        FRAME_HTML_SCRIPT,
+        contextId,
+      );
+      if (html) return html;
+    }
+    const world = await this.connection
+      .send(
+        "Page.createIsolatedWorld",
+        {
+          frameId,
+          worldName: "sapiom_newegg_key_read",
+          grantUniveralAccess: false,
+        },
+        sessionId,
+      )
+      .catch(() => null);
+    return isRecord(world) && typeof world.executionContextId === "number"
+      ? this.evaluateString(
+          sessionId,
+          FRAME_HTML_SCRIPT,
+          world.executionContextId,
+        )
+      : "";
+  }
+
+  private async readFrameResource(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    const tree = await this.connection
+      .send("Page.getResourceTree", {}, sessionId)
+      .catch(() => null);
+    const url =
+      isRecord(tree) && isRecord(tree.frameTree)
+        ? resourceTreeFrameUrl(tree.frameTree, frameId)
+        : undefined;
+    if (!url) return "";
+    const res = await this.connection
+      .send("Page.getResourceContent", { frameId, url }, sessionId)
+      .catch(() => null);
+    if (!isRecord(res) || typeof res.content !== "string") return "";
+    return res.base64Encoded === true
+      ? Buffer.from(res.content, "base64").toString("utf8")
+      : res.content;
+  }
+
+  private async readFrameWindowKey(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    for (const [contextId, observedFrame] of this.mainWorldFrames.get(
+      sessionId,
+    ) ?? []) {
+      if (observedFrame !== frameId) continue;
+      const found = await this.evaluateString(
+        sessionId,
+        WINDOW_PUBLIC_KEY_SCRIPT,
+        contextId,
+      );
+      if (found) return found;
+    }
+    return "";
   }
 
   private async decide(
@@ -1470,7 +1607,7 @@ class PaymentInterceptor {
       read.body,
     );
     let challenge = details?.challenge;
-    let route: Pick<RelayRequest, "profileId" | "adyen">;
+    let route: Pick<RelayRequest, "profileId" | "adyen" | "newegg">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
     if (adyen || details) {
       if (adyen && !this.adyenSeen) {
@@ -1538,9 +1675,14 @@ class PaymentInterceptor {
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
     } else if (handler.kind === "matched") {
-      route = { profileId: handler.profileId };
+      route = {
+        profileId: handler.profileId,
+        ...(handler.recognised.newegg ? { newegg: handler.recognised.newegg } : {}),
+      };
       if (handler.recognised.forwardHeaders === "request") {
         forwarded = genericHeader;
+      } else if (handler.recognised.forwardHeaders === "browser") {
+        forwarded = browserHeader;
       } else {
         const names = new Set(
           handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
@@ -3559,6 +3701,76 @@ async function originFromSession(
   }
 }
 
+const FRAME_HTML_SCRIPT =
+  'document.documentElement ? document.documentElement.innerHTML : ""';
+
+const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
+  let budget = 500;
+  const seen = new Set();
+  const scan = (owner, depth) => {
+    let names;
+    try {
+      names = Object.getOwnPropertyNames(owner);
+    } catch {
+      return "";
+    }
+    for (const name of names) {
+      if (--budget < 0) return "";
+      let value;
+      try {
+        value = owner[name];
+      } catch {
+        continue;
+      }
+      if (typeof value === "string") {
+        if (value.includes("-----BEGIN PUBLIC KEY-----")) return value;
+        if (/^(public)?key$/i.test(name)) return '"Key":"' + value + '"';
+      } else if (value && typeof value === "object" && !seen.has(value)) {
+        seen.add(value);
+        if (typeof value.getPublicKey === "function") {
+          try {
+            const key = value.getPublicKey();
+            if (typeof key === "string" && key) return key;
+          } catch {}
+        }
+        if (depth < 2) {
+          const found = scan(value, depth + 1);
+          if (found) return found;
+        }
+      }
+    }
+    return "";
+  };
+  return scan(window, 1);
+})()`;
+
+function resourceTreeFrameUrl(
+  tree: unknown,
+  frameId: string,
+): string | undefined {
+  if (!isRecord(tree)) return undefined;
+  if (
+    isRecord(tree.frame) &&
+    tree.frame.id === frameId &&
+    typeof tree.frame.url === "string"
+  )
+    return tree.frame.url;
+  if (!Array.isArray(tree.childFrames)) return undefined;
+  for (const child of tree.childFrames) {
+    const url = resourceTreeFrameUrl(child, frameId);
+    if (url) return url;
+  }
+  return undefined;
+}
+
+function rsaKeyBits(pem: string): number {
+  try {
+    return createPublicKey(pem).asymmetricKeyDetails?.modulusLength ?? 0;
+  } catch {
+    return 0;
+  }
+}
+
 function frameTreeContains(tree: unknown, targetId: string): boolean {
   if (!isRecord(tree)) return false;
   if (isRecord(tree.frame) && tree.frame.id === targetId) return true;
@@ -3641,11 +3853,12 @@ const ANALYTICS_COOKIE_PREFIXES = [
 const profileHeader = (key: string) => FORWARDED_HEADERS.has(key);
 const adyenHeader = (key: string) =>
   key === "accept" || key === "content-type" || key === "origin";
+const browserHeader = (key: string) =>
+  !UNFORWARDED_HEADERS.has(key) && !key.startsWith(":");
 const genericHeader = (key: string) =>
-  !UNFORWARDED_HEADERS.has(key) &&
+  browserHeader(key) &&
   !key.startsWith("sec-fetch-") &&
-  !key.startsWith("sec-ch-") &&
-  !key.startsWith(":");
+  !key.startsWith("sec-ch-");
 
 function isPageOrigin(url: string, pageOrigin: string): boolean {
   try {
