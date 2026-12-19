@@ -25,7 +25,7 @@ import { chromium } from "playwright";
 import {
   attachInterceptor,
   httpPaymentRelay,
-  reportOrder,
+  reportOutcome,
 } from "@sapiom/browser-pay";
 
 const baseUrl = "https://api.sapiom.ai";
@@ -67,18 +67,22 @@ try {
   await page.fill("#card-cvc", placeholder.cvc);
   await page.click("#pay");
 
-  // 3. Report the order number that the merchant's confirmation page shows.
+  // 3. If the confirmation never appears, the order may still have gone through.
   const orderNumber = await page
     .locator("#order-number")
-    .innerText({ timeout: 120_000 });
-  await reportOrder({
+    .innerText({ timeout: 120_000 })
+    .then((text) => text.trim())
+    .catch(() => null);
+  const { reportedOutcome, nextAction } = await reportOutcome({
     baseUrl,
     apiKey,
     transactionId,
-    status: "placed",
-    orderNumber,
+    injectionRef: placeholder.injectionRef,
+    ...(orderNumber
+      ? { status: "placed", stage: "confirmed", orderNumber }
+      : { status: "unknown", stage: "submitted" }),
   });
-  console.log("Reported order", orderNumber);
+  console.log(reportedOutcome.status, nextAction.type);
 } finally {
   await handle.detach();
   await browser.close();
@@ -86,6 +90,18 @@ try {
 ```
 
 If the script stops after it clicks pay, do not run it again. [Read the purchase](https://docs.sapiom.ai/transactions/confirm-and-recover) to see whether the card was sent.
+
+## Report how checkout ended
+
+Keep the original `placeholder.injectionRef` or the payment attempt's `paymentTransactionId`. Pass exactly one to `reportOutcome()`. Use `placed` for a visible order confirmation and include the order number when available. Use `not_placed` for a definite stop. Only request `finalize: true` if the checkout stopped before submission and you want to cancel it.
+
+Use `unknown` if submission may have succeeded. Include the last stage you saw, a blocker if known and a brief sanitized description in `details`. Omit personal information, credentials and raw page contents. You can point to evidence you retain with `evidenceReference` (UUID).
+
+Follow `nextAction`. For `reconcile_checkout`, check the existing order with the merchant. Never pay again to recover a missing response. If you supply a `reportId` (UUID), reuse it and the same evidence when retrying the report. Send a later confirmation with a new ID. The result reflects the strongest outcome recorded so far.
+
+After a reconnect, read the same purchase. When `reportedOutcome.status` is `placed`, the reported `orderNumber` and `charged` total may be available there. These fields describe what the agent saw. They do not establish settlement.
+
+Existing `reportOrder()` callers can keep using their original inputs and receipt.
 
 ## Reference
 

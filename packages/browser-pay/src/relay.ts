@@ -355,21 +355,32 @@ function validCharged(value: unknown): value is OrderCharged {
   );
 }
 
-function parseOrderResult(value: unknown): ReportOrderResult {
-  const invalid = () =>
-    new TypeError("Order report returned an invalid response");
+function isReportTime(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
+      value,
+    ) &&
+    Number.isFinite(Date.parse(value))
+  );
+}
+
+function invalidReceipt() {
+  return new TypeError("Order report returned an invalid response");
+}
+
+function parseReceipt(
+  value: unknown,
+  invalid: () => TypeError,
+): ReportOutcomeResult["order"] {
   if (!isRecord(value) || !isRecord(value.order)) throw invalid();
   const { status, orderNumber, charged, screenshot, reportedAt } = value.order;
   if (
-    (status !== "placed" && status !== "not_placed") ||
+    (status !== "placed" && status !== "not_placed" && status !== "unknown") ||
     !(orderNumber === null || validOrderNumber(orderNumber)) ||
-    (status === "placed" &&
-      (orderNumber === null || orderNumber.trim() === "")) ||
-    typeof reportedAt !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(
-      reportedAt,
-    ) ||
-    !Number.isFinite(Date.parse(reportedAt))
+    (status === "placed" && orderNumber !== null && !orderNumber.trim()) ||
+    (status === "unknown" && (orderNumber !== null || screenshot !== null)) ||
+    !isReportTime(reportedAt)
   )
     throw invalid();
   let parsedCharged: ReportOrderResult["charged"] = null;
@@ -420,10 +431,21 @@ function parseOrderResult(value: unknown): ReportOrderResult {
   };
 }
 
-/** Reports a known merchant order status. Pass a signal to bound the HTTP call. */
+/** Compatibility path for callers that only need the original order receipt. */
 export async function reportOrder(
   options: ReportOrderOptions,
 ): Promise<ReportOrderResult> {
+  const receipt = parseReceipt(await submitOutcome(options), invalidReceipt);
+  const { status, orderNumber } = receipt;
+  if (status === "unknown" || (status === "placed" && !orderNumber))
+    throw invalidReceipt();
+  return { ...receipt, status };
+}
+
+async function submitOutcome(
+  options: ReportOrderOptions | ReportOutcomeOptions,
+  evidence?: ReturnType<typeof outcomeEvidence>,
+): Promise<unknown> {
   if (!isRecord(options)) throw new TypeError("Invalid order report");
   const {
     status: orderStatus,
@@ -446,10 +468,15 @@ export async function reportOrder(
       : { contentType: screenshotInput.contentType, data: screenshotInput.data }
     : screenshotInput;
   if (
-    (orderStatus !== "placed" && orderStatus !== "not_placed") ||
+    (orderStatus !== "placed" &&
+      orderStatus !== "not_placed" &&
+      !(evidence && orderStatus === "unknown")) ||
     (orderNumber !== undefined && !validOrderNumber(orderNumber)) ||
     (orderStatus === "placed" &&
-      (!validOrderNumber(orderNumber) || !orderNumber.trim())) ||
+      (!evidence || orderNumber !== undefined) &&
+      !orderNumber?.trim()) ||
+    (orderStatus === "unknown" && screenshotInput !== undefined) ||
+    (evidence && orderStatus !== "placed" && orderNumber !== undefined) ||
     (charged !== undefined &&
       (orderStatus !== "placed" || !validCharged(charged)))
   )
@@ -469,6 +496,7 @@ export async function reportOrder(
     "order",
     {
       status: orderStatus,
+      ...evidence,
       ...(orderNumber !== undefined ? { orderNumber: orderNumber.trim() } : {}),
       ...(charged !== undefined
         ? {
@@ -484,6 +512,7 @@ export async function reportOrder(
     true,
     (status) => new RelayHttpError(status, "unrecognized"),
   );
+
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -504,5 +533,322 @@ export async function reportOrder(
         : undefined,
     );
   }
-  return parseOrderResult(parsed);
+  return parsed;
+}
+
+const stages = [
+  "cart",
+  "details",
+  "payment",
+  "submitted",
+  "confirmed",
+] as const;
+const blockers = [
+  "captcha",
+  "bot_wall",
+  "login_required",
+  "page_not_loading",
+  "step_limit",
+  "gave_up",
+  "item_unavailable",
+  "not_shippable",
+  "needs_info",
+  "buyer_canceled",
+  "other",
+] as const;
+type Stage = (typeof stages)[number];
+type Blocker = (typeof blockers)[number];
+
+type CheckoutAttempt =
+  | { injectionRef: string; paymentTransactionId?: never }
+  | { paymentTransactionId: string; injectionRef?: never };
+
+export type ReportOutcomeOptions = HttpRelayOptions &
+  RelayCallOptions &
+  CheckoutAttempt & {
+    /** Use the same UUID and contents when retrying a lost report. */
+    reportId?: string;
+    stage?: Stage;
+    /** Sanitized summary only. Omit page contents, personal data and credentials. */
+    details?: string;
+    runId?: string;
+    requestId?: string;
+    sdkReason?: string;
+    observedAt?: string;
+    provenance?: "browser_page" | "processor_response";
+    processorCode?: string;
+    processorReference?: string;
+    processorReason?: string;
+    processorEvidenceSource?: "merchant_response" | "relay_response";
+    screenshotSha256?: string;
+    /** UUID of evidence retained by the caller. */
+    evidenceReference?: string;
+  } & (
+    | {
+        status: "placed";
+        orderNumber?: string;
+        charged?: OrderCharged;
+        screenshot?: OrderScreenshot;
+        finalize?: never;
+        blocker?: never;
+      }
+    | {
+        status: "not_placed";
+        blocker?: Blocker;
+        finalize?: true;
+        screenshot?: OrderScreenshot;
+        orderNumber?: never;
+        charged?: never;
+      }
+    | {
+        status: "unknown";
+        blocker?: Blocker;
+        finalize?: never;
+        screenshot?: never;
+        orderNumber?: never;
+        charged?: never;
+      }
+  );
+
+export interface ReportOutcomeResult {
+  order: Omit<ReportOrderResult, "status"> & {
+    status: ReportOutcomeOptions["status"];
+  };
+  reportId?: string;
+  version: string;
+  reportedOutcome: {
+    source: "agent";
+    reportedAt: string;
+    stage?: Stage;
+    blocker?: Blocker;
+  } & (
+    | { status: "placed"; orderNumber?: string; charged?: OrderCharged }
+    | { status: "not_placed" | "unknown"; orderNumber?: never; charged?: never }
+  );
+  nextAction: {
+    type:
+      | "reconcile_checkout"
+      | "none"
+      | "wait"
+      | "closed"
+      | "blocked"
+      | "payment_submitted";
+    actor: "human" | "none" | "system";
+    reason?: string;
+    message?: string;
+    retryAfterSeconds?: number;
+  };
+}
+
+function uuid(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(value)
+  );
+}
+
+// Preserve the exact original idempotency key on retries even if the response
+// serializes the UUID with a different case.
+function matchesReportId(sent: string | undefined, echoed: unknown) {
+  if (sent === undefined) return echoed === undefined || echoed === null;
+  return uuid(echoed) && sent.toLowerCase() === echoed.toLowerCase();
+}
+
+function outcomeLabel(value: unknown) {
+  return typeof value === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(value);
+}
+
+function optionalText(value: unknown, max: number) {
+  return (
+    value === undefined ||
+    (typeof value === "string" &&
+      value.length <= max &&
+      !value.includes("\0") &&
+      !/[\uD800-\uDFFF]/u.test(value))
+  );
+}
+
+function outcomeEvidence(options: ReportOutcomeOptions) {
+  if (!isRecord(options)) throw new TypeError("Invalid checkout outcome");
+  const {
+    injectionRef,
+    paymentTransactionId,
+    reportId,
+    runId,
+    requestId,
+    status,
+    stage,
+    blocker,
+    details,
+    sdkReason,
+    observedAt,
+    provenance,
+    processorCode,
+    processorReference,
+    processorReason,
+    processorEvidenceSource,
+    screenshotSha256,
+    evidenceReference,
+    finalize,
+  } = options;
+  if (
+    (injectionRef === undefined) === (paymentTransactionId === undefined) ||
+    [
+      injectionRef,
+      paymentTransactionId,
+      reportId,
+      runId,
+      requestId,
+      evidenceReference,
+    ].some((id) => id !== undefined && !uuid(id)) ||
+    (status === "placed" && blocker !== undefined) ||
+    (stage !== undefined && !stages.includes(stage)) ||
+    (blocker !== undefined && !blockers.includes(blocker)) ||
+    !optionalText(details, 4000) ||
+    !optionalText(processorReason, 256) ||
+    (sdkReason !== undefined &&
+      (typeof sdkReason !== "string" ||
+        !/^[a-z][a-z_]{0,63}$/.test(sdkReason))) ||
+    (observedAt !== undefined &&
+      (!isReportTime(observedAt) || observedAt.length > 40)) ||
+    (provenance !== undefined &&
+      provenance !== "browser_page" &&
+      provenance !== "processor_response") ||
+    [processorCode, processorReference].some(
+      (value) =>
+        value !== undefined &&
+        (typeof value !== "string" || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(value)),
+    ) ||
+    (processorEvidenceSource !== undefined &&
+      processorEvidenceSource !== "merchant_response" &&
+      processorEvidenceSource !== "relay_response") ||
+    (screenshotSha256 !== undefined &&
+      (typeof screenshotSha256 !== "string" ||
+        !/^[a-f0-9]{64}$/.test(screenshotSha256))) ||
+    (finalize !== undefined && (status !== "not_placed" || finalize !== true))
+  )
+    throw new TypeError("Invalid checkout outcome");
+
+  return {
+    injectionRef,
+    paymentTransactionId,
+    reportId,
+    runId,
+    requestId,
+    stage,
+    blocker,
+    details,
+    sdkReason,
+    observedAt,
+    provenance,
+    processorCode,
+    processorReference,
+    processorReason,
+    processorEvidenceSource,
+    screenshotSha256,
+    evidenceReference,
+    finalize,
+  };
+}
+
+/** Report evidence for one attempt. A later observation may have already resolved an unknown outcome. */
+export async function reportOutcome(
+  options: ReportOutcomeOptions,
+): Promise<ReportOutcomeResult> {
+  const evidence = outcomeEvidence(options);
+  const result = await submitOutcome(options, evidence);
+  const invalid = () =>
+    new TypeError(
+      "Invalid checkout outcome response. Check the existing purchase. Do not pay again.",
+    );
+  if (
+    !isRecord(result) ||
+    !isRecord(result.reportedOutcome) ||
+    !isRecord(result.nextAction)
+  )
+    throw invalid();
+  const order = parseReceipt(result, invalid);
+  const { version, reportId, reportedOutcome, nextAction } = result;
+  const { reportedAt } = reportedOutcome;
+  const orderNumber = reportedOutcome.orderNumber ?? undefined;
+  const charged = reportedOutcome.charged ?? undefined;
+  const { type, actor } = nextAction;
+  const reason = nextAction.reason ?? undefined;
+  const message = nextAction.message ?? undefined;
+  const retryAfterSeconds = nextAction.retryAfterSeconds ?? undefined;
+  const stageLabel = reportedOutcome.stage ?? undefined;
+  const blockerLabel = reportedOutcome.blocker ?? undefined;
+  const stage = stages.find((value) => value === stageLabel);
+  const blocker = blockers.find((value) => value === blockerLabel);
+  if (
+    typeof version !== "string" ||
+    !version.trim() ||
+    !matchesReportId(evidence.reportId, reportId) ||
+    reportedOutcome.status !== order.status ||
+    reportedOutcome.source !== "agent" ||
+    reportedAt !== order.reportedAt ||
+    (orderNumber !== undefined &&
+      (order.status !== "placed" ||
+        typeof orderNumber !== "string" ||
+        orderNumber !== order.orderNumber)) ||
+    (charged !== undefined &&
+      (order.status !== "placed" ||
+        !validCharged(charged) ||
+        charged.amount !== order.charged?.amount ||
+        charged.currency !== order.charged.currency)) ||
+    (stageLabel !== undefined && !outcomeLabel(stageLabel)) ||
+    (blockerLabel !== undefined && !outcomeLabel(blockerLabel)) ||
+    !outcomeLabel(type) ||
+    !outcomeLabel(actor) ||
+    type === "payment_ready" ||
+    (order.status === "unknown" && type === "none") ||
+    (reason !== undefined && typeof reason !== "string") ||
+    (message !== undefined && typeof message !== "string") ||
+    (retryAfterSeconds !== undefined &&
+      (typeof retryAfterSeconds !== "number" ||
+        !Number.isFinite(retryAfterSeconds) ||
+        retryAfterSeconds < 0))
+  )
+    throw invalid();
+  // New vocabulary can describe a recorded report. Never pass an unfamiliar
+  // instruction or its message through to an agent that might act on it.
+  const action: ReportOutcomeResult["nextAction"] =
+    stageLabel === stage &&
+    blockerLabel === blocker &&
+    ((type === "reconcile_checkout" && actor === "human") ||
+      (type === "wait" && actor === "system") ||
+      ((type === "closed" ||
+        type === "none" ||
+        type === "blocked" ||
+        type === "payment_submitted") &&
+        actor === "none"))
+      ? {
+          type,
+          actor,
+          ...(reason !== undefined && { reason }),
+          ...(message !== undefined && { message }),
+          ...(retryAfterSeconds !== undefined && { retryAfterSeconds }),
+        }
+      : { type: "reconcile_checkout", actor: "human" };
+  return {
+    order,
+    ...(evidence.reportId !== undefined && { reportId: evidence.reportId }),
+    version,
+    reportedOutcome: {
+      ...(order.status === "placed"
+        ? {
+            status: order.status,
+            ...(orderNumber !== undefined && { orderNumber }),
+            ...(charged !== undefined && {
+              charged: { amount: charged.amount, currency: charged.currency },
+            }),
+          }
+        : { status: order.status }),
+      source: "agent",
+      reportedAt,
+      ...(stage && { stage }),
+      ...(blocker && { blocker }),
+    },
+    nextAction: action,
+  };
 }
