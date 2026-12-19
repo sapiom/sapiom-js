@@ -32,6 +32,7 @@ export interface RelayRequest {
    * produced, so the relay swaps only the blobs seen in this browser.
    */
   adyen?: { clientKey: string; placeholderBlobHashes?: PlaceholderBlobHashes };
+  newegg?: { publicKeyPem: string };
 }
 
 export interface RelayedHttpResponse {

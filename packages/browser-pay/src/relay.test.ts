@@ -162,6 +162,46 @@ describe("httpPaymentRelay", () => {
     }
   });
 
+  it("POSTs a newegg request with its publicKeyPem in the body", async () => {
+    let body = "";
+    const server = await listen((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        body = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify(RELAYED));
+      });
+    });
+    const newegg: RelayRequest = {
+      injectionRef: "inj_fixture_newegg",
+      profileId: "newegg",
+      newegg: {
+        publicKeyPem:
+          "-----BEGIN PUBLIC KEY-----\nMDwwDQYJKoZIhvcNAQEBBQADKwAwKAIhAMGrq6urq6urq6urq6urq6urq6urq6ur\nq6urq6urq6urAgMBAAE=\n-----END PUBLIC KEY-----",
+      },
+      pageOrigin: "https://secure.newegg.com",
+      request: {
+        method: "POST",
+        url: "https://pmtcards.newegg.com/payment/api/SaveCardEdit",
+        headers: { "content-type": "application/json" },
+        body: '{"CreditCard":{}}',
+      },
+      idempotencyKey: "c".repeat(64),
+    };
+    try {
+      const relay = httpPaymentRelay({
+        baseUrl: origin(server),
+        apiKey: "test-key",
+        transactionId: "tx_fixture_newegg",
+      });
+      await expect(relay.relay(newegg)).resolves.toEqual(RELAYED);
+      expect(JSON.parse(body)).toEqual(newegg);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
   it("returns a relayed response, a preserved refusal reason, and outcome unknown", async () => {
     const payloads = [
       RELAYED,

@@ -33,6 +33,13 @@ import {
 } from "./detect.js";
 import { recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
+import {
+  extractNeweggPublicKeyPem,
+  isNeweggSaveSuccess,
+  isNeweggSaveUrl,
+  NEWEGG_KEY_SOURCE_MAX,
+  rsaKeyBits,
+} from "./newegg-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
@@ -552,7 +559,10 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly relayFlights = new Map<string, Flight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly mainWorldFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
+  /** Newegg PlaceOrderApi page locks whose relay has not answered yet. */
+  private readonly neweggOrderInFlight = new Set<string>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
   private readonly unknownKeys = new Set<string>();
   private readonly loggedRefusals = new Set<string>();
@@ -785,6 +795,7 @@ class PaymentInterceptor {
     this.watchedSessions.delete(sessionId);
     this.watchContexts.delete(sessionId);
     this.watchFrames.delete(sessionId);
+    this.mainWorldFrames.delete(sessionId);
     this.adyenBlobHashes.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
@@ -981,6 +992,19 @@ class PaymentInterceptor {
     if (event.method === "Runtime.executionContextCreated") {
       const context = event.params.context;
       if (
+        isRecord(context) &&
+        typeof context.id === "number" &&
+        isRecord(context.auxData) &&
+        context.auxData.isDefault === true &&
+        typeof context.auxData.frameId === "string"
+      ) {
+        const frames =
+          this.mainWorldFrames.get(sessionId) ?? new Map<number, string>();
+        frames.set(context.id, context.auxData.frameId);
+        this.mainWorldFrames.set(sessionId, frames);
+        return;
+      }
+      if (
         !isRecord(context) ||
         typeof context.id !== "number" ||
         context.name !== ADYEN_WATCH_WORLD
@@ -1004,10 +1028,12 @@ class PaymentInterceptor {
       if (typeof id === "number") {
         this.watchContexts.get(sessionId)?.delete(id);
         this.watchFrames.get(sessionId)?.delete(id);
+        this.mainWorldFrames.get(sessionId)?.delete(id);
       }
     } else if (event.method === "Runtime.executionContextsCleared") {
       this.watchContexts.delete(sessionId);
       this.watchFrames.delete(sessionId);
+      this.mainWorldFrames.delete(sessionId);
     }
   }
 
@@ -1351,7 +1377,139 @@ class PaymentInterceptor {
         }
         return undefined;
       },
+      readFramePublicKeyPem: async (frameId) => {
+        const sources = [
+          ["dom", () => this.readFrameDom(sessionId, frameId)],
+          ["resource", () => this.readFrameResource(sessionId, frameId)],
+          ["window", () => this.readFrameWindowKey(sessionId, frameId)],
+        ] as const;
+        for (const [source, read] of sources) {
+          const pem = extractNeweggPublicKeyPem(await read());
+          if (pem) {
+            this.warn("newegg_key_pickup", {
+              hasPublicKeyPem: true,
+              pemLen: pem.length,
+              keyBits: rsaKeyBits(pem),
+              source,
+            });
+            return pem;
+          }
+        }
+        this.warn("newegg_key_pickup", {
+          hasPublicKeyPem: false,
+          pemLen: 0,
+          keyBits: 0,
+          source: "none",
+        });
+        return undefined;
+      },
     };
+  }
+
+  private async evaluateString(
+    sessionId: string,
+    expression: string,
+    contextId: number,
+  ): Promise<string> {
+    const res = await this.connection
+      .send(
+        "Runtime.evaluate",
+        { expression, contextId, returnByValue: true },
+        sessionId,
+      )
+      .catch(() => null);
+    return isRecord(res) &&
+      isRecord(res.result) &&
+      typeof res.result.value === "string"
+      ? res.result.value
+      : "";
+  }
+
+  private async readFrameDom(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    for (const [contextId, observedFrame] of this.watchFrames.get(sessionId) ??
+      []) {
+      if (observedFrame !== frameId) continue;
+      const html = await this.evaluateString(
+        sessionId,
+        FRAME_HTML_SCRIPT,
+        contextId,
+      );
+      if (html) return html;
+    }
+    const world = await this.connection
+      .send(
+        "Page.createIsolatedWorld",
+        {
+          frameId,
+          worldName: "sapiom_newegg_key_read",
+          grantUniveralAccess: false,
+        },
+        sessionId,
+      )
+      .catch(() => null);
+    return isRecord(world) && typeof world.executionContextId === "number"
+      ? this.evaluateString(
+          sessionId,
+          FRAME_HTML_SCRIPT,
+          world.executionContextId,
+        )
+      : "";
+  }
+
+  private async readFrameResource(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    const tree = await this.connection
+      .send("Page.getResourceTree", {}, sessionId)
+      .catch(() => null);
+    const node =
+      isRecord(tree) && isRecord(tree.frameTree)
+        ? resourceTreeFrame(tree.frameTree, frameId)
+        : undefined;
+    const url =
+      node && isRecord(node.frame) && typeof node.frame.url === "string"
+        ? node.frame.url
+        : undefined;
+    if (!url) return "";
+    // A reply past CDP's 16 MiB message limit closes the socket: check first.
+    const size = Array.isArray(node?.resources)
+      ? node.resources.find((r) => isRecord(r) && r.url === url)?.contentSize
+      : undefined;
+    if (typeof size === "number" && size > NEWEGG_KEY_SOURCE_MAX) return "";
+    const res = await this.connection
+      .send("Page.getResourceContent", { frameId, url }, sessionId)
+      .catch(() => null);
+    if (!isRecord(res) || typeof res.content !== "string") return "";
+    return res.base64Encoded === true
+      ? Buffer.from(
+          res.content.slice(0, Math.ceil(NEWEGG_KEY_SOURCE_MAX / 3) * 4),
+          "base64",
+        )
+          .toString("utf8")
+          .slice(0, NEWEGG_KEY_SOURCE_MAX)
+      : res.content.slice(0, NEWEGG_KEY_SOURCE_MAX);
+  }
+
+  private async readFrameWindowKey(
+    sessionId: string,
+    frameId: string,
+  ): Promise<string> {
+    for (const [contextId, observedFrame] of this.mainWorldFrames.get(
+      sessionId,
+    ) ?? []) {
+      if (observedFrame !== frameId) continue;
+      const found = await this.evaluateString(
+        sessionId,
+        WINDOW_PUBLIC_KEY_SCRIPT,
+        contextId,
+      );
+      if (found) return found;
+    }
+    return "";
   }
 
   private async decide(
@@ -1470,7 +1628,7 @@ class PaymentInterceptor {
       read.body,
     );
     let challenge = details?.challenge;
-    let route: Pick<RelayRequest, "profileId" | "adyen">;
+    let route: Pick<RelayRequest, "profileId" | "adyen" | "newegg">;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
     if (adyen || details) {
       if (adyen && !this.adyenSeen) {
@@ -1538,9 +1696,16 @@ class PaymentInterceptor {
       forwarded =
         prepared.headerPolicy === "merchant" ? genericHeader : adyenHeader;
     } else if (handler.kind === "matched") {
-      route = { profileId: handler.profileId };
+      route = {
+        profileId: handler.profileId,
+        ...(handler.recognised.newegg
+          ? { newegg: handler.recognised.newegg }
+          : {}),
+      };
       if (handler.recognised.forwardHeaders === "request") {
         forwarded = genericHeader;
+      } else if (handler.recognised.forwardHeaders === "browser") {
+        forwarded = browserHeader;
       } else {
         const names = new Set(
           handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
@@ -1552,46 +1717,83 @@ class PaymentInterceptor {
     } else {
       route = {};
     }
+    // PlaceOrderApi retries carry a fresh timestamp/nonce in the URL, so the
+    // idempotency key can't catch a resend; lock the whole page instead.
+    const placeOrderLock =
+      handler.kind === "matched" &&
+      handler.profileId === "newegg" &&
+      !isNeweggSaveUrl(request.url)
+        ? `newegg:place_order:${this.pageOf(entry.sessionId)}`
+        : undefined;
     if (
       this.unknownKeys.has(idempotencyKey) ||
       (handler.kind === "matched" &&
-        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey)) ||
+      (placeOrderLock !== undefined &&
+        (this.neweggOrderInFlight.has(placeOrderLock) ||
+          this.handlerUnknownKeys.get("newegg")?.has(placeOrderLock)))
     ) {
       return { action: "fail", reason: "unknown" };
     }
-    const headers = forwardedHeaders(request.headers, forwarded);
-    if (headers && handler.kind === "matched" && handler.recognised.origin)
-      headers.origin = handler.recognised.origin;
+    const headers = forwardedHeaders(
+      request.headers,
+      forwarded,
+      forwarded === browserHeader ? isHighEntropyClientHint : undefined,
+    );
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
-    // Adyen checks the Origin a client key is allowed for; CDP can omit it.
-    if ((adyen || details) && headers.origin === undefined) {
-      if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
-        // Cookies are optional; preserve every non-cookie merchant header.
-        delete headers.cookie;
+    // A handler can pin the Origin; Adyen checks the Origin a client key is
+    // allowed for, and CDP can omit it.
+    const origin =
+      handler.kind === "matched" && handler.recognised.origin
+        ? handler.recognised.origin
+        : (adyen || details) && headers.origin === undefined
+          ? pageOrigin
+          : undefined;
+    if (origin !== undefined) {
+      if (
+        headers.origin === undefined &&
+        Object.keys(headers).length >= MAX_FORWARDED_HEADERS
+      ) {
+        // High-entropy hints, then cookies, are optional; preserve every
+        // other merchant header.
+        const hint = Object.keys(headers).filter(isHighEntropyClientHint).pop();
+        if (hint !== undefined && forwarded === browserHeader)
+          delete headers[hint];
+        else delete headers.cookie;
         if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
           return { action: "fail", reason: "headers_unrelayable" };
         }
       }
-      headers.origin = pageOrigin;
+      headers.origin = origin;
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
-    const decision = await this.awaitRelay(
-      {
-        injectionRef: this.options.placeholder.injectionRef,
-        ...route,
-        pageOrigin,
-        ...(pageUrl !== undefined ? { pageUrl } : {}),
-        request: {
-          method: request.method,
-          url: request.url,
-          headers,
-          body: read.body,
+    // A second order sent while the first is relaying would carry the real
+    // CVV too; claimed synchronously after the lock check so it can't race.
+    if (placeOrderLock !== undefined)
+      this.neweggOrderInFlight.add(placeOrderLock);
+    let decision: Decision;
+    try {
+      decision = await this.awaitRelay(
+        {
+          injectionRef: this.options.placeholder.injectionRef,
+          ...route,
+          pageOrigin,
+          ...(pageUrl !== undefined ? { pageUrl } : {}),
+          request: {
+            method: request.method,
+            url: request.url,
+            headers,
+            body: read.body,
+          },
+          idempotencyKey,
         },
-        idempotencyKey,
-      },
-      entry,
-    );
+        entry,
+      );
+    } finally {
+      if (placeOrderLock !== undefined)
+        this.neweggOrderInFlight.delete(placeOrderLock);
+    }
     if (
       handler.kind === "matched" &&
       decision.action === "fail" &&
@@ -1600,6 +1802,7 @@ class PaymentInterceptor {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
       keys.add(idempotencyKey);
+      if (placeOrderLock !== undefined) keys.add(placeOrderLock);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (
@@ -1613,6 +1816,24 @@ class PaymentInterceptor {
       const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
       profiles.add("wix");
       this.relayedProfiles.set(page, profiles);
+    }
+    if (
+      handler.kind === "matched" &&
+      handler.profileId === "newegg" &&
+      isNeweggSaveUrl(request.url)
+    ) {
+      if (
+        decision.action === "relayed" &&
+        isNeweggSaveSuccess(request.url, decision.response)
+      ) {
+        // Arms PlaceOrderApi; armed before fulfilment for the same reason as wix.
+        const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
+        profiles.add("newegg");
+        this.relayedProfiles.set(page, profiles);
+      } else {
+        // A failed save leaves no card to charge, so it clears any earlier arm.
+        this.relayedProfiles.get(page)?.delete("newegg");
+      }
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
@@ -3559,6 +3780,91 @@ async function originFromSession(
   }
 }
 
+// Sliced in the page so the CDP reply stays far below its 16 MiB message limit.
+const FRAME_HTML_SCRIPT = `document.documentElement ? document.documentElement.innerHTML.slice(0, ${NEWEGG_KEY_SOURCE_MAX}) : ""`;
+
+/**
+ * Key-like strings from the frame's globals, one per line, for
+ * extractNeweggPublicKeyPem to validate. Reads only own enumerable data
+ * properties: a getter or method could run page code or change page state.
+ * Never enters another window (a child frame is a different page). `budget`
+ * counts only strings and objects inspected, so built-ins, handlers and
+ * functions can't exhaust it before page globals; `steps` bounds the walk.
+ */
+const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
+  let budget = 500;
+  let steps = 50000;
+  let size = 0;
+  const found = [];
+  const seen = new Set();
+  const keep = (text) => {
+    if (size + text.length > ${NEWEGG_KEY_SOURCE_MAX}) return;
+    size += text.length + 1;
+    found.push(text);
+  };
+  // Read through the descriptor: value.window could run a page getter.
+  // A window's own "window" is an accessor; a cross-origin one's too.
+  const isWindow = (value) => {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, "window");
+      return !!desc && (!!desc.get || desc.value === value);
+    } catch {
+      return true;
+    }
+  };
+  const scan = (owner, depth) => {
+    let names;
+    try {
+      names = Object.keys(owner);
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (budget <= 0 || --steps < 0) return;
+      let desc;
+      try {
+        desc = Object.getOwnPropertyDescriptor(owner, name);
+      } catch {
+        continue;
+      }
+      if (!desc || !("value" in desc)) continue;
+      const value = desc.value;
+      if (typeof value === "string") {
+        budget--;
+        if (value.includes("-----BEGIN PUBLIC KEY-----")) keep(JSON.stringify(value));
+        else if (/^(public)?key$/i.test(name) && value.length >= 48)
+          keep('"Key":' + JSON.stringify(value));
+      } else if (
+        value &&
+        typeof value === "object" &&
+        depth < 2 &&
+        !seen.has(value) &&
+        !isWindow(value)
+      ) {
+        seen.add(value);
+        budget--;
+        scan(value, depth + 1);
+      }
+    }
+  };
+  scan(window, 1);
+  return found.join("\n");
+})()`;
+
+function resourceTreeFrame(
+  tree: unknown,
+  frameId: string,
+): Record<string, unknown> | undefined {
+  if (!isRecord(tree)) return undefined;
+  if (isRecord(tree.frame) && tree.frame.id === frameId) return tree;
+  if (!Array.isArray(tree.childFrames)) return undefined;
+  for (const child of tree.childFrames) {
+    const found = resourceTreeFrame(child, frameId);
+    if (found) return found;
+  }
+  return undefined;
+}
+
 function frameTreeContains(tree: unknown, targetId: string): boolean {
   if (!isRecord(tree)) return false;
   if (isRecord(tree.frame) && tree.frame.id === targetId) return true;
@@ -3641,11 +3947,20 @@ const ANALYTICS_COOKIE_PREFIXES = [
 const profileHeader = (key: string) => FORWARDED_HEADERS.has(key);
 const adyenHeader = (key: string) =>
   key === "accept" || key === "content-type" || key === "origin";
+const browserHeader = (key: string) =>
+  !UNFORWARDED_HEADERS.has(key) && !key.startsWith(":");
+const LOW_ENTROPY_CLIENT_HINTS = new Set([
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
+]);
+/** Extra client hints a browser adds on request; dropped first at the header cap. */
+const isHighEntropyClientHint = (key: string) =>
+  key.startsWith("sec-ch-") && !LOW_ENTROPY_CLIENT_HINTS.has(key);
 const genericHeader = (key: string) =>
-  !UNFORWARDED_HEADERS.has(key) &&
+  browserHeader(key) &&
   !key.startsWith("sec-fetch-") &&
-  !key.startsWith("sec-ch-") &&
-  !key.startsWith(":");
+  !key.startsWith("sec-ch-");
 
 function isPageOrigin(url: string, pageOrigin: string): boolean {
   try {
@@ -3682,22 +3997,68 @@ function isAdyenCheckoutDestination(url: string, clientKey: string): boolean {
  * can't take every non-cookie header that should go: past its limits, a header
  * would be dropped, and the merchant could refuse the changed request after the card
  * was sent. Which header matters (a CSRF token, an authorization) can't be
- * told from its name, so none is chosen.
+ * told from its name, so none is chosen. The cookie and `optional` headers
+ * fill whatever room is left, in that order.
  */
 function forwardedHeaders(
   raw: unknown,
   forwarded: (key: string) => boolean,
+  optional?: (key: string) => boolean,
 ): Record<string, string> | undefined {
   // No prototype: a header named `__proto__` is kept, and one named
   // `constructor` counts toward the limit like any other.
   const out: Record<string, string> = Object.create(null);
   let unrelayable = false;
   let cookie: string | undefined;
+  const optionals: [string, string][] = [];
+  const entries: [string, string][] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "string"
+      ) {
+        entries.push([entry[0], entry[1]]);
+        continue;
+      }
+      if (isRecord(entry) && typeof entry.name === "string") {
+        entries.push([
+          entry.name,
+          typeof entry.value === "string" ? entry.value : "",
+        ]);
+      }
+    }
+  } else if (isRecord(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === "string") entries.push([key, value]);
+    }
+  }
+  // Headers a Connection header names are hop-by-hop too (RFC 9110 §7.6.1).
+  const hopByHop = new Set<string>();
+  for (const [name, value] of entries) {
+    if (name.toLowerCase() !== "connection") continue;
+    for (const token of value.split(",")) {
+      const nominated = token.trim().toLowerCase();
+      if (nominated) hopByHop.add(nominated);
+    }
+  }
   const take = (name: string, value: string) => {
     const key = name.toLowerCase();
-    if (!forwarded(key)) return;
+    if (
+      UNFORWARDED_HEADERS.has(key) ||
+      key.startsWith("proxy-") ||
+      hopByHop.has(key) ||
+      !forwarded(key)
+    )
+      return;
     if (key === "cookie") {
       cookie = value;
+      return;
+    }
+    if (optional?.(key)) {
+      optionals.push([key, value]);
       return;
     }
     if (
@@ -3710,27 +4071,19 @@ function forwardedHeaders(
     }
     out[key] = value;
   };
-  if (Array.isArray(raw)) {
-    for (const entry of raw) {
-      if (
-        Array.isArray(entry) &&
-        entry.length === 2 &&
-        typeof entry[0] === "string" &&
-        typeof entry[1] === "string"
-      ) {
-        take(entry[0], entry[1]);
-        continue;
-      }
-      if (isRecord(entry) && typeof entry.name === "string") {
-        take(entry.name, typeof entry.value === "string" ? entry.value : "");
-      }
-    }
-  } else if (isRecord(raw)) {
-    for (const [key, value] of Object.entries(raw)) {
-      if (typeof value === "string") take(key, value);
-    }
-  }
+  for (const [name, value] of entries) take(name, value);
   if (unrelayable) return undefined;
+  const addOptionals = () => {
+    for (const [key, value] of optionals) {
+      if (Object.keys(out).length >= MAX_FORWARDED_HEADERS) break;
+      if (
+        key.length <= MAX_HEADER_NAME_LENGTH &&
+        value.length <= MAX_HEADER_VALUE_LENGTH
+      )
+        out[key] = value;
+    }
+    return out;
+  };
   if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie
@@ -3745,11 +4098,11 @@ function forwardedHeaders(
           );
         })
         .join("; ");
-      if (!cookie) return out;
+      if (!cookie) return addOptionals();
     }
     if (cookie.length <= MAX_HEADER_VALUE_LENGTH) out.cookie = cookie;
   }
-  return out;
+  return addOptionals();
 }
 
 function parseAttachedTarget(value: unknown):
