@@ -92,9 +92,9 @@ export class RelayTransfers {
     for (const flight of this.relayFlights.values()) flight.controller.abort();
   }
 
-  acquire(request: RelayRequest, ordinal: number) {
+  acquire(request: RelayRequest, ordinal: number, captureRuleId?: string) {
     const flight = this.relayOnce(request.idempotencyKey, ordinal, (signal) =>
-      this.pollRelay(request, signal, ordinal),
+      this.pollRelay(request, signal, ordinal, captureRuleId),
     );
     let released = false;
     return {
@@ -112,6 +112,7 @@ export class RelayTransfers {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    captureRuleId?: string,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
     let poll = 0;
@@ -125,6 +126,7 @@ export class RelayTransfers {
           relayRequest,
           signal,
           requestOrdinal,
+          captureRuleId,
         );
         if (response.outcome === "unknown") {
           this.unknownKeys.add(idempotencyKey);
@@ -144,6 +146,7 @@ export class RelayTransfers {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    captureRuleId?: string,
   ): Promise<RelayResponse> {
     const attempt = new AbortController();
     let timedOut = false;
@@ -160,6 +163,7 @@ export class RelayTransfers {
     try {
       return await this.options.relay.relay(relayRequest, {
         signal: attempt.signal,
+        ...(captureRuleId ? { captureRuleId } : {}),
         ...(this.options.requestCorrelation ? { requestOrdinal } : {}),
       });
     } catch (error) {

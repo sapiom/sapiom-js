@@ -33,6 +33,7 @@ import {
   readAttachedSessionId,
 } from "./paused-request.js";
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
+import { heldRule, type CheckoutCapture } from "./capture/held.js";
 import type {
   ProcessorProfileSelection,
   ProcessorEnvironment,
@@ -84,6 +85,8 @@ import {
 } from "./typed-watch.js";
 
 export interface AttachOptions {
+  /** Restrict held requests to one server-bound, same-origin test checkout. */
+  capture?: CheckoutCapture;
   /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
@@ -113,7 +116,8 @@ export interface AttachOptions {
    */
   timeoutMs?: number;
   /**
-   * How long one relay POST may run before it is aborted and tried again.
+   * How long to wait before asking one relay POST to abort. A custom
+   * relay must honor the abort before another attempt can begin.
    * Defaults to 25 seconds, under the 30 second router limit. The total
    * wait is `timeoutMs`.
    */
@@ -420,6 +424,15 @@ export async function attachInterceptor(
   options: AttachOptions,
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
+  if (options.capture !== undefined) {
+    // Identical pauses share one flight, so the checkout, placeholder and
+    // rule must remain identical even if the caller mutates its options.
+    options = {
+      ...options,
+      placeholder: { ...options.placeholder },
+      capture: structuredClone(options.capture),
+    };
+  }
   const connection = await CdpConnection.connect(resolveCdpUrl(target));
   try {
     return await new PaymentInterceptor(connection, options).start();
@@ -431,6 +444,7 @@ export async function attachInterceptor(
 
 class PaymentInterceptor {
   private readonly sessions = new Map<string, Session>();
+  private capturePage: Session | null | undefined;
   private readonly byTarget = new Map<string, Session>();
   private readonly enabledSessions = new Set<string>();
   private readonly transfers: RelayTransfers;
@@ -1029,9 +1043,23 @@ class PaymentInterceptor {
 
   private trackSession(session: Session): Session {
     this.noteAdyenCheckout(session.url);
+    if (this.options.capture !== undefined && session.type === "page") {
+      // Managed checkout owns one exclusive page. A replacement tab must
+      // never inherit the original page's binding, even on the same origin.
+      this.capturePage = this.capturePage === undefined ? session : null;
+    }
     this.sessions.set(session.sessionId, session);
     this.byTarget.set(session.targetId, session);
     return session;
+  }
+
+  private ownsCapture(sessionId: string): boolean {
+    const owner = topPageSession(this.sessions, sessionId, "strict");
+    return (
+      !!owner &&
+      !!this.capturePage &&
+      this.sessions.get(owner) === this.capturePage
+    );
   }
 
   private onPaused(event: CdpEvent): void {
@@ -1292,6 +1320,35 @@ class PaymentInterceptor {
         )
       : undefined;
     if (this.closed) return { action: "fail", reason: "detached" };
+    let captureRuleId: string | undefined;
+    if (this.options.capture !== undefined) {
+      if (
+        !this.ownsCapture(entry.sessionId) ||
+        read.kind !== "held" ||
+        handler.kind !== "none" ||
+        adyen ||
+        details ||
+        redirectWatch ||
+        this.options.profileId
+      )
+        return { action: "fail", reason: "destination_not_allowed" };
+      captureRuleId = await heldRule(
+        this.options.capture,
+        {
+          pageOrigin,
+          injectionRef: this.options.placeholder.injectionRef,
+          frameId: request.frameId,
+          resourceType: request.resourceType,
+          url: request.url,
+          method: request.method,
+          contentType: headerValue(request.headers, "content-type"),
+          body: read.body,
+        },
+        this.handlerPorts(entry.sessionId),
+      );
+      if (!captureRuleId || this.closed || !this.ownsCapture(entry.sessionId))
+        return { action: "fail", reason: "destination_not_allowed" };
+    }
     const idempotencyKey = paymentIdempotencyKey(
       request.method,
       request.url,
@@ -1419,6 +1476,7 @@ class PaymentInterceptor {
         idempotencyKey,
       },
       entry,
+      captureRuleId,
     );
     if (
       handler.kind === "matched" &&
@@ -1707,9 +1765,14 @@ class PaymentInterceptor {
   private async awaitRelay(
     relayRequest: RelayRequest,
     entry: Inflight,
+    captureRuleId?: string,
   ): Promise<Decision> {
     const { idempotencyKey } = relayRequest;
-    const flight = this.transfers.acquire(relayRequest, entry.requestOrdinal);
+    const flight = this.transfers.acquire(
+      relayRequest,
+      entry.requestOrdinal,
+      captureRuleId,
+    );
     entry.relayRequestOrdinal = flight.requestOrdinal;
     let response: RelayResponse;
     try {
