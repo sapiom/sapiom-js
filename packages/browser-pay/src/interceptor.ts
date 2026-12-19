@@ -33,8 +33,12 @@ import {
 } from "./detect.js";
 import { recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
-import { createPublicKey } from "node:crypto";
-import { extractNeweggPublicKeyPem } from "./newegg-handler.js";
+import {
+  extractNeweggPublicKeyPem,
+  isNeweggSaveSuccess,
+  NEWEGG_KEY_SOURCE_MAX,
+  rsaKeyBits,
+} from "./newegg-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
 import { HandoverEvidence } from "./handover-report.js";
@@ -1469,8 +1473,13 @@ class PaymentInterceptor {
       .catch(() => null);
     if (!isRecord(res) || typeof res.content !== "string") return "";
     return res.base64Encoded === true
-      ? Buffer.from(res.content, "base64").toString("utf8")
-      : res.content;
+      ? Buffer.from(
+          res.content.slice(0, Math.ceil(NEWEGG_KEY_SOURCE_MAX / 3) * 4),
+          "base64",
+        )
+          .toString("utf8")
+          .slice(0, NEWEGG_KEY_SOURCE_MAX)
+      : res.content.slice(0, NEWEGG_KEY_SOURCE_MAX);
   }
 
   private async readFrameWindowKey(
@@ -1677,7 +1686,9 @@ class PaymentInterceptor {
     } else if (handler.kind === "matched") {
       route = {
         profileId: handler.profileId,
-        ...(handler.recognised.newegg ? { newegg: handler.recognised.newegg } : {}),
+        ...(handler.recognised.newegg
+          ? { newegg: handler.recognised.newegg }
+          : {}),
       };
       if (handler.recognised.forwardHeaders === "request") {
         forwarded = genericHeader;
@@ -1702,19 +1713,27 @@ class PaymentInterceptor {
       return { action: "fail", reason: "unknown" };
     }
     const headers = forwardedHeaders(request.headers, forwarded);
-    if (headers && handler.kind === "matched" && handler.recognised.origin)
-      headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
-    // Adyen checks the Origin a client key is allowed for; CDP can omit it.
-    if ((adyen || details) && headers.origin === undefined) {
-      if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
+    // A handler can pin the Origin; Adyen checks the Origin a client key is
+    // allowed for, and CDP can omit it.
+    const origin =
+      handler.kind === "matched" && handler.recognised.origin
+        ? handler.recognised.origin
+        : (adyen || details) && headers.origin === undefined
+          ? pageOrigin
+          : undefined;
+    if (origin !== undefined) {
+      if (
+        headers.origin === undefined &&
+        Object.keys(headers).length >= MAX_FORWARDED_HEADERS
+      ) {
         // Cookies are optional; preserve every non-cookie merchant header.
         delete headers.cookie;
         if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
           return { action: "fail", reason: "headers_unrelayable" };
         }
       }
-      headers.origin = pageOrigin;
+      headers.origin = origin;
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
@@ -1754,6 +1773,17 @@ class PaymentInterceptor {
       // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
       const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
       profiles.add("wix");
+      this.relayedProfiles.set(page, profiles);
+    }
+    if (
+      handler.kind === "matched" &&
+      handler.profileId === "newegg" &&
+      decision.action === "relayed" &&
+      isNeweggSaveSuccess(request.url, decision.response)
+    ) {
+      // Arms PlaceOrderApi; armed before fulfilment for the same reason as wix.
+      const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
+      profiles.add("newegg");
       this.relayedProfiles.set(page, profiles);
     }
     if (challenge && decision.action === "relayed") {
@@ -3701,47 +3731,53 @@ async function originFromSession(
   }
 }
 
-const FRAME_HTML_SCRIPT =
-  'document.documentElement ? document.documentElement.innerHTML : ""';
+// Sliced in the page so the CDP reply stays far below its 16 MiB message limit.
+const FRAME_HTML_SCRIPT = `document.documentElement ? document.documentElement.innerHTML.slice(0, ${NEWEGG_KEY_SOURCE_MAX}) : ""`;
 
+/**
+ * Key-like strings from the frame's globals, one per line, for
+ * extractNeweggPublicKeyPem to validate. Reads only own enumerable data
+ * properties: a getter or method could run page code or change page state.
+ */
 const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
   let budget = 500;
+  let size = 0;
+  const found = [];
   const seen = new Set();
+  const keep = (text) => {
+    if (size + text.length > ${NEWEGG_KEY_SOURCE_MAX}) return;
+    size += text.length + 1;
+    found.push(text);
+  };
   const scan = (owner, depth) => {
     let names;
     try {
-      names = Object.getOwnPropertyNames(owner);
+      names = Object.keys(owner);
     } catch {
-      return "";
+      return;
     }
     for (const name of names) {
-      if (--budget < 0) return "";
-      let value;
+      if (--budget < 0) return;
+      let desc;
       try {
-        value = owner[name];
+        desc = Object.getOwnPropertyDescriptor(owner, name);
       } catch {
         continue;
       }
+      if (!desc || !("value" in desc)) continue;
+      const value = desc.value;
       if (typeof value === "string") {
-        if (value.includes("-----BEGIN PUBLIC KEY-----")) return value;
-        if (/^(public)?key$/i.test(name)) return '"Key":"' + value + '"';
+        if (value.includes("-----BEGIN PUBLIC KEY-----")) keep(JSON.stringify(value));
+        else if (/^(public)?key$/i.test(name) && value.length >= 48)
+          keep('"Key":' + JSON.stringify(value));
       } else if (value && typeof value === "object" && !seen.has(value)) {
         seen.add(value);
-        if (typeof value.getPublicKey === "function") {
-          try {
-            const key = value.getPublicKey();
-            if (typeof key === "string" && key) return key;
-          } catch {}
-        }
-        if (depth < 2) {
-          const found = scan(value, depth + 1);
-          if (found) return found;
-        }
+        if (depth < 2) scan(value, depth + 1);
       }
     }
-    return "";
   };
-  return scan(window, 1);
+  scan(window, 1);
+  return found.join("\n");
 })()`;
 
 function resourceTreeFrameUrl(
@@ -3761,14 +3797,6 @@ function resourceTreeFrameUrl(
     if (url) return url;
   }
   return undefined;
-}
-
-function rsaKeyBits(pem: string): number {
-  try {
-    return createPublicKey(pem).asymmetricKeyDetails?.modulusLength ?? 0;
-  } catch {
-    return 0;
-  }
 }
 
 function frameTreeContains(tree: unknown, targetId: string): boolean {
@@ -3906,9 +3934,48 @@ function forwardedHeaders(
   const out: Record<string, string> = Object.create(null);
   let unrelayable = false;
   let cookie: string | undefined;
+  const entries: [string, string][] = [];
+  if (Array.isArray(raw)) {
+    for (const entry of raw) {
+      if (
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        typeof entry[0] === "string" &&
+        typeof entry[1] === "string"
+      ) {
+        entries.push([entry[0], entry[1]]);
+        continue;
+      }
+      if (isRecord(entry) && typeof entry.name === "string") {
+        entries.push([
+          entry.name,
+          typeof entry.value === "string" ? entry.value : "",
+        ]);
+      }
+    }
+  } else if (isRecord(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (typeof value === "string") entries.push([key, value]);
+    }
+  }
+  // Headers a Connection header names are hop-by-hop too (RFC 9110 §7.6.1).
+  const hopByHop = new Set<string>();
+  for (const [name, value] of entries) {
+    if (name.toLowerCase() !== "connection") continue;
+    for (const token of value.split(",")) {
+      const nominated = token.trim().toLowerCase();
+      if (nominated) hopByHop.add(nominated);
+    }
+  }
   const take = (name: string, value: string) => {
     const key = name.toLowerCase();
-    if (!forwarded(key)) return;
+    if (
+      UNFORWARDED_HEADERS.has(key) ||
+      key.startsWith("proxy-") ||
+      hopByHop.has(key) ||
+      !forwarded(key)
+    )
+      return;
     if (key === "cookie") {
       cookie = value;
       return;
@@ -3923,26 +3990,7 @@ function forwardedHeaders(
     }
     out[key] = value;
   };
-  if (Array.isArray(raw)) {
-    for (const entry of raw) {
-      if (
-        Array.isArray(entry) &&
-        entry.length === 2 &&
-        typeof entry[0] === "string" &&
-        typeof entry[1] === "string"
-      ) {
-        take(entry[0], entry[1]);
-        continue;
-      }
-      if (isRecord(entry) && typeof entry.name === "string") {
-        take(entry.name, typeof entry.value === "string" ? entry.value : "");
-      }
-    }
-  } else if (isRecord(raw)) {
-    for (const [key, value] of Object.entries(raw)) {
-      if (typeof value === "string") take(key, value);
-    }
-  }
+  for (const [name, value] of entries) take(name, value);
   if (unrelayable) return undefined;
   if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
