@@ -36,6 +36,7 @@ import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import {
   extractNeweggPublicKeyPem,
   isNeweggSaveSuccess,
+  isNeweggSaveUrl,
   NEWEGG_KEY_SOURCE_MAX,
   rsaKeyBits,
 } from "./newegg-handler.js";
@@ -1778,13 +1779,20 @@ class PaymentInterceptor {
     if (
       handler.kind === "matched" &&
       handler.profileId === "newegg" &&
-      decision.action === "relayed" &&
-      isNeweggSaveSuccess(request.url, decision.response)
+      isNeweggSaveUrl(request.url)
     ) {
-      // Arms PlaceOrderApi; armed before fulfilment for the same reason as wix.
-      const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
-      profiles.add("newegg");
-      this.relayedProfiles.set(page, profiles);
+      if (
+        decision.action === "relayed" &&
+        isNeweggSaveSuccess(request.url, decision.response)
+      ) {
+        // Arms PlaceOrderApi; armed before fulfilment for the same reason as wix.
+        const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
+        profiles.add("newegg");
+        this.relayedProfiles.set(page, profiles);
+      } else {
+        // A failed save leaves no card to charge, so it clears any earlier arm.
+        this.relayedProfiles.get(page)?.delete("newegg");
+      }
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause

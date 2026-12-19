@@ -231,12 +231,15 @@ async function startNewegg(fixture: NeweggFixture) {
     stub.commands.find(
       (c) => c.params.requestId === requestId && c.method.startsWith("Fetch."),
     )?.method;
-  const save = async (headers: Record<string, string> = browserHeaders) => {
+  const save = async (
+    headers: Record<string, string> = browserHeaders,
+    requestId = "save",
+  ) => {
     stub.emit({
       method: "Fetch.requestPaused",
       sessionId: "frame",
       params: {
-        requestId: "save",
+        requestId,
         frameId: "target-frame",
         resourceType: "XHR",
         request: {
@@ -247,15 +250,15 @@ async function startNewegg(fixture: NeweggFixture) {
         },
       },
     });
-    await settled("save");
-    return settledBy("save");
+    await settled(requestId);
+    return settledBy(requestId);
   };
-  const placeOrder = async () => {
+  const placeOrder = async (requestId = "order") => {
     stub.emit({
       method: "Fetch.requestPaused",
       sessionId: "page",
       params: {
-        requestId: "order",
+        requestId,
         frameId: "target-page",
         resourceType: "XHR",
         request: {
@@ -266,8 +269,8 @@ async function startNewegg(fixture: NeweggFixture) {
         },
       },
     });
-    await settled("order");
-    return settledBy("order");
+    await settled(requestId);
+    return settledBy(requestId);
   };
   return { stub, handle, calls, warnings, save, placeOrder };
 }
@@ -415,6 +418,23 @@ describe("newegg PlaceOrderApi arming", () => {
       expect(run.calls).toHaveLength(1);
     },
   );
+  it("disarms PlaceOrderApi when a later SaveCardEdit fails", async () => {
+    const answers = [
+      { status: 200, body: JSON.stringify({ Result: "Success" }) },
+      { status: 200, body: JSON.stringify({ Result: "Failed" }) },
+    ];
+    const run = await startNewegg({
+      resource: "",
+      answer: () => answers.shift()!,
+    });
+    ({ stub, handle } = run);
+
+    await run.save(browserHeaders, "save-ok");
+    await run.save(browserHeaders, "save-failed");
+    expect(await run.placeOrder()).toBe("Fetch.continueRequest");
+
+    expect(run.calls).toHaveLength(2);
+  });
 });
 
 describe("newegg forwarded headers", () => {
