@@ -65,7 +65,13 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { isNeweggGuestSave, NEWEGG_CARD_ORIGIN } from "./newegg-guest.js";
+import {
+  isNeweggGuestSave,
+  eligibleGuestSave,
+  NEWEGG_CARD_ORIGIN,
+  NEWEGG_PROFILE,
+  NEWEGG_CHECKOUT,
+} from "./newegg-guest.js";
 import { recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
@@ -1202,6 +1208,7 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    let guestOwner: string | undefined;
     if (request.frameId && isNeweggGuestSave(request, read.body)) {
       // Don't associate an orphaned payment frame with an unrelated open tab.
       const owner = topPageSession(this.sessions, entry.sessionId, "strict");
@@ -1213,7 +1220,17 @@ class PaymentInterceptor {
         (await ports.frameInSession(request.frameId)) &&
         (await ports.placeholderOrigin(request.frameId)) === NEWEGG_CARD_ORIGIN
       ) {
-        return { action: "fail", reason: "unsupported_encrypted_checkout" };
+        if (
+          !owner ||
+          redirectWatch ||
+          read.kind !== "miss" ||
+          this.options.profileId ||
+          !this.processorSelected(NEWEGG_PROFILE, "live") ||
+          !eligibleGuestSave(request.url, read.body)
+        ) {
+          return { action: "fail", reason: "unsupported_encrypted_checkout" };
+        }
+        guestOwner = owner;
       }
     }
     const adyen =
@@ -1223,7 +1240,7 @@ class PaymentInterceptor {
         this.adyenBlobHashes.get(this.pageOf(entry.sessionId))?.values() ?? [],
         request.url,
       );
-    const handler =
+    let handler =
       !adyen && !redirectWatch
         ? await recognisePsp(
             {
@@ -1242,6 +1259,20 @@ class PaymentInterceptor {
             this.handlerPorts(entry.sessionId),
           )
         : { kind: "none" as const };
+    if (guestOwner) {
+      if (adyen || handler.kind !== "none")
+        return { action: "fail", reason: "handler_conflict" };
+      // Never forward browser cookies, stale signatures or authorization.
+      handler = {
+        kind: "matched",
+        profileId: NEWEGG_PROFILE,
+        recognised: {
+          environment: "live",
+          forwardHeaders: ["content-type"],
+          origin: NEWEGG_CARD_ORIGIN,
+        },
+      };
+    }
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
     if (
@@ -1307,6 +1338,14 @@ class PaymentInterceptor {
         )
       : undefined;
     if (this.closed) return { action: "fail", reason: "detached" };
+    if (
+      guestOwner &&
+      (pageSessionId !== guestOwner ||
+        pageUrl !== NEWEGG_CHECKOUT ||
+        topPageSession(this.sessions, entry.sessionId, "strict") !== guestOwner)
+    ) {
+      return { action: "fail", reason: "page_origin" };
+    }
     const idempotencyKey = paymentIdempotencyKey(
       request.method,
       request.url,

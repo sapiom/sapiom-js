@@ -1,11 +1,13 @@
 import { isRecord } from "./guards.js";
 
 export const NEWEGG_CARD_ORIGIN = "https://pmtcards.newegg.com";
+export const NEWEGG_CHECKOUT = "https://secure.newegg.com/shop/checkout";
+export const NEWEGG_PROFILE = "newegg-guest";
 const save = NEWEGG_CARD_ORIGIN + "/payment/api/SaveCardEdit";
 
 // The client can return a shorter encoded block after its retry loop.
 // These are shape checks for a refusal, never proof of a trusted recipient.
-function ciphertext(value: unknown): boolean {
+function ciphertext(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length >= 40 &&
@@ -15,7 +17,7 @@ function ciphertext(value: unknown): boolean {
 }
 
 // The guest page encrypts the number and security code
-// separately before sending the signed guest save. Never select a relay profile.
+// separately before sending the signed guest save. Recognition is broader than admission.
 export function isNeweggGuestSave(
   request: { url: string; method: string; resourceType?: string },
   body: string,
@@ -44,6 +46,29 @@ export function isNeweggGuestSave(
       typeof card.ExpirationDate === "string" &&
       ciphertext(card.CreditCardNumber2) &&
       ciphertext(card.Cvv22)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// The browser can narrow a candidate, never authorize a recipient. The relay
+// independently verifies the checkout and key before it touches a credential.
+export function eligibleGuestSave(url: string, body: string): boolean {
+  if (url !== save || body.length > 65536) return false;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (!isRecord(parsed) || !isRecord(parsed.CreditCard)) return false;
+    const card = parsed.CreditCard;
+    const size = (value: unknown) =>
+      ciphertext(value) ? Buffer.from(value, "base64").length : 0;
+    const bytes = size(card.CreditCardNumber2);
+    return (
+      card.DoNotSave === true &&
+      bytes >= 256 &&
+      bytes <= 512 &&
+      size(card.Cvv22) === bytes &&
+      card.CreditCardNumber2 !== card.Cvv22
     );
   } catch {
     return false;
