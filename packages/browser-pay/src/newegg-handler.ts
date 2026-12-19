@@ -78,20 +78,22 @@ function rsaSpkiPem(candidate: string): string | undefined {
 export function extractNeweggPublicKeyPem(raw: string): string | undefined {
   if (typeof raw !== "string" || raw.length === 0) return undefined;
   const source = decodeEscapes(raw.slice(0, NEWEGG_KEY_SOURCE_MAX));
-  // Pages carry other keys and look-alike fields: take the first that is a real RSA key.
+  // Pages carry look-alike fields: keep only real RSA keys. Two different
+  // real keys are ambiguous, and encrypting to the wrong one loses the card.
+  const found = new Set<string>();
   for (const pemMatch of source.matchAll(
     /-----BEGIN PUBLIC KEY-----[\s\S]{30,4000}?-----END PUBLIC KEY-----/g,
   )) {
     const pem = rsaSpkiPem(pemMatch[0]);
-    if (pem) return pem;
+    if (pem) found.add(pem);
   }
   for (const field of source.matchAll(
     /(?<![\w$])["']?(?:public)?key["']?\s*[:=]\s*["']([^"']{48,4000})["']/gi,
   )) {
     const pem = rsaSpkiPem(field[1]);
-    if (pem) return pem;
+    if (pem) found.add(pem);
   }
-  return undefined;
+  return found.size === 1 ? [...found][0] : undefined;
 }
 
 export function isNeweggSaveUrl(url: string): boolean {

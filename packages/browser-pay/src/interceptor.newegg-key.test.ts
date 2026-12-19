@@ -3,24 +3,28 @@ import { createContext, runInContext } from "node:vm";
 import { startCdpStub, waitFor, type CdpStub } from "../test/cdp-stub";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
 import { attachInterceptor, type InterceptorHandle } from "./interceptor";
-import { NEWEGG_CARD_ORIGIN } from "./newegg-handler";
+import { NEWEGG_CARD_ORIGIN, NEWEGG_KEY_SOURCE_MAX } from "./newegg-handler";
 import { httpPaymentRelay } from "./relay";
 import { TYPED_BINDING, HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import type { RelayRequest } from "./contract";
 
 const number = "4242424242424242";
 const editUrl = NEWEGG_CARD_ORIGIN + "/payment/edit?appId=1";
-const realPem = createPublicKey({
-  key: {
-    kty: "RSA",
-    n: Buffer.from([0xc1, ...Array(30).fill(0xab), 0x01]).toString("base64url"),
-    e: "AQAB",
-  },
-  format: "jwk",
-})
-  .export({ type: "spki", format: "pem" })
-  .toString()
-  .trim();
+const rsaPem = (fill: number) =>
+  createPublicKey({
+    key: {
+      kty: "RSA",
+      n: Buffer.from([0xc1, ...Array(30).fill(fill), 0x01]).toString(
+        "base64url",
+      ),
+      e: "AQAB",
+    },
+    format: "jwk",
+  })
+    .export({ type: "spki", format: "pem" })
+    .toString()
+    .trim();
+const realPem = rsaPem(0xab);
 const saveBody = JSON.stringify({
   Billing: { Address1: "1 Example St", ZipCode: "90210", TransNumber: 0 },
   CreditCard: {
@@ -67,10 +71,12 @@ interface NeweggFixture {
   dom?: string;
   /** The frame's server HTML; `undefined` makes the resource methods fail like a missing CDP domain. */
   resource?: string;
+  /** The `contentSize` Page.getResourceTree reports for the frame's document. */
+  resourceSize?: number;
   /** Globals of the frame's main world, read by the real window-key script. */
   windowGlobals?: Record<string, unknown>;
   /** The merchant's answer to each relayed request. */
-  answer?: (call: RelayRequest) => { status: number; body: string };
+  answer?: (call: RelayRequest) => { status: number; body: string } | "unknown";
 }
 
 async function startNewegg(fixture: NeweggFixture) {
@@ -98,7 +104,21 @@ async function startNewegg(fixture: NeweggFixture) {
       return {
         frameTree: {
           frame: { id: "target-page", url: "https://secure.newegg.com/" },
-          childFrames: [{ frame: { id: "target-frame", url: editUrl } }],
+          childFrames: [
+            {
+              frame: { id: "target-frame", url: editUrl },
+              resources: [
+                {
+                  url: editUrl,
+                  type: "Document",
+                  mimeType: "text/html",
+                  ...(fixture.resourceSize !== undefined
+                    ? { contentSize: fixture.resourceSize }
+                    : {}),
+                },
+              ],
+            },
+          ],
         },
       };
     }
@@ -143,10 +163,11 @@ async function startNewegg(fixture: NeweggFixture) {
         calls.push(call);
         const response = fixture.answer?.(call) ?? { status: 200, body: "{}" };
         return new Response(
-          JSON.stringify({
-            outcome: "relayed",
-            response: { ...response, headers: {} },
-          }),
+          JSON.stringify(
+            response === "unknown"
+              ? { outcome: "unknown" }
+              : { outcome: "relayed", response: { ...response, headers: {} } },
+          ),
           { status: 200, headers: { "content-type": "application/json" } },
         );
       },
@@ -253,7 +274,10 @@ async function startNewegg(fixture: NeweggFixture) {
     await settled(requestId);
     return settledBy(requestId);
   };
-  const placeOrder = async (requestId = "order") => {
+  const placeOrder = async (
+    requestId = "order",
+    url = "https://secure.newegg.com/shop/api/PlaceOrderApi",
+  ) => {
     stub.emit({
       method: "Fetch.requestPaused",
       sessionId: "page",
@@ -263,7 +287,7 @@ async function startNewegg(fixture: NeweggFixture) {
         resourceType: "XHR",
         request: {
           method: "POST",
-          url: "https://secure.newegg.com/shop/api/PlaceOrderApi",
+          url,
           headers: { "Content-Type": "application/json" },
           postData: JSON.stringify({ Cvv2: "123", SessionID: "s" }),
         },
@@ -355,6 +379,50 @@ describe("newegg public key pickup", () => {
     ).toMatchObject({ hasPublicKeyPem: true, keyBits: 256, source: "window" });
   });
 
+  it("never fetches a frame resource whose reported size exceeds the read cap", async () => {
+    const run = await startNewegg({
+      resource: realPem,
+      resourceSize: NEWEGG_KEY_SOURCE_MAX + 1,
+    });
+    ({ stub, handle } = run);
+
+    await run.save();
+
+    expect(stub.commands.map((c) => c.method)).toContain(
+      "Page.getResourceTree",
+    );
+    expect(stub.commands.map((c) => c.method)).not.toContain(
+      "Page.getResourceContent",
+    );
+    expect(run.calls[0].newegg).toBeUndefined();
+  });
+
+  it("reaches page globals past 500 built-ins and functions and never enters child windows", async () => {
+    const windowGlobals: Record<string, unknown> = {};
+    for (let i = 0; i < 600; i++) {
+      windowGlobals["fn" + i] = () => undefined;
+      windowGlobals["on" + i] = null;
+      windowGlobals["n" + i] = i;
+    }
+    // A child frame holding a different real key: entering it would pick
+    // that key or make the pickup ambiguous.
+    const child: Record<string, unknown> = { publicKey: rsaPem(0xcd) };
+    child.window = child;
+    windowGlobals.frame0 = child;
+    windowGlobals.cfg = {
+      publicKey: realPem.split("\n").slice(1, -1).join(""),
+    };
+    const run = await startNewegg({ resource: "", windowGlobals });
+    ({ stub, handle } = run);
+
+    await run.save();
+
+    expect(run.calls[0].newegg?.publicKeyPem).toBe(realPem);
+    expect(
+      run.warnings.find(([message]) => message === "newegg_key_pickup")?.[1],
+    ).toMatchObject({ hasPublicKeyPem: true, source: "window" });
+  });
+
   it("caps the DOM read in the page and survives missing resource methods", async () => {
     const run = await startNewegg({ dom: "x".repeat(10) + realPem });
     ({ stub, handle } = run);
@@ -418,6 +486,32 @@ describe("newegg PlaceOrderApi arming", () => {
       expect(run.calls).toHaveLength(1);
     },
   );
+  it("refuses a retried PlaceOrderApi with a fresh nonce after an unknown outcome", async () => {
+    const answers: ({ status: number; body: string } | "unknown")[] = [
+      { status: 200, body: JSON.stringify({ Result: "Success" }) },
+      "unknown",
+    ];
+    const run = await startNewegg({
+      resource: "",
+      answer: () => answers.shift() ?? { status: 200, body: "{}" },
+    });
+    ({ stub, handle } = run);
+    const placeOrderUrl = "https://secure.newegg.com/shop/api/PlaceOrderApi";
+
+    await run.save();
+    expect(
+      await run.placeOrder("order-1", placeOrderUrl + "?t=1&nonce=a"),
+    ).toBe("Fetch.failRequest");
+    expect(
+      await run.placeOrder("order-2", placeOrderUrl + "?t=2&nonce=b"),
+    ).toBe("Fetch.failRequest");
+
+    expect(run.calls.map((c) => c.request.url)).toEqual([
+      NEWEGG_CARD_ORIGIN + "/payment/api/SaveCardEdit",
+      placeOrderUrl + "?t=1&nonce=a",
+    ]);
+  });
+
   it("disarms PlaceOrderApi when a later SaveCardEdit fails", async () => {
     const answers = [
       { status: 200, body: JSON.stringify({ Result: "Success" }) },
@@ -462,6 +556,70 @@ describe("newegg forwarded headers", () => {
     expect(Object.keys(headers)).toHaveLength(32);
     expect(headers.origin).toBe(NEWEGG_CARD_ORIGIN);
     expect(headers).not.toHaveProperty("cookie");
+  });
+
+  const extraHints = Object.fromEntries(
+    [
+      "arch",
+      "bitness",
+      "full-version",
+      "full-version-list",
+      "model",
+      "platform-version",
+      "wow64",
+      "form-factors",
+      "prefers-color-scheme",
+      "prefers-reduced-motion",
+      "viewport-width",
+      "dpr",
+      "device-memory",
+      "width",
+      "downlink",
+    ].map((name) => ["sec-ch-" + name, "hint"]),
+  );
+
+  it("drops extra high-entropy client hints instead of refusing at the 32-header limit", async () => {
+    const run = await startNewegg({ resource: "" });
+    ({ stub, handle } = run);
+    const headers = { ...browserHeaders, ...extraHints };
+    // 35 forwardable: 20 browser headers (incl. cookie) + 15 extra hints.
+    expect(
+      Object.keys(headers).filter(
+        (h) =>
+          !["connection", "content-length", "host"].includes(h.toLowerCase()),
+      ),
+    ).toHaveLength(35);
+
+    expect(await run.save(headers)).toBe("Fetch.fulfillRequest");
+
+    const relayed = run.calls[0].request.headers;
+    expect(Object.keys(relayed)).toHaveLength(32);
+    for (const name of [
+      "cookie",
+      "x-ne-sign",
+      "sec-ch-ua",
+      "sec-ch-ua-mobile",
+      "sec-ch-ua-platform",
+      "sec-fetch-site",
+      "origin",
+    ])
+      expect(relayed).toHaveProperty(name);
+  });
+
+  it("drops a high-entropy hint before the cookie to make room for the pinned Origin", async () => {
+    const run = await startNewegg({ resource: "" });
+    ({ stub, handle } = run);
+    const withoutOrigin: Record<string, string> = { ...browserHeaders };
+    delete withoutOrigin.Origin;
+
+    expect(await run.save({ ...withoutOrigin, ...extraHints })).toBe(
+      "Fetch.fulfillRequest",
+    );
+
+    const relayed = run.calls[0].request.headers;
+    expect(Object.keys(relayed)).toHaveLength(32);
+    expect(relayed.origin).toBe(NEWEGG_CARD_ORIGIN);
+    expect(relayed.cookie).toBe("NV%5FDVINFO=fixture");
   });
 
   it("refuses to relay when 32 non-cookie headers leave no room for Origin", async () => {

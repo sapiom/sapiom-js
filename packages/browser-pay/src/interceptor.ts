@@ -1464,11 +1464,20 @@ class PaymentInterceptor {
     const tree = await this.connection
       .send("Page.getResourceTree", {}, sessionId)
       .catch(() => null);
-    const url =
+    const node =
       isRecord(tree) && isRecord(tree.frameTree)
-        ? resourceTreeFrameUrl(tree.frameTree, frameId)
+        ? resourceTreeFrame(tree.frameTree, frameId)
+        : undefined;
+    const url =
+      node && isRecord(node.frame) && typeof node.frame.url === "string"
+        ? node.frame.url
         : undefined;
     if (!url) return "";
+    // A reply past CDP's 16 MiB message limit closes the socket: check first.
+    const size = Array.isArray(node?.resources)
+      ? node.resources.find((r) => isRecord(r) && r.url === url)?.contentSize
+      : undefined;
+    if (typeof size === "number" && size > NEWEGG_KEY_SOURCE_MAX) return "";
     const res = await this.connection
       .send("Page.getResourceContent", { frameId, url }, sessionId)
       .catch(() => null);
@@ -1706,14 +1715,28 @@ class PaymentInterceptor {
     } else {
       route = {};
     }
+    // PlaceOrderApi retries carry a fresh timestamp/nonce in the URL, so the
+    // idempotency key can't catch a resend; lock the whole page instead.
+    const placeOrderLock =
+      handler.kind === "matched" &&
+      handler.profileId === "newegg" &&
+      !isNeweggSaveUrl(request.url)
+        ? `newegg:place_order:${this.pageOf(entry.sessionId)}`
+        : undefined;
     if (
       this.unknownKeys.has(idempotencyKey) ||
       (handler.kind === "matched" &&
-        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey)) ||
+      (placeOrderLock !== undefined &&
+        this.handlerUnknownKeys.get("newegg")?.has(placeOrderLock))
     ) {
       return { action: "fail", reason: "unknown" };
     }
-    const headers = forwardedHeaders(request.headers, forwarded);
+    const headers = forwardedHeaders(
+      request.headers,
+      forwarded,
+      forwarded === browserHeader ? isHighEntropyClientHint : undefined,
+    );
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
     // A handler can pin the Origin; Adyen checks the Origin a client key is
     // allowed for, and CDP can omit it.
@@ -1728,8 +1751,12 @@ class PaymentInterceptor {
         headers.origin === undefined &&
         Object.keys(headers).length >= MAX_FORWARDED_HEADERS
       ) {
-        // Cookies are optional; preserve every non-cookie merchant header.
-        delete headers.cookie;
+        // High-entropy hints, then cookies, are optional; preserve every
+        // other merchant header.
+        const hint = Object.keys(headers).filter(isHighEntropyClientHint).pop();
+        if (hint !== undefined && forwarded === browserHeader)
+          delete headers[hint];
+        else delete headers.cookie;
         if (Object.keys(headers).length >= MAX_FORWARDED_HEADERS) {
           return { action: "fail", reason: "headers_unrelayable" };
         }
@@ -1762,6 +1789,7 @@ class PaymentInterceptor {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
       keys.add(idempotencyKey);
+      if (placeOrderLock !== undefined) keys.add(placeOrderLock);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (
@@ -3746,9 +3774,13 @@ const FRAME_HTML_SCRIPT = `document.documentElement ? document.documentElement.i
  * Key-like strings from the frame's globals, one per line, for
  * extractNeweggPublicKeyPem to validate. Reads only own enumerable data
  * properties: a getter or method could run page code or change page state.
+ * Never enters another window (a child frame is a different page). `budget`
+ * counts only strings and objects inspected, so built-ins, handlers and
+ * functions can't exhaust it before page globals; `steps` bounds the walk.
  */
 const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
   let budget = 500;
+  let steps = 50000;
   let size = 0;
   const found = [];
   const seen = new Set();
@@ -3756,6 +3788,16 @@ const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
     if (size + text.length > ${NEWEGG_KEY_SOURCE_MAX}) return;
     size += text.length + 1;
     found.push(text);
+  };
+  // Read through the descriptor: value.window could run a page getter.
+  // A window's own "window" is an accessor; a cross-origin one's too.
+  const isWindow = (value) => {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(value, "window");
+      return !!desc && (!!desc.get || desc.value === value);
+    } catch {
+      return true;
+    }
   };
   const scan = (owner, depth) => {
     let names;
@@ -3765,7 +3807,7 @@ const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
       return;
     }
     for (const name of names) {
-      if (--budget < 0) return;
+      if (budget <= 0 || --steps < 0) return;
       let desc;
       try {
         desc = Object.getOwnPropertyDescriptor(owner, name);
@@ -3775,12 +3817,20 @@ const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
       if (!desc || !("value" in desc)) continue;
       const value = desc.value;
       if (typeof value === "string") {
+        budget--;
         if (value.includes("-----BEGIN PUBLIC KEY-----")) keep(JSON.stringify(value));
         else if (/^(public)?key$/i.test(name) && value.length >= 48)
           keep('"Key":' + JSON.stringify(value));
-      } else if (value && typeof value === "object" && !seen.has(value)) {
+      } else if (
+        value &&
+        typeof value === "object" &&
+        depth < 2 &&
+        !seen.has(value) &&
+        !isWindow(value)
+      ) {
         seen.add(value);
-        if (depth < 2) scan(value, depth + 1);
+        budget--;
+        scan(value, depth + 1);
       }
     }
   };
@@ -3788,21 +3838,16 @@ const WINDOW_PUBLIC_KEY_SCRIPT = String.raw`(() => {
   return found.join("\n");
 })()`;
 
-function resourceTreeFrameUrl(
+function resourceTreeFrame(
   tree: unknown,
   frameId: string,
-): string | undefined {
+): Record<string, unknown> | undefined {
   if (!isRecord(tree)) return undefined;
-  if (
-    isRecord(tree.frame) &&
-    tree.frame.id === frameId &&
-    typeof tree.frame.url === "string"
-  )
-    return tree.frame.url;
+  if (isRecord(tree.frame) && tree.frame.id === frameId) return tree;
   if (!Array.isArray(tree.childFrames)) return undefined;
   for (const child of tree.childFrames) {
-    const url = resourceTreeFrameUrl(child, frameId);
-    if (url) return url;
+    const found = resourceTreeFrame(child, frameId);
+    if (found) return found;
   }
   return undefined;
 }
@@ -3891,6 +3936,14 @@ const adyenHeader = (key: string) =>
   key === "accept" || key === "content-type" || key === "origin";
 const browserHeader = (key: string) =>
   !UNFORWARDED_HEADERS.has(key) && !key.startsWith(":");
+const LOW_ENTROPY_CLIENT_HINTS = new Set([
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
+]);
+/** Extra client hints a browser adds on request; dropped first at the header cap. */
+const isHighEntropyClientHint = (key: string) =>
+  key.startsWith("sec-ch-") && !LOW_ENTROPY_CLIENT_HINTS.has(key);
 const genericHeader = (key: string) =>
   browserHeader(key) &&
   !key.startsWith("sec-fetch-") &&
@@ -3931,17 +3984,20 @@ function isAdyenCheckoutDestination(url: string, clientKey: string): boolean {
  * can't take every non-cookie header that should go: past its limits, a header
  * would be dropped, and the merchant could refuse the changed request after the card
  * was sent. Which header matters (a CSRF token, an authorization) can't be
- * told from its name, so none is chosen.
+ * told from its name, so none is chosen. The cookie and `optional` headers
+ * fill whatever room is left, in that order.
  */
 function forwardedHeaders(
   raw: unknown,
   forwarded: (key: string) => boolean,
+  optional?: (key: string) => boolean,
 ): Record<string, string> | undefined {
   // No prototype: a header named `__proto__` is kept, and one named
   // `constructor` counts toward the limit like any other.
   const out: Record<string, string> = Object.create(null);
   let unrelayable = false;
   let cookie: string | undefined;
+  const optionals: [string, string][] = [];
   const entries: [string, string][] = [];
   if (Array.isArray(raw)) {
     for (const entry of raw) {
@@ -3988,6 +4044,10 @@ function forwardedHeaders(
       cookie = value;
       return;
     }
+    if (optional?.(key)) {
+      optionals.push([key, value]);
+      return;
+    }
     if (
       key.length > MAX_HEADER_NAME_LENGTH ||
       value.length > MAX_HEADER_VALUE_LENGTH ||
@@ -4000,6 +4060,17 @@ function forwardedHeaders(
   };
   for (const [name, value] of entries) take(name, value);
   if (unrelayable) return undefined;
+  const addOptionals = () => {
+    for (const [key, value] of optionals) {
+      if (Object.keys(out).length >= MAX_FORWARDED_HEADERS) break;
+      if (
+        key.length <= MAX_HEADER_NAME_LENGTH &&
+        value.length <= MAX_HEADER_VALUE_LENGTH
+      )
+        out[key] = value;
+    }
+    return out;
+  };
   if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie
@@ -4014,11 +4085,11 @@ function forwardedHeaders(
           );
         })
         .join("; ");
-      if (!cookie) return out;
+      if (!cookie) return addOptionals();
     }
     if (cookie.length <= MAX_HEADER_VALUE_LENGTH) out.cookie = cookie;
   }
-  return out;
+  return addOptionals();
 }
 
 function parseAttachedTarget(value: unknown):

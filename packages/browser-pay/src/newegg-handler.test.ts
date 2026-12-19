@@ -231,6 +231,29 @@ describe("extractNeweggPublicKeyPem", () => {
       extractNeweggPublicKeyPem(JSON.stringify({ bogusPem, ecPem })),
     ).toBeUndefined();
   });
+  it("refuses two distinct valid RSA keys but accepts repeated copies of one", () => {
+    const otherPem = createPublicKey({
+      key: {
+        kty: "RSA",
+        n: Buffer.from([0xc1, ...Array(30).fill(0xab), 0x01]).toString(
+          "base64url",
+        ),
+        e: "AQAB",
+      },
+      format: "jwk",
+    })
+      .export({ type: "spki", format: "pem" })
+      .toString()
+      .trim();
+    expect(
+      extractNeweggPublicKeyPem(realPem + "\n" + otherPem),
+    ).toBeUndefined();
+    expect(
+      extractNeweggPublicKeyPem(
+        realPem + "\n" + realPem + '\n{"Key":"' + sampleB64 + '"}',
+      ),
+    ).toBe(realPem);
+  });
   it("prefers a later valid PEM over an earlier unparseable one", () => {
     const bogusPem =
       "-----BEGIN PUBLIC KEY-----\n" +
