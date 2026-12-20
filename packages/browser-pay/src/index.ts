@@ -7,12 +7,19 @@ export type {
   InterceptorTarget,
 } from "./interceptor.js";
 
-export { httpPaymentRelay, reportOrder, RelayHttpError } from "./relay.js";
+export {
+  httpPaymentRelay,
+  reportOrder,
+  reportOutcome,
+  RelayHttpError,
+} from "./relay.js";
 export type {
   HttpRelayOptions,
   PaymentRelay,
   RelayCallOptions,
   OrderCharged,
+  ReportOutcomeOptions,
+  ReportOutcomeResult,
   ReportOrderOptions,
   ReportOrderResult,
 } from "./relay.js";

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "checkoutId": "checkout-7",
+  "revision": "r1",
+  "expiresAt": 2000000000000,
+  "merchantOrigin": "https://store.example",
+  "mode": "test",
+  "rules": [
+    {
+      "id": "example-vault/hosted/test/token",
+      "origin": "https://vault.example",
+      "path": "/v1/tokens",
+      "method": "POST",
+      "frame": "bound-child",
+      "capability": "json-fields-v1"
+    }
+  ]
+}

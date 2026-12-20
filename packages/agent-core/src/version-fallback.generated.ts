@@ -5,5 +5,5 @@
 // longer drift.
 export const VERSION_FALLBACK = {
   agent: "0.14.14",
-  tools: "0.50.0",
+  tools: "0.50.1",
 } as const;

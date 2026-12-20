@@ -1,5 +1,13 @@
 # @sapiom/cli
 
+## 22.0.2
+
+### Patch Changes
+
+- Updated dependencies [fcfdf9d]
+  - @sapiom/agent-core@0.17.0
+  - @sapiom/harness@0.23.2
+
 ## 22.0.1
 
 ### Patch Changes

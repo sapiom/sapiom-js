@@ -1,5 +1,20 @@
 # @sapiom/mcp
 
+## 0.21.0
+
+### Minor Changes
+
+- fcfdf9d: **Breaking change.** The local MCP server no longer offers `sapiom_send_feedback`.
+  Remove calls to this tool from your agent instructions. If you use `@sapiom/agent-core`,
+  remove `sendFeedback`, `SendFeedbackOptions`, and `SendFeedbackResult` from your imports and code.
+  The Studio prompt no longer asks agents to send product feedback.
+
+### Patch Changes
+
+- 704c919: The `templateId` description of `sapiom_dev_agents_clone` now gives a template that is in the gallery (`research-to-microsite`) as its example.
+- Updated dependencies [fcfdf9d]
+  - @sapiom/agent-core@0.17.0
+
 ## 0.20.6
 
 ### Patch Changes

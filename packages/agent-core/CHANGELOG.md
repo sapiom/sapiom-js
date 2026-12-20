@@ -1,5 +1,19 @@
 # @sapiom/orchestration-core
 
+## 0.17.0
+
+### Minor Changes
+
+- fcfdf9d: **Breaking change.** The local MCP server no longer offers `sapiom_send_feedback`.
+  Remove calls to this tool from your agent instructions. If you use `@sapiom/agent-core`,
+  remove `sendFeedback`, `SendFeedbackOptions`, and `SendFeedbackResult` from your imports and code.
+  The Studio prompt no longer asks agents to send product feedback.
+
+### Patch Changes
+
+- Updated dependencies [662da7b]
+  - @sapiom/tools@0.50.1
+
 ## 0.16.4
 
 ### Patch Changes
