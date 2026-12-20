@@ -454,3 +454,43 @@ describe("clearCredentials", () => {
     expect(fs.writeFile).not.toHaveBeenCalled();
   });
 });
+
+describe("a store written only by the CLI (no `environments` map)", () => {
+  const cliStore = { profiles: { default: { apiKey: "sk-cli" } } };
+
+  beforeEach(() => {
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(cliStore));
+  });
+
+  it("resolves the built-in preset instead of throwing", async () => {
+    const env = await resolveEnvironment();
+    expect(env.name).toBe("production");
+    expect(env.credentials).toBeNull();
+  });
+
+  it("reads no credential without throwing", async () => {
+    await expect(readCredentialsOrThrow("production")).resolves.toBeNull();
+  });
+
+  it("writes the environment and keeps the CLI's profiles", async () => {
+    await writeCredentials(
+      "production",
+      "https://app.sapiom.ai",
+      "https://api.sapiom.ai",
+      sampleCredentials,
+    );
+
+    const written = JSON.parse(
+      vi.mocked(fs.writeFile).mock.calls[0][1] as string,
+    );
+    expect(written.profiles).toEqual(cliStore.profiles);
+    expect(written.environments.production.credentials).toEqual(
+      sampleCredentials,
+    );
+  });
+
+  it("clears nothing without throwing", async () => {
+    await expect(clearCredentials("production")).resolves.toBeUndefined();
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+});

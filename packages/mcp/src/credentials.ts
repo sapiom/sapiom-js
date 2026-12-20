@@ -176,7 +176,7 @@ export async function resolveEnvironment(
   );
 
   // A matching environment in the file always wins.
-  const envConfig = file?.environments[name];
+  const envConfig = file?.environments?.[name];
   if (envConfig) {
     return {
       name,
@@ -243,7 +243,7 @@ export async function readCredentialsOrThrow(
   envName: string,
 ): Promise<CredentialEntry | null> {
   const file = await readCredentialsFileOrThrow();
-  const entry = file?.environments[envName]?.credentials;
+  const entry = file?.environments?.[envName]?.credentials;
   return entry ? apiKeyCredentials(entry) : null;
 }
 
@@ -258,6 +258,8 @@ export async function writeCredentials(
     environments: {},
   };
 
+  // The CLI shares this file and writes only `profiles`, so the map can be absent.
+  existing.environments ??= {};
   existing.currentEnvironment = envName;
   existing.environments[envName] = {
     ...existing.environments[envName],
@@ -271,7 +273,7 @@ export async function writeCredentials(
 
 export async function clearCredentials(envName: string): Promise<void> {
   const existing = await readCredentialsFile();
-  if (!existing?.environments[envName]?.credentials) return;
+  if (!existing?.environments?.[envName]?.credentials) return;
 
   delete existing.environments[envName].credentials;
 
