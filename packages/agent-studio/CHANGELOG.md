@@ -1,5 +1,12 @@
 # @sapiom/agent-studio
 
+## 0.1.42
+
+### Patch Changes
+
+- Updated dependencies [fcfdf9d]
+  - @sapiom/harness@0.23.2
+
 ## 0.1.41
 
 ### Patch Changes

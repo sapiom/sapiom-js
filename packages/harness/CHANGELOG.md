@@ -1,5 +1,18 @@
 # @sapiom/harness
 
+## 0.23.2
+
+### Patch Changes
+
+- fcfdf9d: **Breaking change.** The local MCP server no longer offers `sapiom_send_feedback`.
+  Remove calls to this tool from your agent instructions. If you use `@sapiom/agent-core`,
+  remove `sendFeedback`, `SendFeedbackOptions`, and `SendFeedbackResult` from your imports and code.
+  The Studio prompt no longer asks agents to send product feedback.
+- Updated dependencies [704c919]
+- Updated dependencies [fcfdf9d]
+  - @sapiom/mcp@0.21.0
+  - @sapiom/agent-core@0.17.0
+
 ## 0.23.1
 
 ### Patch Changes
