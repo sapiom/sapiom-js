@@ -31,6 +31,7 @@ test("npm start completes without the global crypto, as on Node 18", async () =>
   try {
     const { stdout } = await promisify(execFile)("npm", ["start"], {
       cwd: new URL(".", import.meta.url),
+      shell: process.platform === "win32",
       timeout: 60_000,
       env: {
         // Drops any LangSmith setting from the caller's shell, then turns
