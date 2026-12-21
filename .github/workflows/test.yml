@@ -61,9 +61,9 @@ jobs:
       - name: Test
         run: pnpm test
 
-  agent-map-node18:
+  node18:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -73,10 +73,20 @@ jobs:
         with:
           node-version: "18.x"
           cache: "pnpm"
-      - run: pnpm install --frozen-lockfile --filter "@sapiom/mcp..."
-      - run: pnpm --filter "@sapiom/mcp..." build
-      # Vitest 4 needs Node 20+, so agent-map's unit suite runs in the matrix
-      # above; this job proves the packed packages still work on Node 18.
+      - name: Select packages that declare Node 18
+        id: select
+        run: |
+          pkgs=$(node scripts/node18-packages.mjs)
+          echo "$pkgs"
+          echo "with-deps=$(printf -- '--filter %s... ' $pkgs)" >> "$GITHUB_OUTPUT"
+          echo "only=$(printf -- '--filter %s ' $pkgs)" >> "$GITHUB_OUTPUT"
+      - env:
+          WITH_DEPS: ${{ steps.select.outputs.with-deps }}
+          ONLY: ${{ steps.select.outputs.only }}
+        run: |
+          pnpm install --frozen-lockfile $WITH_DEPS
+          pnpm $WITH_DEPS build
+          pnpm $ONLY test
       - run: pnpm --filter @sapiom/agent-map test:package
       - run: pnpm --filter @sapiom/mcp test:capabilities
       - run: pnpm --filter @sapiom/mcp test:package

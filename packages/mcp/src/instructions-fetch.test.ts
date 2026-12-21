@@ -298,7 +298,7 @@ describe("resolveInstructions", () => {
   });
 
   it("falls through to the bundled snapshot when the request times out", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mockFetch(
       (_url: unknown, opts?: unknown) =>
         new Promise((_resolve, reject) => {

@@ -117,6 +117,7 @@ describe("httpPaymentRelay", () => {
       expect(JSON.parse(seen.body ?? "")).toEqual(REQUEST);
       expect(JSON.parse(seen.body ?? "")).not.toHaveProperty("transactionId");
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -158,6 +159,7 @@ describe("httpPaymentRelay", () => {
       expect(seen.url).toBe("/v1/transactions/tx_fixture_adyen/payment/relay");
       expect(JSON.parse(seen.body ?? "")).toEqual(adyen);
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -197,6 +199,7 @@ describe("httpPaymentRelay", () => {
         outcome: "unknown",
       });
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -260,6 +263,7 @@ describe("httpPaymentRelay", () => {
         await expect(relay.relay(REQUEST)).resolves.toStrictEqual(entry.seen);
       }
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -297,6 +301,7 @@ describe("httpPaymentRelay", () => {
         await expect(relay.relay(REQUEST)).resolves.toStrictEqual(entry.seen);
       }
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -325,6 +330,7 @@ describe("httpPaymentRelay", () => {
         pageUrl,
       });
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -368,6 +374,7 @@ describe("httpPaymentRelay", () => {
         );
       }
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -429,6 +436,7 @@ describe("httpPaymentRelay", () => {
         "Payment relay failed (HTTP 500)",
       );
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -448,6 +456,7 @@ describe("httpPaymentRelay", () => {
         "Payment relay refused a redirect",
       );
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });
@@ -492,6 +501,7 @@ describe("httpPaymentRelay", () => {
         );
       }
     } finally {
+      server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     }
   });

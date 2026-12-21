@@ -84,7 +84,7 @@ describe("fetchServedContent", () => {
   });
 
   it("is null when the request times out", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mockFetch(
       (_url, opts) =>
         new Promise((_resolve, reject) => {

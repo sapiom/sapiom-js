@@ -15,9 +15,11 @@ const DEAF = Symbol("deaf");
 /** Answers after `after` milliseconds, or fails with an abort error if aborted first. */
 interface Delayed {
   after: number;
-  response: Response;
+  response: Respond;
 }
-type FixtureResponse = Response | typeof HANG | typeof DEAF | Delayed;
+/** Builds a fresh response per request: a clone's body is not microtask-readable on Node 18. */
+type Respond = () => Response;
+type FixtureResponse = Respond | typeof HANG | typeof DEAF | Delayed;
 
 const createPath = "/v1/capabilities/browser.session.create";
 const SESSIONS_HOST = "sessions.fixture.test";
@@ -27,15 +29,17 @@ const closePath = (sessionId: string) =>
   `/v1/browser/sessions/${encodeURIComponent(sessionId)}`;
 
 /** The router's open answers with the session itself, not a `{ data }` envelope. */
-const opened = (data: unknown) =>
+const opened = (data: unknown) => () =>
   new Response(JSON.stringify(data), { status: 201 });
-const success = (data: unknown) =>
+const success = (data: unknown) => () =>
   new Response(JSON.stringify({ data }), { status: 200 });
-const failure = (status: number, body: Record<string, unknown> = {}) =>
-  new Response(
-    JSON.stringify({ statusCode: status, requestId: "request-1", ...body }),
-    { status },
-  );
+const failure =
+  (status: number, body: Record<string, unknown> = {}) =>
+  () =>
+    new Response(
+      JSON.stringify({ statusCode: status, requestId: "request-1", ...body }),
+      { status },
+    );
 
 function fixture(routes: Record<string, FixtureResponse[]>) {
   const queues = Object.fromEntries(
@@ -76,32 +80,25 @@ function fixture(routes: Record<string, FixtureResponse[]>) {
       const queue = queues[key];
       // The second browser host never saw a creation key unless a test says so.
       if (!queue?.length && host === SESSIONS_HOST)
-        return failure(404, { code: "not_found" });
+        return failure(404, { code: "not_found" })();
       if (!queue?.length) throw new Error(`Unexpected request: ${key}`);
       const response = queue.length === 1 ? queue[0] : queue.shift()!;
       if (response === DEAF) return new Promise<Response>(() => undefined);
-      if (response === HANG || !(response instanceof Response)) {
-        return new Promise<Response>((resolve, reject) => {
-          const signal = init?.signal;
-          const timer =
-            response === HANG
-              ? undefined
-              : setTimeout(
-                  () => resolve(response.response.clone()),
-                  response.after,
-                );
-          if (!signal) return;
-          const abort = () => {
-            clearTimeout(timer);
-            reject(
-              new DOMException("The operation was aborted.", "AbortError"),
-            );
-          };
-          if (signal.aborted) abort();
-          else signal.addEventListener("abort", abort, { once: true });
-        });
-      }
-      return response.clone();
+      if (typeof response === "function") return response();
+      return new Promise<Response>((resolve, reject) => {
+        const signal = init?.signal;
+        const timer =
+          response === HANG
+            ? undefined
+            : setTimeout(() => resolve(response.response()), response.after);
+        if (!signal) return;
+        const abort = () => {
+          clearTimeout(timer);
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        };
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      });
     },
   );
   const transport = new Transport({ apiKey: "test-key", fetch });

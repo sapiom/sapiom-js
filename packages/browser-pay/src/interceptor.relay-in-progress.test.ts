@@ -242,7 +242,11 @@ function startRelay(script: RelayResponse[] = [IN_PROGRESS, RELAYED]): Promise<{
       resolve({
         origin: `http://127.0.0.1:${address.port}`,
         posts,
-        close: () => new Promise((done) => server.close(() => done())),
+        close: () =>
+          new Promise((done) => {
+            server.closeAllConnections();
+            server.close(() => done());
+          }),
       });
     });
   });
