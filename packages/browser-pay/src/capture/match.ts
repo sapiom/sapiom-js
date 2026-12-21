@@ -28,7 +28,7 @@ function exact(value: Record<string, unknown>, fields: string[]): boolean {
   );
 }
 
-function origin(value: unknown): value is string {
+export function isCaptureOrigin(value: unknown): value is string {
   if (typeof value !== "string" || value.length > 261) return false;
   try {
     const url = new URL(value);
@@ -80,7 +80,7 @@ function validEnvelope(
     typeof plan.revision !== "string" ||
     !id.test(plan.revision) ||
     plan.revision !== scope.revision ||
-    !origin(plan.merchantOrigin) ||
+    !isCaptureOrigin(plan.merchantOrigin) ||
     plan.merchantOrigin !== scope.merchantOrigin ||
     !Number.isSafeInteger(now) ||
     typeof plan.expiresAt !== "number" ||
@@ -116,7 +116,7 @@ export function observeCapture(
     rule.frame !== "bound-child" ||
     rule.method !== "POST" ||
     rule.capability !== "json-fields-v1" ||
-    !origin(rule.origin) ||
+    !isCaptureOrigin(rule.origin) ||
     typeof rule.path !== "string" ||
     !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(rule.path)
   )
@@ -187,7 +187,7 @@ function parseTokenRule(
     id.length > 128 ||
     !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*\/(test|live)\/token$/.test(id) ||
     !id.endsWith(`/${environment}/token`) ||
-    !origin(value.origin) ||
+    !isCaptureOrigin(value.origin) ||
     value.origin.length > 256 ||
     typeof path !== "string" ||
     path.length > 256 ||
@@ -237,7 +237,6 @@ export function parsePurchaseRules(
       (typeof savedPsp !== "string" || savedPsp.length > 64)) ||
     data.injectionRef !== scope.revision ||
     !validEnvelope(plan, scope, now, 2) ||
-    plan.expiresAt > now + 300_000 ||
     !plan.rules.length ||
     plan.rules.length > 8
   )
@@ -262,7 +261,8 @@ export function parsePurchaseRules(
   );
   return {
     merchantOrigin: plan.merchantOrigin,
-    expiresAt: plan.expiresAt,
+    // A server clock ahead of ours must not invalidate an otherwise fresh plan.
+    expiresAt: Math.min(plan.expiresAt, now + 300_000),
     rules,
   };
 }

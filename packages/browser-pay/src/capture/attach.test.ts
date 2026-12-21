@@ -28,6 +28,14 @@ it("orders the published selectors by hint without removing the other candidate"
   expect(scan("old")).toEqual(["cardconnect", "clover"]);
 });
 
+it("caps the local lifetime at five minutes without rejecting a fast server clock", () => {
+  const ahead = envelope({ ...fixture, expiresAt: now + 300_001 });
+  expect(parsePurchaseRules(ahead, scope, now)?.expiresAt).toBe(now + 300_000);
+  expect(parsePurchaseRules(envelope(fixture), scope, now)?.expiresAt).toBe(
+    fixture.expiresAt,
+  );
+});
+
 it.each([
   { version: 1 },
   { checkoutId: fixture.revision },
@@ -35,7 +43,6 @@ it.each([
   { merchantOrigin: "https://other.example" },
   { mode: "live" },
   { expiresAt: now },
-  { expiresAt: now + 300001 },
   { rules: [] },
   { rules: [card, card] },
   { rules: [card, { ...clover, origin: card.origin, path: card.path }] },
@@ -146,3 +153,39 @@ it("aborts a stalled lookup after one second even if transport ignores cancellat
     jest.useRealTimers();
   }
 });
+
+it.each([
+  ["origin", "rules.pageOrigin must be an exact HTTPS origin"],
+  ["mode", "rules.mode must be test or live"],
+  ["managed", "rules and capture cannot be combined"],
+  ["relay", "rules require a relay with captureRules"],
+] as const)(
+  "reports a rules %s configuration error before any lookup",
+  async (failure, message) => {
+    const fetchImpl = jest.fn(async () => new Response(null, { status: 404 }));
+    const relay = httpPaymentRelay({
+      baseUrl: "https://api.sapiom.test",
+      transactionId: fixture.checkoutId,
+      apiKey: "sk_test_fixture",
+      fetchImpl,
+    });
+    const rules = { pageOrigin: fixture.merchantOrigin, mode: "test" as const };
+    if (failure === "origin") rules.pageOrigin += "/";
+    if (failure === "mode") Object.assign(rules, { mode: "unknown" });
+    await expect(
+      attachInterceptor("ws://127.0.0.1:1", {
+        placeholder: {
+          number: "4242424242424242",
+          injectionRef: fixture.revision,
+        },
+        relay: failure === "relay" ? { relay: relay.relay } : relay,
+        rules,
+        capture:
+          failure === "managed"
+            ? { ...scope, mode: "test", plan: fixture }
+            : undefined,
+      }),
+    ).rejects.toThrow(message);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  },
+);

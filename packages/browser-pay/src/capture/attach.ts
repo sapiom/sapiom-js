@@ -9,17 +9,7 @@ export async function loadRules(options: AttachOptions) {
   const { rules, relay, placeholder, processorProfiles } = options;
   const controller = new AbortController();
   try {
-    if (
-      !rules ||
-      options.capture !== undefined ||
-      !relay.captureRules ||
-      (rules.mode !== "test" && rules.mode !== "live") ||
-      typeof rules.pageOrigin !== "string" ||
-      rules.pageOrigin.length > 200 ||
-      new URL(rules.pageOrigin).origin !== rules.pageOrigin ||
-      !rules.pageOrigin.startsWith("https://")
-    )
-      throw new Error();
+    if (!rules || !relay.captureRules) throw new Error();
     const revision = placeholder.injectionRef;
     const payload = {
       injectionRef: revision,

@@ -35,6 +35,7 @@ import {
   readAttachedSessionId,
 } from "./paused-request.js";
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
+import { isCaptureOrigin } from "./capture/match.js";
 import { RULES_UNAVAILABLE } from "./capture/response.js";
 import { loadRules, type EnrolledRules } from "./capture/attach.js";
 import { heldRule, type CheckoutCapture } from "./capture/held.js";
@@ -91,7 +92,10 @@ import {
 export interface AttachOptions {
   /** Restrict held requests to one server-bound, same-origin test checkout. */
   capture?: CheckoutCapture;
-  /** Enroll this purchase in v2 recognition. Supply the bound store origin and purchase mode before card entry. */
+  /**
+   * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
+   * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
+   */
   rules?: { pageOrigin: string; mode: ProcessorEnvironment };
   /** Restrict processor/environment pairs. Omission enables only backend-selected rules on enrolled purchases. An empty list permits none. */
   processorProfiles?: readonly ProcessorProfileSelection[];
@@ -2246,6 +2250,17 @@ function assertAttachOptions(options: AttachOptions): void {
     );
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
+  }
+  const { rules } = options;
+  if (rules !== undefined) {
+    if (options.capture !== undefined)
+      throw new Error("rules and capture cannot be combined");
+    if (typeof options.relay.captureRules !== "function")
+      throw new Error("rules require a relay with captureRules");
+    if (!isCaptureOrigin(rules?.pageOrigin) || rules.pageOrigin.length > 200)
+      throw new Error("rules.pageOrigin must be an exact HTTPS origin");
+    if (rules.mode !== "test" && rules.mode !== "live")
+      throw new Error("rules.mode must be test or live");
   }
   assertPositiveDuration("timeoutMs", options.timeoutMs);
   assertPositiveDuration("attemptTimeoutMs", options.attemptTimeoutMs);
