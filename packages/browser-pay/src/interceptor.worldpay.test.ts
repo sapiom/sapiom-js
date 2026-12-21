@@ -23,7 +23,7 @@ const response: RelayResponse = {
     body: 'JS1_2({"response":"870","paypageRegistrationId":"tok_fixture"});',
   },
 };
-function url(seed = 1) {
+function url(seed = 1, bytes = 256) {
   const value = new URL(
     "https://request.eprotect.vantivcnp.com/eProtect/paypage",
   );
@@ -32,7 +32,7 @@ function url(seed = 1) {
     reportGroup: "fixture",
     id: "id-1",
     orderId: "order-1",
-    encryptedAccount: Buffer.alloc(256, seed).toString("base64"),
+    encryptedAccount: Buffer.alloc(bytes, seed).toString("base64"),
     encryptedCvv: Buffer.alloc(256, seed + 1).toString("base64"),
     publicKeyId: "key-fixture",
     pciNonSensitive: "false",
@@ -511,6 +511,12 @@ describe("Worldpay eProtect held Script requests", () => {
     ]);
   });
 
+  it("relays a ciphertext eProtect wrote a byte short", async () => {
+    await arm();
+    pause("short", url(1, 255));
+    await settled("short", "Fetch.fulfillRequest");
+    expect(calls).toHaveLength(1);
+  });
   it("relays a recognized request when the app passes no processor list", async () => {
     await arm("default");
     pause("default");

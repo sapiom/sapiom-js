@@ -158,11 +158,13 @@ const NAMES = new Set([
   "_",
 ]);
 
+// eProtect-api3.js writes the RSA result as a minimal hex number, so leading
+// zero bytes drop; the relay checks the exact key length.
 function ciphertext(value: string | null): boolean {
   if (!value || !/^[A-Za-z0-9+/]+={0,2}$/.test(value)) return false;
   const bytes = Buffer.from(value, "base64");
   return (
-    bytes.length >= 256 &&
+    bytes.length >= 253 &&
     bytes.length <= 1024 &&
     bytes.toString("base64") === value
   );
