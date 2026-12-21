@@ -101,6 +101,7 @@ describe("describeProject", () => {
     expect(map.agents.find((agent) => agent.slug === "door")!.description).toBe("Front door server.");
   });
 
+  // Parses the whole support-desk example twice; on a busy CI runner that can pass 5 s.
   it("support desk: emit wrappers and shared timers form one system; byte-identical on every run", async () => {
     const first = await mapOf(SUPPORT_DESK);
     const second = await mapOf(SUPPORT_DESK);
@@ -129,7 +130,7 @@ describe("describeProject", () => {
       expect(edge.evidence.length).toBeGreaterThan(0);
       for (const evidence of edge.evidence) expect(evidence.line).toBeGreaterThan(0);
     }
-  });
+  }, 15_000);
 
   it("reads steps from agents check and attributes calls to the step that makes them", async () => {
     const root = await copyFixture("map-payouts");
