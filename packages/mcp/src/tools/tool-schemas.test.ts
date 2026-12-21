@@ -14,7 +14,6 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import type { ResolvedEnvironment } from "../credentials.js";
 import { register as registerAgents } from "./agents.js";
-import { register as registerFeedback } from "./feedback.js";
 import { register as registerSandbox } from "./sandbox.js";
 
 // Signed out: a tool that passes argument validation answers NOT_AUTHENTICATED.
@@ -39,7 +38,6 @@ afterEach(() => {
 async function connect(): Promise<Client> {
   const server = new McpServer({ name: "sapiom-dev", version: "0.0.0" });
   registerSandbox(server, env);
-  registerFeedback(server, env);
   registerAgents(server, env);
   const client = new Client({ name: "test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] =
@@ -88,12 +86,6 @@ describe("tool input schemas over tools/list", () => {
       type: "object",
       additionalProperties: { type: "string" },
     });
-
-    const feedback = tools.find(
-      (tool) => tool.name === "sapiom_send_feedback",
-    )!;
-    expect(feedback.inputSchema.type).toBe("object");
-    expect(feedback.inputSchema.required).toEqual(["message"]);
   });
 
   it("answers an argument of the wrong type with an error result", async () => {
