@@ -176,6 +176,9 @@ the relay slug `linear`), and the Slack bot is in the triage channel and every c
    pnpm test && pnpm typecheck       # offline: pg-mem stands in for Postgres, no network
    ```
 
+   The tests need Node.js 20 or later, as Vitest 4 does: on Node 18, pnpm installs Vite 8, which
+   fails at startup.
+
    Expected: every test passes and typecheck prints nothing. The deploy tool needs the project in
    a git repository with at least one commit; a clone is one. If you copied the folder elsewhere,
    run `git init && git add -A && git commit -m init` there.
