@@ -113,7 +113,7 @@ export function legacyTokenizer(
   frame: TokenRule["frame"],
   path: string,
   origins: Record<"test" | "live", string>,
-): PspHandler {
+): PspHandler & { destinations: readonly string[] } {
   const handlers = (["test", "live"] as const).map((environment) =>
     tokenHandler(
       { profileId, frame, path, environment, origin: origins[environment] },
@@ -122,6 +122,7 @@ export function legacyTokenizer(
   );
   return {
     profileId,
+    destinations: Object.values(origins).map((origin) => origin + path),
     async recognise(request, ports) {
       return (
         (await handlers[0].recognise(request, ports)) ??

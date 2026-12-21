@@ -71,7 +71,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { isTokenizerPost, recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -95,6 +95,7 @@ export interface AttachOptions {
   /**
    * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
+   * Wait for attach to resolve before submitting payment. Relay attempts during enrollment fail closed.
    */
   rules?: { pageOrigin: string; mode: ProcessorEnvironment };
   /** Restrict processor/environment pairs. Omission enables only backend-selected rules on enrolled purchases. An empty list permits none. */
@@ -1346,6 +1347,14 @@ class PaymentInterceptor {
       !this.processorSelected(handler.profileId, handler.recognised.environment)
     )
       return { action: "fail", reason: "unsupported_encrypted_checkout" };
+    if (
+      this.enrolled &&
+      handler.kind === "none" &&
+      !adyen &&
+      !redirectWatch &&
+      isTokenizerPost(request.method, request.url)
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" &&
@@ -1869,6 +1878,10 @@ class PaymentInterceptor {
     entry: Inflight,
     captureRuleId?: string,
   ): Promise<Decision> {
+    // During enrollment start can still reject without returning a handle. Aborting
+    // a transfer at that point would be too late to retract its first POST.
+    if (this.enrolled && this.buffering)
+      return { action: "fail", reason: "destination_not_allowed" };
     const { idempotencyKey } = relayRequest;
     const flight = this.transfers.acquire(
       relayRequest,

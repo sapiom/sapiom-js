@@ -256,3 +256,123 @@ it.each([false, true])(
     }
   },
 );
+
+// PR #1410: neither a missing rule nor an unfinished attach permits a payment.
+it.each(["omitted Clover", "expired startup"])(
+  "keeps a held tokenizer POST out of the relay: %s",
+  async (scenario) => {
+    const starting = scenario === "expired startup";
+    const pageOrigin = fixture.merchantOrigin;
+    const plan = {
+      ...fixture,
+      expiresAt: Date.now() + 60_000,
+      rules: starting ? fixture.rules : [card],
+    };
+    let finishDiscovery!: () => void;
+    const discovery = new Promise<void>((resolve) => {
+      finishDiscovery = resolve;
+    });
+    const stub = await startCdpStub(async ({ method, params }) => {
+      if (method === "Target.getTargets") {
+        if (starting) await discovery;
+        return { targetInfos: [] };
+      }
+      if (method === "Page.getFrameTree")
+        return {
+          frameTree: {
+            frame: { id: "page" },
+            childFrames: [{ frame: { id: "widget", securityOrigin: widget } }],
+          },
+        };
+      if (
+        method === "Runtime.evaluate" &&
+        params.expression === "location.origin"
+      )
+        return { result: { value: pageOrigin } };
+    });
+    const relay = jest.fn(async () => ({ outcome: "unknown" as const }));
+    const pending = attachInterceptor(stub.url, {
+      placeholder,
+      rules: { pageOrigin, mode: "test" },
+      processorProfiles: starting
+        ? undefined
+        : [{ profileId: "cardconnect", environment: "test" }],
+      relay: {
+        relay,
+        captureRules: async () => ({
+          transactionId: fixture.checkoutId,
+          text: JSON.stringify({
+            data: { injectionRef: fixture.revision, plan },
+          }),
+        }),
+      },
+    });
+    const clock = jest.spyOn(Date, "now");
+    try {
+      await waitFor(
+        () => stub.commands.some((c) => c.method === "Target.getTargets"),
+        "discovery",
+      );
+      if (!starting) await pending;
+      stub.emit({
+        method: "Target.attachedToTarget",
+        params: {
+          sessionId: "tab",
+          waitingForDebugger: true,
+          targetInfo: { targetId: "page", type: "page", url: pageOrigin },
+        },
+      });
+      await waitFor(
+        () =>
+          stub.commands.some(
+            (c) => c.method === "Runtime.runIfWaitingForDebugger",
+          ),
+        "armed page",
+      );
+      stub.emit({
+        method: "Fetch.requestPaused",
+        sessionId: "tab",
+        params: {
+          requestId: "payment",
+          frameId: "widget",
+          resourceType: "XHR",
+          request: {
+            url: clover.origin + clover.path,
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              apikey: "widget-key",
+            },
+            postData: JSON.stringify({
+              ...JSON.parse(tokens),
+              reference: placeholder.number,
+            }),
+          },
+        },
+      });
+      await waitFor(
+        () => stub.commands.some((c) => c.params.requestId === "payment"),
+        "payment settled",
+      );
+      if (starting) {
+        clock.mockReturnValue(plan.expiresAt);
+        finishDiscovery();
+        await expect(pending).rejects.toThrow(
+          "Browser Pay capture rules unavailable",
+        );
+      }
+      expect(relay).not.toHaveBeenCalled();
+      expect(
+        stub.commands.find((c) => c.params.requestId === "payment")?.method,
+      ).toBe("Fetch.failRequest");
+    } finally {
+      clock.mockRestore();
+      finishDiscovery();
+      await pending.then(
+        (handle) => handle.detach(),
+        () => undefined,
+      );
+      await stub.close();
+    }
+  },
+);

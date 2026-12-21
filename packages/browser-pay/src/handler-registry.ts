@@ -9,7 +9,19 @@ import type {
 } from "./psp-handler.js";
 
 export const UNMIGRATED_HANDLERS: readonly PspHandler[] = [wixHandler];
-// Only callers outside public enrollment use the released local selectors.
+// A released endpoint missing from a purchase plan must never become a generic payment.
+const tokenizerDestinations = new Set([
+  ...cardConnectHandler.destinations,
+  ...cloverHandler.destinations,
+]);
+export function isTokenizerPost(method: string, url: string): boolean {
+  return (
+    method.toUpperCase() === "POST" &&
+    tokenizerDestinations.has(url.split(/[?#]/, 1)[0])
+  );
+}
+
+// Only callers outside public enrollment can gain a match from local selectors.
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
