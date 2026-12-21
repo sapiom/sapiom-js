@@ -1542,8 +1542,8 @@ class PaymentInterceptor {
       keys.add(uncertaintyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
-    // A definite refusal sent nothing, so the same operation may be tried again.
-    if (decision.action === "fail" && !uncertain)
+    // A refusal sent nothing, so the same operation may be tried again.
+    if (decision.action === "refused")
       this.reservedOperations.delete(uncertaintyKey);
     if (
       handler.kind === "matched" &&
