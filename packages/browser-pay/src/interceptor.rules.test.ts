@@ -257,9 +257,9 @@ it.each([false, true])(
   },
 );
 
-// PR #1410: neither a missing rule nor an unfinished attach permits a payment.
-it.each(["omitted Clover", "expired startup"])(
-  "keeps a held tokenizer POST out of the relay: %s",
+// Neither a missing rule nor an unfinished attach permits a payment.
+it.each(["omitted: held", "omitted: encrypted", "expired startup"])(
+  "blocks direct and relayed tokenizer POSTs: %s",
   async (scenario) => {
     const starting = scenario === "expired startup";
     const pageOrigin = fixture.merchantOrigin;
@@ -343,10 +343,13 @@ it.each(["omitted Clover", "expired startup"])(
               "Content-Type": "application/json",
               apikey: "widget-key",
             },
-            postData: JSON.stringify({
-              ...JSON.parse(tokens),
-              reference: placeholder.number,
-            }),
+            postData:
+              scenario === "omitted: encrypted"
+                ? tokens
+                : JSON.stringify({
+                    ...JSON.parse(tokens),
+                    reference: placeholder.number,
+                  }),
           },
         },
       });
