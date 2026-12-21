@@ -8,10 +8,12 @@ import type {
   Recognised,
 } from "./psp-handler.js";
 
+export const UNMIGRATED_HANDLERS: readonly PspHandler[] = [wixHandler];
+// Only callers outside public enrollment use the released local selectors.
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
-  wixHandler,
+  ...UNMIGRATED_HANDLERS,
 ];
 export type HandlerMatch =
   | { kind: "none" }

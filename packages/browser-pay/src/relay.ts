@@ -1,3 +1,4 @@
+import { readRulesText } from "./capture/response.js";
 import { isRecord } from "./guards.js";
 import {
   prepareOrderScreenshot,
@@ -32,6 +33,16 @@ export interface RelayCallOptions {
 }
 
 export interface PaymentRelay {
+  /** One authenticated rules lookup, bound to the same purchase as relay. */
+  captureRules?(
+    request: {
+      injectionRef: string;
+      pageOrigin: string;
+      versions: number[];
+      capabilities: string[];
+    },
+    signal: AbortSignal,
+  ): Promise<{ transactionId: string; text: string }>;
   relay(
     request: RelayRequest,
     options?: RelayCallOptions,
@@ -223,7 +234,13 @@ async function postTransaction(
     throw new RelayHttpError(response.status);
   }
   try {
-    return { status: response.status, text: await response.text() };
+    return {
+      status: response.status,
+      text:
+        path === "payment/relay/rules"
+          ? await readRulesText(response)
+          : await response.text(),
+    };
   } catch (error) {
     throw transportError(error, signal);
   }
@@ -232,6 +249,15 @@ async function postTransaction(
 export function httpPaymentRelay(options: HttpRelayOptions): PaymentRelay {
   const config = requireHttpOptions(options);
   return {
+    async captureRules(request, signal) {
+      const { text } = await postTransaction(
+        config,
+        "payment/relay/rules",
+        request,
+        signal,
+      );
+      return { transactionId: config.transactionId, text };
+    },
     async relay(request, call) {
       const { status, text } = await postTransaction(
         config,

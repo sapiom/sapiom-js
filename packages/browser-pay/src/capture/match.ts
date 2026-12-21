@@ -1,3 +1,4 @@
+import type { ProcessorEnvironment } from "../psp-handler.js";
 import { isRecord } from "../guards.js";
 
 interface CheckoutScope {
@@ -47,14 +48,17 @@ function origin(value: unknown): value is string {
   }
 }
 
-// A candidate names a rule for comparison only. It confers no authority to send,
-// and a miss cannot override existing protections for a paused browser request.
-export function observeCapture(
+function validEnvelope(
   plan: unknown,
-  scope: CheckoutScope,
-  request: ObservedRequest,
+  scope: Omit<CheckoutScope, "boundFrameId">,
   now: number,
-): Observation {
+  version: 1 | 2,
+): plan is {
+  merchantOrigin: string;
+  mode: ProcessorEnvironment;
+  expiresAt: number;
+  rules: unknown[];
+} {
   const id = /^[a-zA-Z0-9_-]{1,128}$/;
   if (
     !isRecord(plan) ||
@@ -67,8 +71,8 @@ export function observeCapture(
       "expiresAt",
       "rules",
     ]) ||
-    plan.version !== 1 ||
-    plan.mode !== "test" ||
+    plan.version !== version ||
+    (plan.mode !== "test" && (version !== 2 || plan.mode !== "live")) ||
     scope.mode !== plan.mode ||
     typeof plan.checkoutId !== "string" ||
     !id.test(plan.checkoutId) ||
@@ -82,8 +86,23 @@ export function observeCapture(
     typeof plan.expiresAt !== "number" ||
     !Number.isSafeInteger(plan.expiresAt) ||
     plan.expiresAt <= now ||
+    !Array.isArray(plan.rules)
+  )
+    return false;
+  return true;
+}
+
+// A candidate names a rule for comparison only. It confers no authority to send,
+// and a miss cannot override existing protections for a paused browser request.
+export function observeCapture(
+  plan: unknown,
+  scope: CheckoutScope,
+  request: ObservedRequest,
+  now: number,
+): Observation {
+  if (
+    !validEnvelope(plan, scope, now, 1) ||
     !scope.boundFrameId ||
-    !Array.isArray(plan.rules) ||
     plan.rules.length !== 1
   )
     return { kind: "invalid" };
@@ -106,10 +125,144 @@ export function observeCapture(
   // Compare the observed URL verbatim so normalization cannot turn an alias into a match.
   if (
     request.frameId !== scope.boundFrameId ||
-    request.method !== rule.method ||
-    request.url !== rule.origin + rule.path ||
-    request.mediaType !== "application/json"
+    !matchesPost(rule.origin, rule.path, request)
   )
     return { kind: "miss" };
   return { kind: "candidate", ruleId: rule.id };
+}
+
+function matchesPost(
+  host: string,
+  path: string,
+  request: ObservedRequest,
+): boolean {
+  return (
+    request.method === "POST" &&
+    request.url === host + path &&
+    request.mediaType === "application/json"
+  );
+}
+
+export interface TokenRule {
+  profileId: string;
+  environment: ProcessorEnvironment;
+  origin: string;
+  path: string;
+  frame: "same-origin-placeholder" | "session-widget-lineage";
+}
+
+export interface PurchaseRules {
+  merchantOrigin: string;
+  expiresAt: number;
+  rules: TokenRule[];
+}
+
+export function matchesToken(
+  rule: TokenRule,
+  request: ObservedRequest,
+): boolean {
+  return !!request.frameId && matchesPost(rule.origin, rule.path, request);
+}
+
+function parseTokenRule(
+  value: unknown,
+  environment: ProcessorEnvironment,
+): (TokenRule & { id: string }) | undefined {
+  if (!isRecord(value)) return;
+  const { id, frame, headers, path } = value;
+  const fields = [
+    "id",
+    "origin",
+    "path",
+    "method",
+    "capability",
+    "frame",
+    "mediaType",
+    "query",
+  ];
+  if (frame === "session-widget-lineage") fields.push("headers");
+  if (
+    !exact(value, fields) ||
+    typeof id !== "string" ||
+    id.length > 128 ||
+    !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*\/(test|live)\/token$/.test(id) ||
+    !id.endsWith(`/${environment}/token`) ||
+    !origin(value.origin) ||
+    value.origin.length > 256 ||
+    typeof path !== "string" ||
+    path.length > 256 ||
+    !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
+    value.method !== "POST" ||
+    value.mediaType !== "application/json" ||
+    value.query !== "none" ||
+    value.capability !== frame ||
+    (frame !== "same-origin-placeholder" && frame !== "session-widget-lineage")
+  )
+    return;
+  const [profileId] = id.split("/");
+  // Only Clover's widget has a reviewed API-key header and checkout origin.
+  if (
+    frame === "session-widget-lineage"
+      ? profileId !== "clover" ||
+        !Array.isArray(headers) ||
+        headers.length !== 1 ||
+        headers[0] !== "apikey"
+      : profileId !== "cardconnect"
+  )
+    return;
+  return { id, profileId, environment, origin: value.origin, path, frame };
+}
+
+export function parsePurchaseRules(
+  response: unknown,
+  scope: Omit<CheckoutScope, "boundFrameId">,
+  now: number,
+): PurchaseRules | undefined {
+  if (
+    !isRecord(response) ||
+    !exact(response, ["data"]) ||
+    !isRecord(response.data)
+  )
+    return;
+  const { data } = response;
+  const { plan, savedPsp } = data;
+  if (
+    !exact(
+      data,
+      savedPsp === undefined
+        ? ["injectionRef", "plan"]
+        : ["injectionRef", "plan", "savedPsp"],
+    ) ||
+    (savedPsp !== undefined &&
+      (typeof savedPsp !== "string" || savedPsp.length > 64)) ||
+    data.injectionRef !== scope.revision ||
+    !validEnvelope(plan, scope, now, 2) ||
+    plan.expiresAt > now + 300_000 ||
+    !plan.rules.length ||
+    plan.rules.length > 8
+  )
+    return;
+  const rules: TokenRule[] = [];
+  const ids = new Set<string>();
+  for (const raw of plan.rules) {
+    const rule = parseTokenRule(raw, plan.mode);
+    if (
+      !rule ||
+      ids.has(rule.id) ||
+      rules.some((r) => r.origin === rule.origin && r.path === rule.path)
+    )
+      return;
+    ids.add(rule.id);
+    rules.push(rule);
+  }
+  // Preserve all candidates, including those after the hint, for conflict detection.
+  rules.sort(
+    (a, b) =>
+      Number(b.profileId === savedPsp) - Number(a.profileId === savedPsp),
+  );
+  return {
+    merchantOrigin: plan.merchantOrigin,
+    expiresAt: plan.expiresAt,
+    rules,
+  };
 }

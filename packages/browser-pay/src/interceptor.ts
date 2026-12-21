@@ -18,6 +18,7 @@ import {
   readPageUrl,
   frameTreeContains,
   frameTreeUrls,
+  frameOrigin,
   topPageSession,
   parseAttachedTarget,
   parsePaused,
@@ -34,6 +35,8 @@ import {
   readAttachedSessionId,
 } from "./paused-request.js";
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
+import { RULES_UNAVAILABLE } from "./capture/response.js";
+import { loadRules, type EnrolledRules } from "./capture/attach.js";
 import { heldRule, type CheckoutCapture } from "./capture/held.js";
 import type {
   ProcessorProfileSelection,
@@ -88,7 +91,9 @@ import {
 export interface AttachOptions {
   /** Restrict held requests to one server-bound, same-origin test checkout. */
   capture?: CheckoutCapture;
-  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  /** Enroll this purchase in v2 recognition. Supply the bound store origin and purchase mode before card entry. */
+  rules?: { pageOrigin: string; mode: ProcessorEnvironment };
+  /** Restrict processor/environment pairs. Omission enables only backend-selected rules on enrolled purchases. An empty list permits none. */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
@@ -425,6 +430,18 @@ export async function attachInterceptor(
   options: AttachOptions,
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
+  let enrolled: EnrolledRules | undefined;
+  if (options.rules !== undefined) {
+    options = {
+      ...options,
+      placeholder: { ...options.placeholder },
+      rules: { ...options.rules },
+      processorProfiles: options.processorProfiles?.map((pair) => ({
+        ...pair,
+      })),
+    };
+    enrolled = await loadRules(options);
+  }
   if (options.capture !== undefined) {
     // Identical pauses share one flight, so the checkout, placeholder and
     // rule must remain identical even if the caller mutates its options.
@@ -436,7 +453,7 @@ export async function attachInterceptor(
   }
   const connection = await CdpConnection.connect(resolveCdpUrl(target));
   try {
-    return await new PaymentInterceptor(connection, options).start();
+    return await new PaymentInterceptor(connection, options, enrolled).start();
   } catch (error) {
     connection.close();
     throw error;
@@ -499,6 +516,7 @@ class PaymentInterceptor {
   constructor(
     private readonly connection: CdpConnection,
     private readonly options: AttachOptions,
+    private readonly enrolled?: EnrolledRules,
   ) {
     this.challengeFlow = new ChallengeFlow(
       connection,
@@ -544,6 +562,8 @@ class PaymentInterceptor {
       .catch(() => {});
     await this.attachExistingFrames();
     await Promise.all([...this.pendingArms]);
+    if (this.enrolled && Date.now() >= this.enrolled.expiresAt)
+      throw new Error(RULES_UNAVAILABLE);
     this.buffering = false;
     return {
       on: (listener) => this.subscribe(listener),
@@ -1215,6 +1235,16 @@ class PaymentInterceptor {
       profileRelayed: (profileId) =>
         this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
+      widgetOrigin: async (frameId) => {
+        const result = await this.connection.send(
+          "Page.getFrameTree",
+          {},
+          sessionId,
+        );
+        return isRecord(result)
+          ? frameOrigin(result.frameTree, frameId)
+          : undefined;
+      },
       frameInSession: async (frameId) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
@@ -1287,6 +1317,7 @@ class PaymentInterceptor {
               url: request.url,
               method: request.method,
               body: read.body,
+              contentType: headerValue(request.headers, "content-type"),
               frameId: request.frameId,
               resourceType: request.resourceType,
               placeholderDigits: this.number,
@@ -1297,12 +1328,17 @@ class PaymentInterceptor {
               ],
             },
             this.handlerPorts(entry.sessionId),
+            this.enrolled?.handlers,
           )
         : { kind: "none" as const };
+    const tokenMatch =
+      handler.kind === "matched" &&
+      this.enrolled?.rules.some((rule) => rule.profileId === handler.profileId);
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
     if (
       handler.kind === "matched" &&
+      !(tokenMatch && this.options.processorProfiles === undefined) &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
     )
       return { action: "fail", reason: "unsupported_encrypted_checkout" };
@@ -1364,6 +1400,16 @@ class PaymentInterceptor {
         )
       : undefined;
     if (this.closed) return { action: "fail", reason: "detached" };
+    if (
+      tokenMatch &&
+      (!this.enrolled ||
+        Date.now() >= this.enrolled.expiresAt ||
+        pageOrigin !== this.enrolled.merchantOrigin ||
+        !pageSessionId ||
+        topPageSession(this.sessions, entry.sessionId, "strict") !==
+          pageSessionId)
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
     let captureRuleId: string | undefined;
     if (this.options.capture !== undefined) {
       if (

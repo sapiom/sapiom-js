@@ -1,0 +1,31 @@
+{
+  "version": 2,
+  "checkoutId": "01945bd1-36ae-7efe-9df5-6d888e0d1e5d",
+  "revision": "3a9f2c1e-0000-4000-8000-000000000001",
+  "expiresAt": 2000000000000,
+  "merchantOrigin": "https://store.example",
+  "mode": "test",
+  "rules": [
+    {
+      "id": "cardconnect/test-tokenizer/test/token",
+      "origin": "https://fts-uat.cardconnect.com",
+      "path": "/cardsecure/api/v1/ccn/tokenize",
+      "method": "POST",
+      "capability": "same-origin-placeholder",
+      "frame": "same-origin-placeholder",
+      "mediaType": "application/json",
+      "query": "none"
+    },
+    {
+      "id": "clover/test-tokenizer/test/token",
+      "origin": "https://token-sandbox.dev.clover.com",
+      "path": "/v1/tokens",
+      "method": "POST",
+      "capability": "session-widget-lineage",
+      "frame": "session-widget-lineage",
+      "mediaType": "application/json",
+      "query": "none",
+      "headers": ["apikey"]
+    }
+  ]
+}

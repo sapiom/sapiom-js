@@ -8,6 +8,12 @@ With Sapiom Browser Pay, an agent pays at a merchant's checkout without the real
 npm install @sapiom/browser-pay
 ```
 
+## Purchase recognition rules
+
+For an enrolled store, pass `rules: { pageOrigin: "https://store.example", mode: "test" }` to `attachInterceptor` with `httpPaymentRelay`. Use the purchase’s exact HTTPS store origin and `test` or `live` mode. Wait for attach to succeed before entering the placeholder. If rules are unavailable or incompatible, stop the attempt; do not retry without rules. The backend endpoint must be enabled for the store and mode first.
+
+Omit `processorProfiles` to use the returned CardConnect and Clover rules, or supply a list to narrow them. An empty list permits neither. Without `rules`, the existing opt-in behavior is unchanged.
+
 ## Quickstart
 
 You need:
