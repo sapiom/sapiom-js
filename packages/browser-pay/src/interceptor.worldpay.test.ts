@@ -617,6 +617,13 @@ describe("Worldpay eProtect held Script requests", () => {
     await settled("unrelated", "Fetch.continueRequest");
     expect(calls).toHaveLength(0);
   });
+  it("refuses a registration whose URL carries the placeholder number when the profile is off", async () => {
+    await arm(false);
+    field.value = "";
+    pause("off-number", url().replace("orderId=order-1", "orderId=" + number));
+    await settled("off-number");
+    expect(calls).toHaveLength(0);
+  });
   it("refuses recognized requests when selection is off without generic fallback", async () => {
     await arm(false);
     pause("off");

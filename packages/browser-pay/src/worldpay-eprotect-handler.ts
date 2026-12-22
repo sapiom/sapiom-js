@@ -318,7 +318,10 @@ export const worldpayEprotectHandler: PspHandler = {
     const origin = await ports.placeholderOrigin(request.frameId);
     // Without the placeholder in its frame, this is someone else's card.
     if (!origin && !ports.profileSelected?.("worldpay-eprotect", environment))
-      return undefined;
+      return request.placeholderDigits &&
+        textHoldsPlaceholderNumber(request.url, request.placeholderDigits)
+        ? invalid()
+        : undefined;
     if (!origin || !/^https:\/\//.test(origin)) return invalid();
     // Summit sets orderId to CustomerNumber, explicitly empty for a guest.
     const guest =
