@@ -50,6 +50,20 @@ it.each([
   { rules: [{ ...card, origin: "https://*.example" }] },
   { rules: [{ ...card, path: "/*" }] },
   { rules: [{ ...clover, headers: ["cookie"] }] },
+  { rules: [card, { ...clover, widgetOrigin: "https://*.example" }] },
+  { rules: [{ ...clover, id: "another/widget/test/token" }] },
+  { rules: [{ ...card, id: "wix/widget/test/token" }] },
+  {
+    rules: [
+      card,
+      {
+        ...card,
+        id: "other/widget/test/token",
+        frame: "future-proof",
+        capability: "future-proof",
+      },
+    ],
+  },
   { rules: [{ ...clover, capability: "json-fields-v1" }] },
   { rules: [{ ...clover, frame: "bound-child" }] },
   { rules: [{ ...card, query: "any" }] },

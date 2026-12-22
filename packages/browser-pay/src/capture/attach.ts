@@ -19,6 +19,7 @@ export async function loadRules(options: AttachOptions) {
         "json-fields-v2",
         "same-origin-placeholder",
         "session-widget-lineage",
+        "widget-origin-v1",
       ],
     };
     if (Buffer.byteLength(JSON.stringify(payload)) > 2048) throw new Error();

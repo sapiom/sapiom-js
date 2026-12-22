@@ -5,8 +5,8 @@ import { HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import { attachInterceptor, httpPaymentRelay } from "./index";
 
 // Replay the two released tokenizer shapes against the backend v2 fixture.
-const [card, clover] = fixture.rules;
-const widget = "https://checkout.sandbox.dev.clover.com";
+const [releasedCard, releasedWidget] = fixture.rules;
+const cloverWidget = "https://checkout.sandbox.dev.clover.com";
 const placeholder = {
   number: "4242424242424242",
   injectionRef: fixture.revision,
@@ -23,9 +23,45 @@ const tokens = JSON.stringify({
 });
 const endpoint = `https://api.sapiom.test/v1/transactions/${fixture.checkoutId}/payment/relay`;
 
-it.each([false, true])(
-  "proves each token POST independently of the store hint; app limits Clover only: %s",
-  async (restricted) => {
+// New PSPs must be able to reuse the recorded payment formats without a client release.
+it.each([
+  { renamed: false, restricted: false },
+  { renamed: false, restricted: true },
+  { renamed: true, restricted: false },
+  { renamed: true, restricted: true },
+])(
+  "recognizes served formats independently of the hint (new profiles: $renamed, restricted: $restricted)",
+  async ({ renamed, restricted }) => {
+    const accountProfile = renamed ? "acquirer-east" : "cardconnect";
+    const widgetProfile = renamed ? "acquirer-west" : "clover";
+    const widget = renamed ? "https://checkout.west.example" : cloverWidget;
+    const card = renamed
+      ? {
+          ...releasedCard,
+          id: `${accountProfile}/tokenizer/test/token`,
+          origin: "https://secure.east.example",
+        }
+      : releasedCard;
+    const widgetRule = renamed
+      ? {
+          ...releasedWidget,
+          id: `${widgetProfile}/tokenizer/test/token`,
+          origin: "https://token.west.example",
+          widgetOrigin: widget,
+        }
+      : releasedWidget;
+    const unsupported = {
+      ...releasedCard,
+      id: "other/new/test/token",
+      origin: "https://other.example",
+      frame: "future-proof",
+      capability: "future-proof",
+    };
+    const missingOrigin = {
+      ...releasedWidget,
+      id: "another/widget/test/token",
+      origin: "https://token.another.example",
+    };
     let pageOrigin = fixture.merchantOrigin;
     let widgetOrigin = widget;
     const stub = await startCdpStub(({ method, params }) => {
@@ -52,7 +88,13 @@ it.each([false, true])(
         return { result: { value: pageOrigin } };
     });
     const posts: { url: string; key: string | null; body: unknown }[] = [];
-    const plan = { ...fixture, expiresAt: Date.now() + 60_000 };
+    const plan = {
+      ...fixture,
+      rules: renamed
+        ? [unsupported, missingOrigin, card, widgetRule]
+        : fixture.rules,
+      expiresAt: Date.now() + 60_000,
+    };
     const relay = httpPaymentRelay({
       baseUrl: "https://api.sapiom.test",
       transactionId: fixture.checkoutId,
@@ -70,7 +112,7 @@ it.each([false, true])(
                   data: {
                     injectionRef: fixture.revision,
                     plan,
-                    savedPsp: "clover",
+                    savedPsp: widgetProfile,
                   },
                 }
               : {
@@ -81,14 +123,16 @@ it.each([false, true])(
         );
       },
     });
-    const profiles = [{ profileId: "clover", environment: "test" as const }];
+    const profiles = [
+      { profileId: widgetProfile, environment: "test" as const },
+    ];
     const pending = attachInterceptor(stub.url, {
       placeholder,
       rules: { pageOrigin, mode: "test" },
       relay,
       processorProfiles: restricted ? profiles : undefined,
     });
-    profiles.push({ profileId: "cardconnect", environment: "test" });
+    profiles.push({ profileId: accountProfile, environment: "test" });
     const handle = await pending.catch(async (error) => {
       await stub.close();
       throw error;
@@ -106,6 +150,7 @@ it.each([false, true])(
               "json-fields-v2",
               "same-origin-placeholder",
               "session-widget-lineage",
+              "widget-origin-v1",
             ],
           },
         },
@@ -173,7 +218,24 @@ it.each([false, true])(
           stub.commands.find((c) => c.params.requestId === id)?.method,
         ).toBe(expected);
       };
-      const url = clover.origin + clover.path;
+      const url = widgetRule.origin + widgetRule.path;
+      if (renamed) {
+        await pause(
+          "unsupported",
+          "number",
+          unsupported.origin + unsupported.path,
+          account,
+        );
+        widgetOrigin = cloverWidget;
+        await pause(
+          "missing origin",
+          "widget",
+          missingOrigin.origin + missingOrigin.path,
+          tokens,
+        );
+        await pause("cannot inherit Clover origin", "widget", url, tokens);
+        widgetOrigin = widget;
+      }
       await pause(
         "ordinary",
         "widget",
@@ -225,7 +287,7 @@ it.each([false, true])(
             headers: {
               "content-type": "application/json",
               origin,
-              ...(profileId === "clover" ? { apikey: "widget-key" } : {}),
+              ...(profileId === widgetProfile ? { apikey: "widget-key" } : {}),
             },
           },
         },
@@ -235,13 +297,13 @@ it.each([false, true])(
           ? []
           : [
               sent(
-                "cardconnect",
+                accountProfile,
                 account,
                 card.origin + card.path,
                 card.origin,
               ),
             ]),
-        sent("clover", tokens, url, widget),
+        sent(widgetProfile, tokens, url, widget),
       ]);
       const clock = jest.spyOn(Date, "now").mockReturnValue(plan.expiresAt);
       try {
@@ -266,7 +328,7 @@ it.each(["omitted: held", "omitted: encrypted", "expired startup"])(
     const plan = {
       ...fixture,
       expiresAt: Date.now() + 60_000,
-      rules: starting ? fixture.rules : [card],
+      rules: starting ? fixture.rules : [releasedCard],
     };
     let finishDiscovery!: () => void;
     const discovery = new Promise<void>((resolve) => {
@@ -281,7 +343,9 @@ it.each(["omitted: held", "omitted: encrypted", "expired startup"])(
         return {
           frameTree: {
             frame: { id: "page" },
-            childFrames: [{ frame: { id: "widget", securityOrigin: widget } }],
+            childFrames: [
+              { frame: { id: "widget", securityOrigin: cloverWidget } },
+            ],
           },
         };
       if (
@@ -337,7 +401,7 @@ it.each(["omitted: held", "omitted: encrypted", "expired startup"])(
           frameId: "widget",
           resourceType: "XHR",
           request: {
-            url: clover.origin + clover.path,
+            url: releasedWidget.origin + releasedWidget.path,
             method: "POST",
             headers: {
               "Content-Type": "application/json",

@@ -94,6 +94,8 @@ export interface AttachOptions {
   capture?: CheckoutCapture;
   /**
    * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
+   * Profiles may reuse the watched iToke account or encrypted widget card format.
+   * A different payload or browser proof requires SDK support. Unrecognized formats cannot authorize a send.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before submitting payment. Relay attempts during enrollment fail closed.
    */
@@ -1308,6 +1310,12 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    if (
+      this.enrolled &&
+      request.method.toUpperCase() === "POST" &&
+      this.enrolled.unsupportedDestinations.has(request.url.split(/[?#]/, 1)[0])
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
     const adyen =
       read.kind === "miss" &&
       adyenHandler.recognise(

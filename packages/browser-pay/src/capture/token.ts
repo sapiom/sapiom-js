@@ -41,6 +41,7 @@ function tokenEvidence(
   const digits = request.placeholderDigits?.replace(/\D/g, "");
   const { card } = fields;
   if (
+    (!rule.widgetOrigin && rule.profileId !== "clover") ||
     !digits ||
     !isRecord(card) ||
     typeof card.encrypted_pan !== "string" ||
@@ -52,9 +53,10 @@ function tokenEvidence(
   return {
     environment,
     origin:
-      environment === "test"
+      rule.widgetOrigin ??
+      (environment === "test"
         ? "https://checkout.sandbox.dev.clover.com"
-        : "https://checkout.clover.com",
+        : "https://checkout.clover.com"),
     forwardHeaders: ["accept", "apikey", "content-type", "user-agent"],
   };
 }

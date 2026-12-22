@@ -149,12 +149,14 @@ export interface TokenRule {
   origin: string;
   path: string;
   frame: "same-origin-placeholder" | "session-widget-lineage";
+  widgetOrigin?: string;
 }
 
 export interface PurchaseRules {
   merchantOrigin: string;
   expiresAt: number;
   rules: TokenRule[];
+  unsupportedDestinations: ReadonlySet<string>;
 }
 
 export function matchesToken(
@@ -167,7 +169,10 @@ export function matchesToken(
 function parseTokenRule(
   value: unknown,
   environment: ProcessorEnvironment,
-): (TokenRule & { id: string }) | undefined {
+):
+  | (TokenRule & { id: string })
+  | { id: string; unsupported: string }
+  | undefined {
   if (!isRecord(value)) return;
   const { id, frame, headers, path } = value;
   const fields = [
@@ -180,7 +185,11 @@ function parseTokenRule(
     "mediaType",
     "query",
   ];
-  if (frame === "session-widget-lineage") fields.push("headers");
+  const { widgetOrigin } = value;
+  if (frame !== "same-origin-placeholder") {
+    if (headers !== undefined) fields.push("headers");
+    if (widgetOrigin !== undefined) fields.push("widgetOrigin");
+  }
   if (
     !exact(value, fields) ||
     typeof id !== "string" ||
@@ -196,21 +205,33 @@ function parseTokenRule(
     value.mediaType !== "application/json" ||
     value.query !== "none" ||
     value.capability !== frame ||
-    (frame !== "same-origin-placeholder" && frame !== "session-widget-lineage")
+    typeof frame !== "string" ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(frame)
   )
     return;
   const [profileId] = id.split("/");
-  // Only Clover's widget has a reviewed API-key header and checkout origin.
   if (
-    frame === "session-widget-lineage"
-      ? profileId !== "clover" ||
-        !Array.isArray(headers) ||
-        headers.length !== 1 ||
-        headers[0] !== "apikey"
-      : profileId !== "cardconnect"
+    headers !== undefined &&
+    (!Array.isArray(headers) || headers.length !== 1 || headers[0] !== "apikey")
   )
     return;
-  return { id, profileId, environment, origin: value.origin, path, frame };
+  if (
+    widgetOrigin !== undefined &&
+    (!isCaptureOrigin(widgetOrigin) || widgetOrigin.length > 256)
+  )
+    return;
+  const unsupported = { id, unsupported: value.origin + path };
+  // These existing routes have separate proof and relay semantics, not tokenizer evidence.
+  if (["wix", "adyen-checkout", "shopify-card-vault"].includes(profileId))
+    return unsupported;
+  const base = { id, profileId, environment, origin: value.origin, path };
+  if (frame === "same-origin-placeholder") return { ...base, frame };
+  if (frame !== "session-widget-lineage" || headers === undefined)
+    return unsupported;
+  // Only the original Clover format predates negotiation of the widget origin.
+  if (widgetOrigin === undefined)
+    return profileId === "clover" ? { ...base, frame } : unsupported;
+  return { ...base, frame, widgetOrigin };
 }
 
 export function parsePurchaseRules(
@@ -243,17 +264,21 @@ export function parsePurchaseRules(
     return;
   const rules: TokenRule[] = [];
   const ids = new Set<string>();
+  const destinations = new Set<string>();
+  const unsupportedDestinations = new Set<string>();
   for (const raw of plan.rules) {
     const rule = parseTokenRule(raw, plan.mode);
-    if (
-      !rule ||
-      ids.has(rule.id) ||
-      rules.some((r) => r.origin === rule.origin && r.path === rule.path)
-    )
-      return;
+    if (!rule || ids.has(rule.id)) return;
+    const destination =
+      "unsupported" in rule ? rule.unsupported : rule.origin + rule.path;
+    if (destinations.has(destination)) return;
     ids.add(rule.id);
-    rules.push(rule);
+    destinations.add(destination);
+    // Skipping an unknown format must not turn its POST into a direct or generic send.
+    if ("unsupported" in rule) unsupportedDestinations.add(destination);
+    else rules.push(rule);
   }
+  if (!rules.length) return;
   // Preserve all candidates, including those after the hint, for conflict detection.
   rules.sort(
     (a, b) =>
@@ -264,5 +289,6 @@ export function parsePurchaseRules(
     // A server clock ahead of ours must not invalidate an otherwise fresh plan.
     expiresAt: Math.min(plan.expiresAt, now + 300_000),
     rules,
+    unsupportedDestinations,
   };
 }
