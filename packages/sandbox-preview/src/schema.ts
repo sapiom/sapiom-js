@@ -29,6 +29,13 @@ const sourceSchema = z.discriminatedUnion('kind', [
 /**
  * The sandbox resource body (without the `name`, which is the map key). This is
  * also the shape the MCP `configure` tool accepts as typed args.
+ *
+ * A zod 4 schema, built with this package's zod (4.6.7 or later). Its `parse`
+ * works whatever zod the caller uses. To compose it with your own schemas and
+ * keep the types, use zod 4.6.7 or later, so both share one zod. On an older
+ * zod, including zod 3.25 through `import { z } from "zod/v4"`, `parse`,
+ * `z.infer` and nesting it as an object property type-check, but passing it to
+ * `z.array`, `z.union`, `z.record` or a `z.ZodType` parameter does not.
  */
 export const sandboxConfigBodySchema = z.object({
   source: sourceSchema,
@@ -37,10 +44,13 @@ export const sandboxConfigBodySchema = z.object({
   port: z.number().int().min(1).max(65535),
   tier: z.enum(['xs', 's', 'm', 'l', 'xl']).optional(),
   ttl: z.string().optional(),
-  env: z.record(z.string()).optional(),
+  env: z.record(z.string(), z.string()).optional(),
 });
 
 export type SandboxConfigBody = z.infer<typeof sandboxConfigBodySchema>;
 
-/** The stored on-disk sandbox entry (adds the `type` discriminant). */
+/**
+ * The stored on-disk sandbox entry (adds the `type` discriminant). A zod 4
+ * schema, composed like `sandboxConfigBodySchema`.
+ */
 export const storedSandboxSchema = sandboxConfigBodySchema.extend({ type: z.literal('sandbox') });
