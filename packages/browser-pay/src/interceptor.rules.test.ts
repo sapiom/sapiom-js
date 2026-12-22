@@ -73,6 +73,9 @@ it.each([
       origin: "https://other.example",
       frame: "future-proof",
       capability: "future-proof",
+      mediaType: "application/x-www-form-urlencoded",
+      query: "fixed",
+      fieldNames: ["encrypted_account"],
     };
     const missingOrigin = {
       ...releasedWidget,

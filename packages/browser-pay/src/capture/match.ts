@@ -181,6 +181,26 @@ function parseTokenRule(
   | undefined {
   if (!isRecord(value)) return;
   const { id, frame, headers, path } = value;
+  if (
+    typeof id !== "string" ||
+    id.length > 128 ||
+    !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*\/(test|live)\/token$/.test(id) ||
+    !id.endsWith(`/${environment}/token`) ||
+    !isCaptureOrigin(value.origin) ||
+    value.origin.length > 256 ||
+    typeof path !== "string" ||
+    path.length > 256 ||
+    !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
+    value.method !== "POST" ||
+    value.capability !== frame ||
+    typeof frame !== "string" ||
+    !/^[a-z][a-z0-9-]{0,63}$/.test(frame)
+  )
+    return;
+  // Reserve the destination, but never interpret a future format's private fields.
+  const unsupported = { id, unsupported: value.origin + path };
+  if (frame !== "same-origin-placeholder" && frame !== "session-widget-lineage")
+    return unsupported;
   const fields = [
     "id",
     "origin",
@@ -198,21 +218,8 @@ function parseTokenRule(
   }
   if (
     !exact(value, fields) ||
-    typeof id !== "string" ||
-    id.length > 128 ||
-    !/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*\/(test|live)\/token$/.test(id) ||
-    !id.endsWith(`/${environment}/token`) ||
-    !isCaptureOrigin(value.origin) ||
-    value.origin.length > 256 ||
-    typeof path !== "string" ||
-    path.length > 256 ||
-    !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
-    value.method !== "POST" ||
     value.mediaType !== "application/json" ||
-    value.query !== "none" ||
-    value.capability !== frame ||
-    typeof frame !== "string" ||
-    !/^[a-z][a-z0-9-]{0,63}$/.test(frame)
+    value.query !== "none"
   )
     return;
   const [profileId] = id.split("/");
@@ -226,13 +233,11 @@ function parseTokenRule(
     (!isCaptureOrigin(widgetOrigin) || widgetOrigin.length > 256)
   )
     return;
-  const unsupported = { id, unsupported: value.origin + path };
   // These existing routes have separate proof and relay semantics, not tokenizer evidence.
   if (["wix", "adyen-checkout", "shopify-card-vault"].includes(profileId))
     return unsupported;
   const base = { id, profileId, environment, origin: value.origin, path };
   if (frame === "same-origin-placeholder") return { ...base, frame };
-  if (frame !== "session-widget-lineage") return unsupported;
   const legacy =
     id === `clover/${environment}-tokenizer/${environment}/token` &&
     value.origin === cloverTokenOrigins[environment] &&
