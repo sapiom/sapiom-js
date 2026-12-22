@@ -318,6 +318,13 @@ async function arm(options: {
     () => count(stub.commands, "Fetch.enable") === sessions,
     "Fetch.enable on every session",
   );
+  if (options.loadedFrames) {
+    // Sent only after the frame tree's reply was read.
+    await waitFor(
+      () => count(stub.commands, "Page.addScriptToEvaluateOnNewDocument") === 1,
+      "loaded frames read",
+    );
+  }
   observe(stub, options.observed ?? PLACEHOLDER_BLOBS);
   return harness;
 }
@@ -1498,10 +1505,6 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     harness = await arm({
       loadedFrames: [frameUrl(CLIENT_KEY), frameUrl(CLIENT_KEY)],
     });
-    await waitFor(
-      () => count(harness!.stub.commands, "Page.getFrameTree") === 1,
-      "frame tree read",
-    );
     pause(harness.stub, "req-loaded", ADVANCED);
     expect((await settle(harness.stub, "req-loaded")).method).toBe(
       "Fetch.fulfillRequest",
@@ -1526,6 +1529,52 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
       "Fetch.fulfillRequest",
     );
     expect(harness.relayCalls[0]?.adyen?.clientKey).toBe(CLIENT_KEY);
+  });
+
+  describe("with a key from an earlier checkout's frame", () => {
+    const navigate = (sessionId: string, id: string, url: string) =>
+      harness!.stub.emit({
+        method: "Page.frameNavigated",
+        sessionId,
+        params: { frame: { id, url } },
+      });
+
+    it("does not use or count the key of another tab's frame", async () => {
+      harness = await arm({ loadedFrames: [frameUrl(CLIENT_KEY)] });
+      harness.stub.emit({
+        method: "Target.attachedToTarget",
+        params: {
+          sessionId: "page-2",
+          waitingForDebugger: true,
+          targetInfo: {
+            targetId: "target-page-2",
+            type: "page",
+            url: "https://other-shop.example/checkout",
+          },
+        },
+      });
+      await waitFor(
+        () => count(harness!.stub.commands, "Fetch.enable") === 2,
+        "second tab armed",
+      );
+      navigate("page-2", "other-field", frameUrl("test_OTHERKEY789"));
+      pause(harness.stub, "req-own-tab", ADVANCED);
+      expect((await settle(harness.stub, "req-own-tab")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls[0]?.adyen?.clientKey).toBe(CLIENT_KEY);
+    });
+
+    it("forgets it when the tab navigates to another store", async () => {
+      harness = await arm({ loadedFrames: [frameUrl("test_OTHERKEY789")] });
+      navigate("page-1", "target-page", `${PAGE_ORIGIN}/checkout`);
+      navigate("page-1", "new-field", frameUrl(CLIENT_KEY));
+      pause(harness.stub, "req-after-nav", ADVANCED);
+      expect((await settle(harness.stub, "req-after-nav")).method).toBe(
+        "Fetch.fulfillRequest",
+      );
+      expect(harness.relayCalls[0]?.adyen?.clientKey).toBe(CLIENT_KEY);
+    });
   });
 
   it.each([
@@ -1553,10 +1602,6 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
     "fails closed when frames loaded before the attach name %s",
     async (_case, loadedFrames, reason) => {
       harness = await arm({ loadedFrames });
-      await waitFor(
-        () => count(harness!.stub.commands, "Page.getFrameTree") === 1,
-        "frame tree read",
-      );
       pause(harness.stub, "req-closed", ADVANCED);
       expect((await settle(harness.stub, "req-closed")).method).toBe(
         "Fetch.failRequest",

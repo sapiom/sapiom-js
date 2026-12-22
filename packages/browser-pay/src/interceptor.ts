@@ -459,6 +459,8 @@ class PaymentInterceptor {
   private readonly pendingArms = new Set<Promise<void>>();
   /** Every client key Adyen's own requests named: frame URLs and paused requests. */
   private readonly adyenClientKeys = new Set<string>();
+  /** Per session, the client keys its own frames' URLs named. Used only for a Pay in the same tab. */
+  private readonly adyenFrameKeys = new Map<string, Set<string>>();
   /**
    * Open 3-D Secure challenges, by page session, checkout and Pay
    * idempotency key: each relayed payment answering a 3-D Secure code adds
@@ -630,6 +632,7 @@ class PaymentInterceptor {
     this.watchContexts.delete(sessionId);
     this.watchFrames.delete(sessionId);
     this.adyenBlobHashes.delete(sessionId);
+    this.adyenFrameKeys.delete(sessionId);
     if (this.byTarget.get(session.targetId) === session) {
       this.byTarget.delete(session.targetId);
     }
@@ -833,16 +836,27 @@ class PaymentInterceptor {
     );
     if (!isRecord(result)) return;
     for (const url of frameTreeUrls(result.frameTree)) {
-      this.noteAdyenCheckout(url);
+      this.noteAdyenFrame(session.sessionId, url);
     }
   }
 
   private onFrameNavigated(event: CdpEvent): void {
     if (event.method !== "Page.frameNavigated") return;
-    if (!this.sessions.has(event.sessionId ?? "")) return;
+    const session = this.sessions.get(event.sessionId ?? "");
+    if (!session) return;
     if (!isRecord(event.params) || !isRecord(event.params.frame)) return;
-    const { url } = event.params.frame;
-    if (typeof url === "string") this.noteAdyenCheckout(url);
+    const { id, url } = event.params.frame;
+    // A target's id is its root frame's id: its old document's frames are gone.
+    if (id === session.targetId) this.adyenFrameKeys.delete(session.sessionId);
+    if (typeof url === "string") this.noteAdyenFrame(session.sessionId, url);
+  }
+
+  private noteAdyenFrame(sessionId: string, url: string): void {
+    if (!isAdyenCheckoutUrl(url)) return;
+    this.adyenSeen = true;
+    const keys = this.adyenFrameKeys.get(sessionId) ?? new Set<string>();
+    for (const key of adyenClientKeysInRequest(url)) keys.add(key);
+    this.adyenFrameKeys.set(sessionId, keys);
   }
 
   /** Tracks the watch world's contexts, the only ones the binding is in. */
@@ -1395,10 +1409,14 @@ class PaymentInterceptor {
         }
         return { action: "fail", reason: "unsupported_encrypted_checkout" };
       }
-      const clientKey = details?.challenge.clientKey ?? this.adyenClientKey();
+      const clientKeys = this.adyenClientKeysFor(entry.sessionId);
+      // Two different keys give none: the card must not be encrypted to a guess.
+      const clientKey =
+        details?.challenge.clientKey ??
+        (clientKeys.size === 1 ? [...clientKeys][0] : undefined);
       if (!clientKey) {
         this.safeWarn(
-          this.adyenClientKeys.size > 1
+          clientKeys.size > 1
             ? "two different adyen client keys seen in adyen requests"
             : "adyen client key not seen in adyen requests",
         );
@@ -1786,10 +1804,14 @@ class PaymentInterceptor {
     }
   }
 
-  /** Two different keys give none: the card must not be encrypted to a guess. */
-  private adyenClientKey(): string | undefined {
-    const keys = this.adyenClientKeys;
-    return keys.size === 1 ? [...keys][0] : undefined;
+  private adyenClientKeysFor(sessionId: string): Set<string> {
+    const page = this.pageOf(sessionId);
+    const keys = new Set(this.adyenClientKeys);
+    for (const [owner, frameKeys] of this.adyenFrameKeys) {
+      if (this.pageOf(owner) !== page) continue;
+      for (const key of frameKeys) keys.add(key);
+    }
+    return keys;
   }
 
   private async awaitRelay(
