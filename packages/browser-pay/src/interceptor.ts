@@ -17,6 +17,7 @@ import {
   readPageOrigin,
   readPageUrl,
   frameTreeContains,
+  frameTreeUrls,
   topPageSession,
   parseAttachedTarget,
   parsePaused,
@@ -559,9 +560,10 @@ class PaymentInterceptor {
     if (event.method === "Target.attachedToTarget") this.onAttached(event);
     else if (event.method === "Target.detachedFromTarget")
       this.onDetached(event);
-    else if (event.method.startsWith("Page.frame"))
+    else if (event.method.startsWith("Page.frame")) {
+      this.onFrameNavigated(event);
       this.challengeFlow.onFrame(event);
-    else if (event.method === "Target.targetInfoChanged") {
+    } else if (event.method === "Target.targetInfoChanged") {
       this.onTargetInfoChanged(event);
     } else if (event.method === "Network.requestWillBeSent") {
       this.onRequestWillBeSent(event);
@@ -754,6 +756,7 @@ class PaymentInterceptor {
           session,
         );
       }
+      if (!waitingForDebugger) await this.noteLoadedFrames(session);
       await this.swallowStep(
         this.connection.send(
           "Runtime.addBinding",
@@ -813,6 +816,33 @@ class PaymentInterceptor {
     } finally {
       stopCollecting();
     }
+  }
+
+  /**
+   * An iframe in its page's process has no target of its own, and its request
+   * was made before a late attach. The browser reports these URLs from
+   * navigations it committed, so page script cannot set one to Adyen's host.
+   * `Page` is enabled first, so a frame still loading arrives as
+   * `Page.frameNavigated`.
+   */
+  private async noteLoadedFrames(session: Session): Promise<void> {
+    const result = await this.swallowStep(
+      this.connection.send("Page.getFrameTree", {}, session.sessionId),
+      "Page.getFrameTree",
+      session,
+    );
+    if (!isRecord(result)) return;
+    for (const url of frameTreeUrls(result.frameTree)) {
+      this.noteAdyenCheckout(url);
+    }
+  }
+
+  private onFrameNavigated(event: CdpEvent): void {
+    if (event.method !== "Page.frameNavigated") return;
+    if (!this.sessions.has(event.sessionId ?? "")) return;
+    if (!isRecord(event.params) || !isRecord(event.params.frame)) return;
+    const { url } = event.params.frame;
+    if (typeof url === "string") this.noteAdyenCheckout(url);
   }
 
   /** Tracks the watch world's contexts, the only ones the binding is in. */

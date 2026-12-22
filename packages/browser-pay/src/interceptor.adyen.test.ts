@@ -98,6 +98,8 @@ interface Harness {
 async function arm(options: {
   frames?: { sessionId: string; url: string }[];
   recoveredFrames?: { sessionId: string; url: string; pageSessionId: string }[];
+  /** URLs of in-process iframes the page had loaded before the attach. */
+  loadedFrames?: string[];
   existingPages?: number;
   attachAnnouncement?: "before-reply" | "after-reply";
   evaluate?: (command: CdpCommand) => unknown;
@@ -173,6 +175,21 @@ async function arm(options: {
         announceFrame(frame);
       }
       return frame ? { sessionId: frame.sessionId } : undefined;
+    }
+    if (command.method === "Page.getFrameTree" && options.loadedFrames) {
+      return {
+        frameTree: {
+          frame: { id: "target-page", url: `${PAGE_ORIGIN}/checkout` },
+          childFrames: [
+            {
+              frame: { id: "wrapper", url: "about:blank" },
+              childFrames: options.loadedFrames.map((url, index) => ({
+                frame: { id: `loaded-${index}`, url },
+              })),
+            },
+          ],
+        },
+      };
     }
     if (command.method === "Page.getFrameTree" && options.recoveredFrames) {
       return {
@@ -269,7 +286,7 @@ async function arm(options: {
       method: "Target.attachedToTarget",
       params: {
         sessionId: "page-1",
-        waitingForDebugger: true,
+        waitingForDebugger: !options.loadedFrames,
         targetInfo: {
           targetId: "target-page",
           type: "page",
@@ -1476,6 +1493,80 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
       }),
     ]);
   });
+
+  it("relays with the key of in-process frames loaded before the attach", async () => {
+    harness = await arm({
+      loadedFrames: [frameUrl(CLIENT_KEY), frameUrl(CLIENT_KEY)],
+    });
+    await waitFor(
+      () => count(harness!.stub.commands, "Page.getFrameTree") === 1,
+      "frame tree read",
+    );
+    pause(harness.stub, "req-loaded", ADVANCED);
+    expect((await settle(harness.stub, "req-loaded")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls).toHaveLength(1);
+    expect(harness.relayCalls[0]?.adyen).toStrictEqual({
+      clientKey: CLIENT_KEY,
+      placeholderBlobHashes: HASHES,
+    });
+    assertNothingSecret(harness);
+  });
+
+  it("relays with the key of a frame that commits after the attach", async () => {
+    harness = await arm({ loadedFrames: [] });
+    harness.stub.emit({
+      method: "Page.frameNavigated",
+      sessionId: "page-1",
+      params: { frame: { id: "late", url: frameUrl(CLIENT_KEY) } },
+    });
+    pause(harness.stub, "req-late", ADVANCED);
+    expect((await settle(harness.stub, "req-late")).method).toBe(
+      "Fetch.fulfillRequest",
+    );
+    expect(harness.relayCalls[0]?.adyen?.clientKey).toBe(CLIENT_KEY);
+  });
+
+  it.each([
+    [
+      "two different keys",
+      [frameUrl(CLIENT_KEY), frameUrl("test_OTHERKEY789")],
+      "adyen_client_key",
+    ],
+    [
+      "an untrusted host",
+      [
+        frameUrl(CLIENT_KEY).replace(
+          "checkoutshopper-test.adyen.com",
+          "checkoutshopper-test.adyen.com.evil.example",
+        ),
+      ],
+      "unsupported_encrypted_checkout",
+    ],
+    [
+      "plain http",
+      [frameUrl(CLIENT_KEY).replace("https:", "http:")],
+      "unsupported_encrypted_checkout",
+    ],
+  ])(
+    "fails closed when frames loaded before the attach name %s",
+    async (_case, loadedFrames, reason) => {
+      harness = await arm({ loadedFrames });
+      await waitFor(
+        () => count(harness!.stub.commands, "Page.getFrameTree") === 1,
+        "frame tree read",
+      );
+      pause(harness.stub, "req-closed", ADVANCED);
+      expect((await settle(harness.stub, "req-closed")).method).toBe(
+        "Fetch.failRequest",
+      );
+      expect(harness.relayCalls).toHaveLength(0);
+      await waitFor(() => harness!.events.length === 2, "two events");
+      expect(harness.events[1]).toMatchObject({ reason });
+      assertNothingSecret(harness);
+    },
+  );
 
   it("does not guess when Adyen's requests name a key other than the frame's", async () => {
     harness = await arm({ frames: KEY_FRAME });
