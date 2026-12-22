@@ -11,11 +11,11 @@
   "dependencies": {
     "@langchain/anthropic": "^0.3.0",
     "@langchain/core": "^0.3.0",
-    "@langchain/langgraph": "^0.2.0",
+    "@langchain/langgraph": "^0.3.12",
     "@langchain/openai": "^0.6.17",
     "@sapiom/langchain-classic": "latest",
     "dotenv": "^16.4.5",
-    "zod": "^3.22.4"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.11.30",
@@ -25,6 +25,7 @@
   "overrides": {
     "fast-xml-parser": "^5.12.1",
     "langsmith": "^0.6.0",
-    "uuid": "^11.1.1"
+    "uuid": "^11.1.1",
+    "zod": "$zod"
   }
 }

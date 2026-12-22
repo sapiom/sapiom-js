@@ -38,3 +38,12 @@ overrides:
   "uuid@9": ^11.1.1
   "uuid@10": ^11.1.1
   "ws@8": ^8.23.0
+  # Transitive deps pin or range below the catalog (exact pins, zod 3 ranges);
+  # forcing the catalog keeps every resolved zod at or above it.
+  zod: "catalog:"
+
+# Single source of the zod version for every workspace package (`"zod": "catalog:"`);
+# pnpm publish writes the range into each published package.json. examples/ install
+# with npm outside the workspace, so scripts/zod-floor.test.mjs checks them against it.
+catalog:
+  zod: ^4.6.7
