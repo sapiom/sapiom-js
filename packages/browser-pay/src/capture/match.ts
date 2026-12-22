@@ -1,3 +1,8 @@
+import {
+  cloverTokenOrigins,
+  cloverTokenPath,
+  cloverWidgetOrigins,
+} from "./legacy-clover.js";
 import type { ProcessorEnvironment } from "../psp-handler.js";
 import { isRecord } from "../guards.js";
 
@@ -150,6 +155,7 @@ export interface TokenRule {
   path: string;
   frame: "same-origin-placeholder" | "session-widget-lineage";
   widgetOrigin?: string;
+  forwardApiKey?: boolean;
 }
 
 export interface PurchaseRules {
@@ -226,12 +232,18 @@ function parseTokenRule(
     return unsupported;
   const base = { id, profileId, environment, origin: value.origin, path };
   if (frame === "same-origin-placeholder") return { ...base, frame };
-  if (frame !== "session-widget-lineage" || headers === undefined)
-    return unsupported;
-  // Only the original Clover format predates negotiation of the widget origin.
-  if (widgetOrigin === undefined)
-    return profileId === "clover" ? { ...base, frame } : unsupported;
-  return { ...base, frame, widgetOrigin };
+  if (frame !== "session-widget-lineage") return unsupported;
+  const legacy =
+    id === `clover/${environment}-tokenizer/${environment}/token` &&
+    value.origin === cloverTokenOrigins[environment] &&
+    path === cloverTokenPath;
+  if (!widgetOrigin && !legacy) return unsupported;
+  return {
+    ...base,
+    frame,
+    widgetOrigin: widgetOrigin ?? cloverWidgetOrigins[environment],
+    forwardApiKey: headers !== undefined,
+  };
 }
 
 export function parsePurchaseRules(

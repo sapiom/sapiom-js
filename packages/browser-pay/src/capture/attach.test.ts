@@ -52,6 +52,9 @@ it.each([
   { rules: [{ ...clover, headers: ["cookie"] }] },
   { rules: [card, { ...clover, widgetOrigin: "https://*.example" }] },
   { rules: [{ ...clover, id: "another/widget/test/token" }] },
+  { rules: [{ ...clover, id: "clover/other/test/token" }] },
+  { rules: [{ ...clover, origin: "https://different.example" }] },
+  { rules: [{ ...clover, path: "/other" }] },
   { rules: [{ ...card, id: "wix/widget/test/token" }] },
   {
     rules: [

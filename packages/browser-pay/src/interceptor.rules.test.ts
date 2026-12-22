@@ -1,5 +1,6 @@
 import { startCdpStub, waitFor } from "../test/cdp-stub";
 import fixture from "../test/capture/capture-plan.v2.fixture.json";
+import negotiated from "../test/capture/capture-plan.v2.negotiated.fixture.json";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
 import { HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import { attachInterceptor, httpPaymentRelay } from "./index";
@@ -23,33 +24,49 @@ const tokens = JSON.stringify({
 });
 const endpoint = `https://api.sapiom.test/v1/transactions/${fixture.checkoutId}/payment/relay`;
 
+// The backend HTTP example-vault selector deliberately omits headers, unlike Clover.
+const vault = {
+  id: "example-vault/hosted/test/token",
+  origin: "https://vault.example",
+  path: "/v1/tokens",
+  frame: "session-widget-lineage",
+  widgetOrigin: "https://checkout.vault.example",
+  method: "POST",
+  capability: "session-widget-lineage",
+  mediaType: "application/json",
+  query: "none",
+};
+
 // New PSPs must be able to reuse the recorded payment formats without a client release.
 it.each([
-  { renamed: false, restricted: false },
-  { renamed: false, restricted: true },
-  { renamed: true, restricted: false },
-  { renamed: true, restricted: true },
+  { format: "legacy", restricted: false },
+  { format: "legacy", restricted: true },
+  { format: "negotiated", restricted: false },
+  { format: "example-vault", restricted: false },
+  { format: "keyed-widget", restricted: false },
+  { format: "mixed", restricted: false },
+  { format: "mixed", restricted: true },
 ])(
-  "recognizes served formats independently of the hint (new profiles: $renamed, restricted: $restricted)",
-  async ({ renamed, restricted }) => {
-    const accountProfile = renamed ? "acquirer-east" : "cardconnect";
-    const widgetProfile = renamed ? "acquirer-west" : "clover";
-    const widget = renamed ? "https://checkout.west.example" : cloverWidget;
-    const card = renamed
+  "recognizes served formats independently of the hint ($format, restricted: $restricted)",
+  async ({ format, restricted }) => {
+    const mixed = format === "mixed";
+    const keyed = format === "keyed-widget";
+    const usesVault = mixed || keyed || format === "example-vault";
+    const accountProfile = mixed ? "acquirer-east" : "cardconnect";
+    const widgetProfile = usesVault ? "example-vault" : "clover";
+    const widget = usesVault ? vault.widgetOrigin : cloverWidget;
+    const card = mixed
       ? {
           ...releasedCard,
           id: `${accountProfile}/tokenizer/test/token`,
           origin: "https://secure.east.example",
         }
       : releasedCard;
-    const widgetRule = renamed
-      ? {
-          ...releasedWidget,
-          id: `${widgetProfile}/tokenizer/test/token`,
-          origin: "https://token.west.example",
-          widgetOrigin: widget,
-        }
-      : releasedWidget;
+    const widgetRule = keyed
+      ? { ...vault, headers: ["apikey"] }
+      : usesVault
+        ? vault
+        : releasedWidget;
     const unsupported = {
       ...releasedCard,
       id: "other/new/test/token",
@@ -90,9 +107,11 @@ it.each([
     const posts: { url: string; key: string | null; body: unknown }[] = [];
     const plan = {
       ...fixture,
-      rules: renamed
+      rules: mixed
         ? [unsupported, missingOrigin, card, widgetRule]
-        : fixture.rules,
+        : format === "negotiated"
+          ? negotiated.rules
+          : [card, widgetRule],
       expiresAt: Date.now() + 60_000,
     };
     const relay = httpPaymentRelay({
@@ -219,7 +238,7 @@ it.each([
         ).toBe(expected);
       };
       const url = widgetRule.origin + widgetRule.path;
-      if (renamed) {
+      if (mixed) {
         await pause(
           "unsupported",
           "number",
@@ -287,7 +306,9 @@ it.each([
             headers: {
               "content-type": "application/json",
               origin,
-              ...(profileId === widgetProfile ? { apikey: "widget-key" } : {}),
+              ...(profileId === widgetProfile && (!usesVault || keyed)
+                ? { apikey: "widget-key" }
+                : {}),
             },
           },
         },

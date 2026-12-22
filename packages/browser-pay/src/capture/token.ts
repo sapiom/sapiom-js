@@ -41,7 +41,7 @@ function tokenEvidence(
   const digits = request.placeholderDigits?.replace(/\D/g, "");
   const { card } = fields;
   if (
-    (!rule.widgetOrigin && rule.profileId !== "clover") ||
+    !rule.widgetOrigin ||
     !digits ||
     !isRecord(card) ||
     typeof card.encrypted_pan !== "string" ||
@@ -52,12 +52,10 @@ function tokenEvidence(
     return;
   return {
     environment,
-    origin:
-      rule.widgetOrigin ??
-      (environment === "test"
-        ? "https://checkout.sandbox.dev.clover.com"
-        : "https://checkout.clover.com"),
-    forwardHeaders: ["accept", "apikey", "content-type", "user-agent"],
+    origin: rule.widgetOrigin,
+    forwardHeaders: rule.forwardApiKey
+      ? ["accept", "apikey", "content-type", "user-agent"]
+      : ["accept", "content-type", "user-agent"],
   };
 }
 
@@ -115,10 +113,23 @@ export function legacyTokenizer(
   frame: TokenRule["frame"],
   path: string,
   origins: Record<"test" | "live", string>,
+  widgetOrigins?: Record<"test" | "live", string>,
 ): PspHandler & { destinations: readonly string[] } {
   const handlers = (["test", "live"] as const).map((environment) =>
     tokenHandler(
-      { profileId, frame, path, environment, origin: origins[environment] },
+      {
+        profileId,
+        frame,
+        path,
+        environment,
+        origin: origins[environment],
+        ...(widgetOrigins
+          ? {
+              widgetOrigin: widgetOrigins[environment],
+              forwardApiKey: true,
+            }
+          : {}),
+      },
       false,
     ),
   );
