@@ -1542,9 +1542,14 @@ class PaymentInterceptor {
       keys.add(uncertaintyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
-    // A refusal sent nothing, so the same operation may be tried again.
-    if (decision.action === "refused")
+    // `already_relayed` means an earlier send got through; every other refusal sent nothing.
+    if (
+      decision.action === "refused" &&
+      decision.refusal.reason !== "already_relayed"
+    ) {
       this.reservedOperations.delete(uncertaintyKey);
+      if (worldpay) this.summit.release(pageOrigin, request.method);
+    }
     if (
       handler.kind === "matched" &&
       decision.action === "relayed" &&

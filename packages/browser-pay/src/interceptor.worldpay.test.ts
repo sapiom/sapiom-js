@@ -326,11 +326,72 @@ describe("Worldpay eProtect held Script requests", () => {
       await settled("wallet-held");
       expect(calls).toHaveLength(0);
     });
-    it("leaves a document navigation to the endpoint alone", async () => {
-      await arm(true, false, "live", false, summit);
-      pause("document", endpoint, { resourceType: "Document" });
-      await settled("document", "Fetch.continueRequest");
+    it("leaves a wallet order alone when the app passes no processor list and no card is held", async () => {
+      await arm("default", false, "live", false, summit);
+      field.value = "";
+      post("wallet", JSON.stringify({ PaymentMethod: "PayPal" }));
+      await settled("wallet", "Fetch.continueRequest");
+      post("card");
+      await settled("card");
       expect(calls).toHaveLength(0);
+    });
+    it.each([
+      ["document", endpoint, "Document", "GET"],
+      ["query", endpoint + "?x=1", "Document", "GET"],
+      ["slash", endpoint + "/", "Document", "GET"],
+      ["case", endpoint.replace("data", "Data"), "Document", "GET"],
+      ["fetch", endpoint, "Fetch", "GET"],
+      ["head", endpoint, "Fetch", "HEAD"],
+    ])(
+      "leaves a body-free %s request to the endpoint alone",
+      async (id, address, resourceType, method) => {
+        await arm(true, false, "live", false, summit);
+        pause(id, address, {
+          resourceType,
+          request: { url: address, method, headers: {} },
+        });
+        await settled(id, "Fetch.continueRequest");
+        expect(calls).toHaveLength(0);
+      },
+    );
+    it("refuses a body-free request whose URL carries the placeholder number", async () => {
+      await arm(true, false, "live", false, summit);
+      pause("number", endpoint + "?card=" + number, {
+        resourceType: "Document",
+      });
+      await settled("number");
+      expect(calls).toHaveLength(0);
+    });
+    const refuse = (reason: string) => async (): Promise<RelayResponse> => ({
+      outcome: "refused",
+      reason,
+    });
+    it("lets a registration and an order the relay refused be tried again", async () => {
+      await arm(true, false, "live", false, summit);
+      answer = refuse("provider_unavailable");
+      pause("refused", guest);
+      await settled("refused");
+      answer = async () => response;
+      pause("register", url(3).replace("orderId=order-1", "orderId="));
+      await settled("register", "Fetch.fulfillRequest");
+      answer = refuse("provider_unavailable");
+      post("order-refused");
+      await settled("order-refused");
+      answer = async () => response;
+      post("order");
+      await settled("order", "Fetch.fulfillRequest");
+      post("duplicate");
+      await settled("duplicate");
+      expect(calls).toHaveLength(4);
+    });
+    it("keeps an order spent when the relay says one was already sent", async () => {
+      await register();
+      answer = refuse("already_relayed");
+      post("one");
+      await settled("one");
+      post("two");
+      await settled("two");
+      expect(calls).toHaveLength(2);
     });
     it("retains the registration when a required origin would exceed the relay header limit", async () => {
       await register();
@@ -536,6 +597,25 @@ describe("Worldpay eProtect held Script requests", () => {
     pause("retry");
     await settled("retry", "Fetch.fulfillRequest");
     expect(calls).toHaveLength(2);
+  });
+  it("keeps an operation reserved when a relayed answer is withheld from the page", async () => {
+    await arm();
+    answer = async () => ({
+      outcome: "relayed",
+      response: { status: 200, headers: {}, body: number },
+    });
+    pause("withheld");
+    await settled("withheld");
+    pause("callback", url().replace("JS1_2", "JS1_3"));
+    await settled("callback");
+    expect(calls).toHaveLength(1);
+  });
+  it("leaves another person's card alone when the profile is off and the frame holds no placeholder", async () => {
+    await arm(false);
+    field.value = "";
+    pause("unrelated");
+    await settled("unrelated", "Fetch.continueRequest");
+    expect(calls).toHaveLength(0);
   });
   it("refuses recognized requests when selection is off without generic fallback", async () => {
     await arm(false);

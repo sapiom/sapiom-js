@@ -85,7 +85,11 @@ function matchesSummitPayment(body: string, registration: string): boolean {
  * tokenization or payment, even with fresh ciphertext or a changed body.
  */
 export class SummitCheckout {
-  private attempt?: { frameId: string; registration?: string };
+  private attempt?: {
+    frameId: string;
+    registration?: string;
+    spent?: string;
+  };
 
   reserve(
     recognised: Recognised,
@@ -97,7 +101,6 @@ export class SummitCheckout {
   ): "handler_conflict" | "headers_unrelayable" | undefined {
     if (
       method === "GET" &&
-      !this.attempt &&
       pageOrigin !== SUMMIT_ORIGIN &&
       recognised.origin !== SUMMIT_ORIGIN
     )
@@ -129,7 +132,15 @@ export class SummitCheckout {
     )
       return "headers_unrelayable";
     headers.origin = pageOrigin;
+    this.attempt.spent = this.attempt.registration;
     delete this.attempt.registration;
+  }
+
+  /** Undo the matching reserve. Only for a request the relay never sent. */
+  release(pageOrigin: string, method: string): void {
+    if (!this.attempt || pageOrigin !== SUMMIT_ORIGIN) return;
+    if (method === "GET") this.attempt = undefined;
+    else this.attempt.registration = this.attempt.spent;
   }
 
   register(
@@ -228,24 +239,28 @@ export const worldpayEprotectHandler: PspHandler = {
       (url.hostname === "www.summitracing.com" ||
         ports.profileRelayed?.("worldpay-eprotect"))
     ) {
-      // A normal page load cannot carry a payment. An unselected checkout without a held card is unrelated.
+      const holdsNumber =
+        !request.placeholderDigits ||
+        textHoldsPlaceholderNumber(
+          request.url + request.body,
+          request.placeholderDigits,
+        );
+      if (
+        ["GET", "HEAD"].includes(request.method) &&
+        !request.body &&
+        !holdsNumber
+      )
+        return undefined;
+      // A wallet order is unrelated only while no card is held or registered.
       if (
         request.url === SUMMIT_ORIGIN + SUMMIT_PATH &&
-        ((request.method === "GET" &&
-          request.resourceType === "Document" &&
-          !request.body) ||
-          (request.method === "POST" &&
-            !ports.profileSelected?.("worldpay-eprotect", "live") &&
-            otherPaymentMethod(request.body) &&
-            !!request.placeholderDigits &&
-            !textHoldsPlaceholderNumber(
-              request.url + request.body,
-              request.placeholderDigits,
-            ) &&
-            !ports.profileRelayed?.("worldpay-eprotect") &&
-            request.frameId &&
-            (await ports.frameInSession(request.frameId, true)) &&
-            !(await ports.placeholderOrigin(request.frameId))))
+        request.method === "POST" &&
+        otherPaymentMethod(request.body) &&
+        !holdsNumber &&
+        !ports.profileRelayed?.("worldpay-eprotect") &&
+        request.frameId &&
+        (await ports.frameInSession(request.frameId, true)) &&
+        !(await ports.placeholderOrigin(request.frameId))
       )
         return undefined;
       if (
@@ -299,7 +314,11 @@ export const worldpayEprotectHandler: PspHandler = {
     for (const name of ["paypageId", "publicKeyId", "reportGroup", "id"])
       if (!metadata(query.get(name))) return invalid();
     if (!(await ports.frameInSession(request.frameId, true))) return invalid();
+    const environment = url.origin === PRELIVE ? "test" : "live";
     const origin = await ports.placeholderOrigin(request.frameId);
+    // Without the placeholder in its frame, this is someone else's card.
+    if (!origin && !ports.profileSelected?.("worldpay-eprotect", environment))
+      return undefined;
     if (!origin || !/^https:\/\//.test(origin)) return invalid();
     // Summit sets orderId to CustomerNumber, explicitly empty for a guest.
     const guest =
@@ -321,7 +340,7 @@ export const worldpayEprotectHandler: PspHandler = {
     query.sort();
     return {
       uncertaintyUrl: url.href,
-      environment: url.origin === PRELIVE ? "test" : "live",
+      environment,
       forwardHeaders: [],
       origin,
     };
