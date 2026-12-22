@@ -40,8 +40,29 @@ trigger the npm publish above:
 Bump `packages/harness-desktop/package.json` **first**: the tag must match it
 exactly or the build fails, by design — that field names the artifacts and drives
 auto-update. Installed apps then update themselves in place, so a release only
-has to reach people once. Details and pitfalls:
+has to reach people once. Details and pitfalls, and how to cut a beta:
 `packages/harness-desktop/AGENTS.md`.
+
+To cut a final release:
+
+1. Merge the "chore: version packages" PR (see the normal flow below). It bumps
+   the desktop version. A change only in `@sapiom/harness` also bumps
+   `@sapiom/harness-desktop`; add an explicit `@sapiom/harness-desktop` changeset
+   when the desktop changelog should describe the change. Do not edit the version
+   PR by hand: every push to `main` regenerates it.
+2. Tag that version on `main`. The tag push is the release trigger, and only
+   organization owners can push `v*` tags:
+   ```bash
+   git fetch origin main
+   v=$(git show origin/main:packages/harness-desktop/package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
+   git tag "v$v" origin/main && git push origin "v$v"
+   ```
+   If that tag already exists, the version is not bumped yet.
+3. Approve the `desktop-release` environment on the workflow run. macOS
+   notarization can take about 35 minutes.
+
+A manual run of `desktop-release.yml` from `main` builds the installers without
+publishing a release.
 
 ## The normal flow (automated)
 
