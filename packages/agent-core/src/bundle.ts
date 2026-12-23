@@ -56,10 +56,7 @@ export async function bundleForDeploy(
       result = await esbuild.build({
         entryPoints: [entryFile],
         outfile,
-        // Anchor esbuild to the project, not to whoever called us: with no
-        // working directory of its own it walks OUR cwd's ancestors as well,
-        // and the harness server calls this in-process from a package buried
-        // inside the app bundle. See check.ts for the failure that taught us.
+        // Resolve imports from the project even when the caller runs elsewhere.
         absWorkingDir: projectDir,
         bundle: true,
         platform: "node",

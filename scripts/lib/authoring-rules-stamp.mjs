@@ -13,7 +13,8 @@ export const CONSTANT_STAMP =
   /(export const AUTHORING_RULES_(RELEASE|DIGEST) =\s*)"[^"]*"/g;
 
 /** The prose form the skill carries beside its stamp: "written against release X". */
-export const PROSE_STAMP = /(written against release )\d+\.\d+/g;
+export const PROSE_STAMP =
+  /(written against release\s+)(?:\d+\.\d+|\d{4}-\d{2}-\d{2}(?:\.\d+)?)\b/g;
 
 export function renderMarkdownStamp({ release, digest }) {
   return `<!-- sapiom-authoring-rules release=${release} digest=${digest} -->`;

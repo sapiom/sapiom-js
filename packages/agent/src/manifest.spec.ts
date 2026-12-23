@@ -441,10 +441,7 @@ describe("buildManifest", () => {
     expect(manifest.steps.classify.description).toBe("Tags the ticket with a category for routing.");
     expect(manifest.steps.classify.capabilities).toEqual(["rules.classify"]);
 
-    // ...and the schema must NOT strip them on parse. This is the exact bug the
-    // canvas hit: z.object() drops keys absent from the schema, so an authored
-    // description silently vanished on `agentManifestSchema.parse` and never
-    // reached the renderer — even though the TS type and buildManifest had it.
+    // ...and parsing must preserve them. Zod drops undeclared keys.
     const parsed = agentManifestSchema.parse(manifest);
     expect(parsed.description).toBe("Triages incoming tickets end to end.");
     expect(parsed.steps.classify.description).toBe("Tags the ticket with a category for routing.");

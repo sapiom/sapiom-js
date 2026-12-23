@@ -192,7 +192,7 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
         .string()
         .min(1)
         .describe(
-          "Target directory for the new project (created if absent; must otherwise be empty, except for Agent Studio's private .sapiom directory).",
+          "Target directory for the new project. Use an empty or new directory.",
         ),
       template: z
         .string()
@@ -208,12 +208,7 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
             targetDir: dir,
             template,
             templatesDir: coreTemplatesDir(),
-            // Install deps up front so the Studio Canvas can bundle the new
-            // project on its first (unprompted) render — its extraction resolves
-            // @sapiom/agent, zod, … from the project's own node_modules, so a
-            // never-installed project would otherwise open with a
-            // "Could not resolve …" render error. Best-effort: a failed install
-            // still returns a successful scaffold.
+            // Local validation and runs resolve imports from the project.
             installDependencies: true,
           }),
         );
@@ -378,7 +373,7 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
         .string()
         .min(1)
         .describe(
-          "Target directory to clone into (created if absent; must otherwise be empty, except for Agent Studio's private .sapiom directory).",
+          "Target directory to clone into. Use an empty or new directory.",
         ),
       templateId: z
         .string()
@@ -407,9 +402,7 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
           {
             templateId,
             forkId,
-            // Normalize the harness's number-typed definitionId to agent-core's
-            // string convention at this boundary — see clone.ts's module
-            // docstring for the full drift note (SAP-1839).
+            // Agent-core keeps bigint identifiers as strings.
             definitionId:
               definitionId === undefined ? undefined : String(definitionId),
             targetDir: dir,

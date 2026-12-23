@@ -45,7 +45,7 @@ checker is prefix-matching and structural, so keep the template's own wording:
 7. **Compatibility and release impact**: both bullets must have a value after
    the colon — `- Breaking or externally visible changes: <something>` and
    `- Changeset: <Added …>` (or `N/A` **with a reason**). A changed published
-   package really does need a `.changeset/*.md` (create it with `pnpm changeset`).
+   package really does need a `.changeset/*.md` (see `PUBLISHING.md`).
 8. **Security**: both checkboxes present and **both checked**.
 9. **AI assistance**: both checkboxes present, **exactly one** checked. If "I
    used AI assistance" is the one, there must be a non-empty description below
@@ -58,9 +58,7 @@ checker is prefix-matching and structural, so keep the template's own wording:
 ```bash
 # 1. Gates the checklist asserts (run what your diff touches):
 pnpm --filter <pkg> build && pnpm --filter <pkg> test
-pnpm terminology:check        # any visible Studio copy ("agent", never "workflow")
 pnpm provider-copy:check      # provider-neutral copy surfaces
-# UI change → the Playwright suite: pnpm --filter @sapiom/harness test:ui
 # published-package change → add .changeset/<slug>.md
 
 # 2. Write the body to a file (never inline — backticks and quoting will bite):
@@ -113,5 +111,5 @@ a draft and still needs its own complete description.
   lands on external PRs. For a team member the local classifier in step 3 is
   the only body check you will ever see — run it; GitHub will not tell you.
 - The title is NOT checked by the classifier, but follow the repo's
-  conventional-commit style anyway (`feat(harness): …`) — it becomes the squash
+  conventional-commit style anyway (`feat(tools): …`) — it becomes the squash
   commit subject.

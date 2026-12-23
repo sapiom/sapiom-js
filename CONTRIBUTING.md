@@ -167,7 +167,6 @@ repository content checks:
 pnpm examples:sort
 pnpm examples:check
 pnpm examples:check:test
-pnpm terminology:check
 ```
 
 ### Mutation testing

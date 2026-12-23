@@ -1,20 +1,7 @@
 /**
- * Heuristic scan of a workflow project's TypeScript sources for two things the
- * canvas surfaces, in a single pass:
- *
- *  - direct cross-agent invocations — current `agents.run` / `agents.launch`
- *    calls and the supported legacy `orchestrations.launch` form, extracted
- *    with a syntax-only TypeScript walk; and
- *  - Sapiom capabilities — `ctx.sapiom.<ns>.<method>(...)` call sites, rendered
- *    as capability chips on the step (usually the thing Sapiom bills for;
- *    `agents.run` remains temporarily for per-agent Canvas compatibility).
- *
- * Each call is attributed to the step whose `defineStep({ ... })` block it
- * literally sits inside — a brace-balanced extent, not merely the nearest
- * preceding `name:`. A call in a shared helper (or anywhere outside a step
- * block) is left unattributed (`fromStepId: null`) rather than mis-billed to
- * the last step in the file — for a capability chip that would read as a false
- * claim about what a step calls.
+ * Scan project TypeScript once for direct cross-agent invocations and
+ * Sapiom capability calls. Attribute each call to its enclosing `defineStep`
+ * block. Calls in shared helpers have no step (`fromStepId: null`).
  *
  * This deliberately does not create a Program or TypeChecker. Supported direct
  * calls are syntax-accurate (comments and strings cannot become invocations),
@@ -25,7 +12,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import ts from "typescript";
 
-/** Invocation modes displayed by an individual agent's Canvas. */
+/** Whether the caller waits for the invoked agent. */
 export type AgentInvocationMode = "blocking" | "async";
 
 const SKIP_DIR_NAMES = new Set([
@@ -50,9 +37,8 @@ const MAX_FILE_BYTES = 512 * 1024;
 const CAPABILITY_CALL_PATTERN =
   /(?<![\w$])sapiom\s*\.\s*([a-z][\w$]*(?:\s*\.\s*[a-z][\w$]*)+)\s*\(/gi;
 
-// Async launches already render as launched-agent nodes on the per-agent
-// Canvas. Keep blocking `agents.run` in that Canvas's existing capability-chip
-// projection until it gains a blocking invocation node of its own.
+// Async launches appear separately in the scan result. Blocking agents.run
+// calls are also included in capabilities for existing map consumers.
 const NON_CAPABILITY_CALLS = new Set([
   "agents.launch",
   "orchestrations.launch",
@@ -74,10 +60,8 @@ const STEP_NAME_PATTERN = /(?<![\w$.])name\s*:\s*(['"`])([^'"`]+)\1/g;
 const DEFINE_STEP_PATTERN = /(?<![\w$.])defineStep\s*\(/g;
 
 /**
- * Lists the workflow's own TypeScript sources (skipping node_modules and
- * friends), bounded by fixed file, directory, entry, and depth limits. Shared with the extraction
- * cache's source fingerprint (core/canvas-cache.ts) so "the files this grep
- * reads" and "the files whose mtimes invalidate the cache" can't drift.
+ * The bounded set of TypeScript sources and metadata paths used to
+ * invalidate cached scan results.
  */
 export interface WorkflowSourceFileSet {
   files: string[];
@@ -500,7 +484,7 @@ export interface DetectedLaunch {
   fromStepId: string | null;
 }
 
-/** Private syntax evidence for per-agent Canvas extraction. */
+/** Location of a call in the scanned source. */
 export interface SourceEvidence {
   /** POSIX path relative to the caller's source root. */
   file: string;
@@ -878,10 +862,6 @@ function evidenceOrder(left: SourceEvidence, right: SourceEvidence): number {
  * sits in (`knownStepIds` = the workflow's real step names, so an unrelated
  * `name:` property can never be mistaken for a step). Never throws: unreadable
  * files/directories simply contribute nothing.
- *
- * A single walk + read + block computation per file: the callers used to scan
- * the tree twice (once per detector), and auto-render now fires on every save,
- * so the shared pass halves the I/O on the hot path.
  */
 export async function scanWorkflowSources(
   root: string,

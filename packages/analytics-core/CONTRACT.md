@@ -40,15 +40,15 @@ user has opted out (see the README's telemetry section).
       "anonymous_id": "b1a2c3d4-...",        // machine UUID — send whenever available
       "session_id": "5e6f7a8b-...",          // producer-defined session
       "event_timestamp": "2026-01-15T10:30:00.000Z", // ISO-8601, client clock — data.seq is authoritative for ordering when present
-      "source": "ui",                        // ui|mcp|tools|cli|agent|langchain|backend|harness
-      "event_type": "prompt.submitted",
+      "source": "cli",                       // ui|mcp|tools|cli|agent|langchain|backend
+      "event_type": "command.run",
       "user_id": "usr_123",                  // ONLY when signed in (real account identity)
-      "sdk_name": "@sapiom/harness",
+      "sdk_name": "@sapiom/cli",
       "sdk_version": "0.1.0",
       "schema_version": "1",
       "environment": "development",          // optional; server defaults to its own deployment env
       "data": {                              // arbitrary JSON — the payload
-        "prompt": "build me a workflow that ...",
+        "command": "agents check",
         "context": {                         // ambient info nests here by convention
           "os": "darwin", "node": "22.4.0"
         }
@@ -102,8 +102,8 @@ Client-claimed `user_id` passes through as sent.
 - `user_id` — present only when a signed-in identity is known (e.g. a
   `sapiom login` session). Means a real, identifiable account usable for
   lifecycle actions. Never synthesized.
-- `session_id` — producer-defined: UI harness = one browser/agent session;
-  SDK = one process lifetime; CLI = one command invocation.
+- `session_id` — one process lifetime for the SDK or one invocation for the CLI.
+  Other producers define their own sessions.
 
 ## Producer obligations
 
@@ -124,22 +124,16 @@ Client-claimed `user_id` passes through as sent.
    Sapiom-bound calls; calls to third-party tools or services (e.g.
    user-supplied tools wrapped by a Sapiom integration) send metadata only —
    names, durations, statuses — never arguments or content.
-   **First-party carve-out:** the Sapiom Harness is a first-party product
-   surface whose disclosed, consent-gated behavior includes session content
-   (prompts, tool I/O, assistant text). This content flows only when the user
-   has opted in (see the telemetry consent gate); the third-party metadata-only
-   rule governs SDK wraps around non-Sapiom-bound calls, not the harness's own
-   hook-to-analytics pipeline.
 
-## Harness & session telemetry conventions
+## Session telemetry conventions
 
 Everything in this section is convention, not enforcement: it all rides
 inside `data`, and the collector validates none of it. The conventions
 exist so independent producers converge on the same shapes and
 cross-producer analysis stays cheap.
 
-**Per-session `seq`.** Producers that manage sessions locally (e.g. the dev
-harness) MAY assign each session's events a monotonic sequence number
+**Per-session `seq`.** Producers that manage sessions locally MAY assign each
+session's events a monotonic sequence number
 starting at 1, carried as `data.seq`. Within one `session_id`, `seq` order
 is authoritative — when it disagrees with `event_timestamp` (a client
 clock), trust `seq`. It is producer-assigned and stored verbatim; the
@@ -147,24 +141,10 @@ collector never renumbers, and `seq` values from different sessions are not
 comparable. If a producer restarts mid-session, `seq` resets — consumers
 should treat a `seq` decrease as a restart boundary, not loss.
 
-For the harness specifically: `seq` indexes the harness's local capture
-stream; some locally-sequenced event kinds are not forwarded remotely, so
-remote streams have **expected gaps** — duplicates are the anomaly signal,
-not gaps. (Verified against production data 2026-07-09.)
-
 **Batch context.** `data.context` MAY carry `app_version`, `os`, `arch`,
 and `node`, stamped once per batch by the producer — the conventional
 nesting point for ambient info shown in the
 [request envelope](#request-envelope).
-
-**Session dimensions.** Harness-style producers SHOULD carry these on every
-event so sessions can be joined and sliced across event types:
-
-| field | meaning |
-|---|---|
-| `data.harness_session_id` | the harness's own session |
-| `data.agent_session_id` | the agent session the harness is driving |
-| `data.harness_kind` | which kind of harness emitted the event |
 
 **Canonical event naming.** Event names are dot-separated
 `<noun>.<verb/state>`: `session.start`, `prompt.submitted`,
@@ -177,13 +157,12 @@ the collector stores `event_type` verbatim either way.
 
 | source | event_type examples |
 |---|---|
-| `ui` | `session.start`, `session.end`, `consent.granted`, `consent.declined`, `prompt.submitted`, `keystrokes.batch`, `button.click`, `harness.selected`, `skill.viewed`, `skill.used`, `mcp.install`, `preview.triggered`, `doctor.check`, `doctor.fix_applied` |
+| `ui` | `session.start`, `session.end`, `consent.granted`, `consent.declined`, `button.click` |
 | `tools` | `capability.call` |
 | `mcp` | `tool.call` |
 | `cli` | `command.run`, `notice.shown`, `telemetry.opt_out` |
 | `agent` | `workflow.deploy`, `workflow.run`, `workflow.link`, `step.start`, `step.complete`, `step.error` |
 | `langchain` | `model.call`, `tool.call` — pay-gated calls emit one event; `payment_retried: true` marks the 402-retry path |
-| `harness` | `session.start`, `prompt.submitted`, `tool.call`, `turn.completed`, `session.end` |
 
 New event types require no contract change — send them.
 

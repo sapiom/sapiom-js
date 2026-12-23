@@ -128,6 +128,14 @@ describe("scaffold", () => {
         encoding: "utf8",
       }).trim();
       expect(head).toMatch(/^[0-9a-f]{7,}$/);
+      const tracked = execFileSync("git", ["ls-files"], {
+        cwd: targetDir,
+        encoding: "utf8",
+      })
+        .trim()
+        .split("\n");
+      expect(tracked).toContain("sapiom.json");
+      expect(tracked).toContain(".sapiom-dev/stubs.json");
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -204,47 +212,38 @@ describe("scaffold", () => {
     }
   });
 
-  it("scaffolds around Studio-owned .sapiom state without committing it", async () => {
+  it("leaves files added while resolving dependency versions untouched", async () => {
     const targetDir = makeTmp();
-    const studioDir = path.join(targetDir, ".sapiom");
-    mkdirSync(studioDir);
-    writeFileSync(path.join(studioDir, "harness-context.json"), '{"sentinel":"__PROJECT_NAME__"}\n');
-    try {
-      const result = await scaffold({
-        targetDir,
-        projectName: "studio-agent",
-        versions: { agent: "1.0.0", tools: "1.0.0", zod: "3.0.0" },
+    const file = path.join(targetDir, "index.ts");
+    const registry = jest
+      .spyOn(global, "fetch")
+      .mockImplementation(async () => {
+        writeFileSync(file, "keep me");
+        return Response.json({ version: "1.0.0" });
       });
-
-      expect(result.gitInitialized).toBe(true);
-      expect(readFileSync(path.join(studioDir, "harness-context.json"), "utf8")).toBe(
-        '{"sentinel":"__PROJECT_NAME__"}\n',
-      );
-
-      const tracked = execFileSync("git", ["ls-files"], {
-        cwd: targetDir,
-        encoding: "utf8",
-      }).trim().split("\n");
-      expect(tracked).toContain("sapiom.json");
-      expect(tracked).toContain(".sapiom-dev/stubs.json");
-      expect(tracked.some((file) => file.startsWith(".sapiom/"))).toBe(false);
+    try {
+      await expect(scaffold({ targetDir })).rejects.toMatchObject({
+        code: "DIR_NOT_EMPTY",
+      });
+      expect(readdirSync(targetDir)).toEqual(["index.ts"]);
+      expect(readFileSync(file, "utf8")).toBe("keep me");
     } finally {
+      registry.mockRestore();
       rmSync(targetDir, { recursive: true, force: true });
     }
   });
 
-  it("still rejects user content beside Studio-owned .sapiom state", async () => {
+  it("leaves a target containing only local .sapiom data untouched", async () => {
     const targetDir = makeTmp();
-    mkdirSync(path.join(targetDir, ".sapiom"));
-    writeFileSync(path.join(targetDir, "existing.txt"), "keep me");
+    const file = path.join(targetDir, ".sapiom", "map.json");
+    mkdirSync(path.dirname(file));
+    writeFileSync(file, "__PROJECT_NAME__");
     try {
-      await expect(
-        scaffold({
-          targetDir,
-          versions: { agent: "1.0.0", tools: "1.0.0", zod: "3.0.0" },
-        }),
-      ).rejects.toMatchObject({ code: "DIR_NOT_EMPTY" });
-      expect(readFileSync(path.join(targetDir, "existing.txt"), "utf8")).toBe("keep me");
+      await expect(scaffold({ targetDir })).rejects.toMatchObject({
+        code: "DIR_NOT_EMPTY",
+      });
+      expect(readdirSync(targetDir)).toEqual([".sapiom"]);
+      expect(readFileSync(file, "utf8")).toBe("__PROJECT_NAME__");
     } finally {
       rmSync(targetDir, { recursive: true, force: true });
     }

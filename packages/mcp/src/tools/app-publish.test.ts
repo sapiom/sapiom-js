@@ -218,7 +218,7 @@ describe("sapiom_dev_app_publish tool", () => {
   });
 
   it("says the link is a redirector, not a reverse proxy (SAP-3217)", () => {
-    // Studio feedback 7a59535a: "DURABLE link" plus "safe to hand to a teammate" reads
+    // "DURABLE link" plus "safe to hand to a teammate" reads
     // as a stable BASE url, so an agent points the app's own fetches at sub-paths of it.
     // The host serves the root (a 302), `/__status`, and `/hook`/`/hook/*` — every other
     // sub-path is its 404, never the app. Assert the claim, not one phrasing of it.

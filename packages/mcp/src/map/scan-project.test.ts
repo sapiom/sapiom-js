@@ -101,7 +101,9 @@ describe("describeProject", () => {
     expect(map.agents.find((agent) => agent.slug === "door")!.description).toBe("Front door server.");
   });
 
-  it("support desk: emit wrappers and shared timers form one system; byte-identical on every run", async () => {
+  // Scanning all 11 agents and their shared imports twice can exceed five seconds
+  // on shared CI runners. The source-scan benchmark enforces its own time budget.
+  it("support desk: emit wrappers and shared timers form one system; byte-identical on every run", { timeout: 15_000 }, async () => {
     const first = await mapOf(SUPPORT_DESK);
     const second = await mapOf(SUPPORT_DESK);
 

@@ -25,45 +25,6 @@ CI cannot do (see [Bootstrapping a new package](#bootstrapping-a-new-package)).
 > configure a Trusted Publisher for each on npmjs.com; both already exist there,
 > so no manual bootstrap publish is needed.
 
-## Desktop installers are a separate flow
-
-`@sapiom/harness-desktop` is `private` and never goes to npm. It ships as signed
-installers attached to a GitHub Release by
-`.github/workflows/desktop-release.yml`, on its own tag namespace so it can never
-trigger the npm publish above:
-
-| Tag             | Release     | Update channel        |
-| --------------- | ----------- | --------------------- |
-| `v1.2.3`        | final       | `latest` — every user |
-| `v1.2.3-beta.1` | pre-release | `beta` — testers only |
-
-Bump `packages/harness-desktop/package.json` **first**: the tag must match it
-exactly or the build fails, by design — that field names the artifacts and drives
-auto-update. Installed apps then update themselves in place, so a release only
-has to reach people once. Details and pitfalls, and how to cut a beta:
-`packages/harness-desktop/AGENTS.md`.
-
-To cut a final release:
-
-1. Merge the "chore: version packages" PR (see the normal flow below). It bumps
-   the desktop version. A change only in `@sapiom/harness` also bumps
-   `@sapiom/harness-desktop`; add an explicit `@sapiom/harness-desktop` changeset
-   when the desktop changelog should describe the change. Do not edit the version
-   PR by hand: every push to `main` regenerates it.
-2. Tag that version on `main`. The tag push is the release trigger, and only
-   organization owners can push `v*` tags:
-   ```bash
-   git fetch origin main
-   v=$(git show origin/main:packages/harness-desktop/package.json | node -p "JSON.parse(require('fs').readFileSync(0,'utf8')).version")
-   git tag "v$v" origin/main && git push origin "v$v"
-   ```
-   If that tag already exists, the version is not bumped yet.
-3. Approve the `desktop-release` environment on the workflow run. macOS
-   notarization can take about 35 minutes.
-
-A manual run of `desktop-release.yml` from `main` builds the installers without
-publishing a release.
-
 ## The normal flow (automated)
 
 0. **For an `@sapiom/mcp` release, refresh the bundled authoring primer first.**
@@ -254,49 +215,18 @@ place and recreate them from here if they are ever lost. Reviewer ids come from
      -f name=main -f type=branch
    ```
 
-2. **`desktop-release` environment**: same shape, admitting `v*` tags and `main`,
-   and holding the five signing secrets as environment secrets
-   (`packages/harness-desktop/scripts/mac-signing-secrets.sh` writes them there).
+   Create the environment before a workflow names it. GitHub creates a missing
+   environment on first use with no protection.
 
-   ```bash
-   gh api -X PUT repos/sapiom/sapiom-js/environments/desktop-release --input - <<'JSON'
-   {"reviewers":[{"type":"User","id":<reviewer id>}],"prevent_self_review":false,
-    "can_admins_bypass":false,
-    "deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
-   JSON
-   gh api -X POST repos/sapiom/sapiom-js/environments/desktop-release/deployment-branch-policies \
-     -f name='v*' -f type=tag
-   gh api -X POST repos/sapiom/sapiom-js/environments/desktop-release/deployment-branch-policies \
-     -f name=main -f type=branch
-   ```
+2. **No repository-level `NPM_TOKEN`.** Repository secrets reach every branch's
+   workflow runs. Check the names with
+   `gh api repos/sapiom/sapiom-js/actions/secrets --jq '.secrets[].name'`.
 
-   Both environments must exist before a workflow names them: GitHub creates a
-   missing environment on first use, with no protection at all.
-
-3. **No repository-level copies** of `CSC_LINK`, `CSC_KEY_PASSWORD`, `APPLE_ID`,
-   `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`, and no `NPM_TOKEN`. Repository
-   secrets reach every branch's workflow runs.
-   `gh api repos/sapiom/sapiom-js/actions/secrets --jq '.secrets[].name'` must
-   list none of them.
-
-4. **`v*` tag ruleset**: only organization owners create, move or delete release
-   tags.
-
-   ```bash
-   gh api -X POST repos/sapiom/sapiom-js/rulesets --input - <<'JSON'
-   {"name":"release-tags","target":"tag","enforcement":"active",
-    "conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},
-    "rules":[{"type":"creation"},{"type":"update"},{"type":"deletion"}],
-    "bypass_actors":[{"actor_id":1,"actor_type":"OrganizationAdmin","bypass_mode":"always"}]}
-   JSON
-   ```
-
-5. **npm**: each public package has exactly one Trusted Publisher, with
+3. **npm**: each public package has exactly one Trusted Publisher, with
    environment `npm-publish` (see above). Optionally set Publishing access to
    "Require two-factor authentication and disallow tokens", which leaves trusted
    publishing working.
 
-Order when setting this up from scratch: environments, environment secrets and
-the ruleset first; then the workflow change that names the environments; then
-the npm environment field (setting it earlier rejects the current workflow's
-tokens); then delete the repository-level secrets.
+Create the protected environment first, then update the workflow to use it.
+Set the npm environment field once the workflow names it so existing tokens
+remain valid during the transition. Remove any repository-level publish token.

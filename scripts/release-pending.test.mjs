@@ -14,7 +14,7 @@ async function packageRoot(t) {
   const manifests = {
     core: { name: "@sapiom/core", version: "1.0.0" },
     cli: { name: "@sapiom/cli", version: "2.0.0" },
-    desktop: { name: "@sapiom/desktop", version: "3.0.0", private: true },
+    internal: { name: "@sapiom/internal", version: "3.0.0", private: true },
   };
   for (const [dir, manifest] of Object.entries(manifests)) {
     await mkdir(join(root, "packages", dir), { recursive: true });
@@ -93,7 +93,7 @@ test("private packages are never looked up", async (t) => {
   const root = await packageRoot(t);
   const { fetchImpl, requested } = registry({});
   await pendingPackages({ root, fetchImpl });
-  assert.ok(requested.every((url) => !url.includes("desktop")));
+  assert.ok(requested.every((url) => !url.includes("internal")));
 });
 
 test("lookups bypass the registry CDN cache and carry a timeout", async (t) => {

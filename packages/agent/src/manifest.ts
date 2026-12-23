@@ -99,9 +99,7 @@ const workflowStepManifestSchema = z.object({
   timeoutMs: z.union([z.number().int().positive(), z.null()]),
   inputSchema: z.union([z.record(z.string(), z.unknown()), z.null()]),
   transitions: z.array(manifestTransitionSchema),
-  // Optional authoring fields — must be in the SCHEMA, not just the TS type and
-  // buildManifest output, or z.object() strips them on parse and the canvas
-  // (which reads the validated manifest) never sees an authored description.
+  // Include the optional authoring fields so parsing preserves them.
   description: z.union([z.string(), z.null()]).optional(),
   capabilities: z.array(z.string()).optional(),
 });

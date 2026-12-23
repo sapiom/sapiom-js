@@ -62,7 +62,9 @@ interface ServedInstructions {
 /**
  * Cache file for one `apiURL`, keyed so production and staging (or a local
  * backend) never overwrite each other: a readable, filesystem-safe form of the
- * host plus a short hash of the exact URL to rule out collisions.
+ * host plus a short hash of the exact URL to rule out collisions. The old
+ * unversioned cache can advertise a retired host even on the first offline
+ * launch after an upgrade. Keep the new cache separate from older clients.
  */
 export function instructionsCachePath(
   apiURL: string,
@@ -76,7 +78,7 @@ export function instructionsCachePath(
   const hash = createHash("sha256").update(apiURL, "utf8").digest("hex");
   return path.join(
     cacheDir,
-    `mcp-instructions-cache-${readable || "api"}-${hash.slice(0, 8)}.json`,
+    `mcp-instructions-cache-v2-${readable || "api"}-${hash.slice(0, 8)}.json`,
   );
 }
 

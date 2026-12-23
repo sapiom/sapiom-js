@@ -81,11 +81,9 @@ export interface StepDefinition<TShared extends Record<string, unknown> = Record
   readonly pause?: { readonly signal: string; readonly resumeStep: string };
   readonly inputSchema?: ZodType<unknown>;
   readonly timeoutMs?: number;
-  /** Human-authored one-liner for the canvas step inspector (Option A —
-   *  deterministic, no LLM; read by buildManifest exactly like inputSchema). */
+  /** Human-authored summary included in the step manifest. */
   readonly description?: string;
-  /** Sapiom capabilities this step declares it calls, shown in the inspector;
-   *  a run's actual call trace supersedes this when observed. */
+  /** Declared capabilities. The execution trace records the actual calls. */
   readonly capabilities?: readonly string[];
   run(input: unknown, ctx: AgentExecutionContext<TShared>): Promise<NextStepDirective>;
 }

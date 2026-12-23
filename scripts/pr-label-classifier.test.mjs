@@ -573,7 +573,6 @@ test("the path-labeler config declares every intended area mapping", () => {
   );
   const expected = {
     "area: agents": ["packages/agent/**", "packages/agent-runtime/**"],
-    "area: studio": ["packages/agent-studio/**", "packages/harness/**"],
     "area: sdk": ["packages/core/**", "packages/analytics-core/**"],
     "area: integrations": ["packages/axios/**", "packages/langchain/**"],
     "area: platform-tools": ["packages/mcp/**", ".claude-plugin/**"],

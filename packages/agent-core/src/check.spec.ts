@@ -2,9 +2,7 @@
  * Unit tests for the entry-input-contract warning (SAP-2227). The entry step's
  * `inputSchema` is the agent's public API (dashboard Run form, trigger snippet,
  * engine validation) — `check` warns, but does not fail, when it is undeclared,
- * so an opaque agent stays legal and the command exits 0. Living in `check()`
- * (not the CLI) means the sapiom_dev_agents_check MCP tool and the dashboard
- * canvas inherit the warning too.
+ * so an opaque agent stays legal and the command exits 0. The MCP tool shares this check.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

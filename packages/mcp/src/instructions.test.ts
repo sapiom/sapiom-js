@@ -26,6 +26,8 @@ describe("server instructions", () => {
 
     // This is the channel a capable client injects into the agent's context.
     expect(client.getInstructions()).toBe(AUTHORING_INSTRUCTIONS);
+    expect(client.getInstructions()).toContain("claude mcp add sapiom");
+    expect(client.getInstructions()).not.toMatch(/Agent Studio/i);
   });
 
   it("bundled snapshot is self-consistent: sha-256(body) equals the stamped digest", () => {
@@ -86,17 +88,8 @@ describe("server instructions", () => {
   });
 
   it("names the two servers by role and keeps distinct aliases in the registration commands (SAP-3179)", () => {
-    // Served since the 2.12 release (sapiom/Sapiom#5026, which folded the closed #4884 in);
-    // #814 parked this block while that wording was unserved, and this copy carries it from 2.14 on.
-    // Two-MCP frame: this server authors agents; the hosted capability server answers
-    // one-off calls. Under SAP-3179 both are named by ROLE — "the local authoring
-    // server", "the hosted capability server" — with the same phrases the Agent Studio
-    // system prompt uses, because the aliases differ by context: Studio wires `sapiom`
-    // (hosted) / `sapiom-dev` (local), while a plain Claude Code user registers `sapiom`
-    // (local) / `sapiom-direct` (hosted). A Studio session reads both texts, so "use the
-    // `sapiom` alias to author agents" pointed it at the remote server. Aliases survive
-    // only inside the two `claude mcp add` commands. The 2.6-era copy conflated the two
-    // servers onto one `sapiom` alias, which is why the negative assertions below exist.
+    // Clients choose aliases. Refer to each server by role outside the
+    // registration commands so a local alias cannot point to the wrong one.
     expect(AUTHORING_INSTRUCTIONS).toContain(
       "is **the local authoring server**",
     );
@@ -293,7 +286,7 @@ describe("server instructions", () => {
   });
 
   it("says an App Link is a redirector, not a reverse proxy, and how to reach the app (SAP-3217)", () => {
-    // 2.14 (sapiom/Sapiom#4926), from Studio feedback: an agent treated the durable URL as a
+    // 2.14 (sapiom/Sapiom#4926): an agent treated the durable URL as a
     // stable base and pointed the app's own fetches at sub-paths of it, which the host 404s.
     // The primer must name the redirect-then-`__status` discovery loop, its ordering trap, and
     // the token expiry that makes storing the address wrong too.

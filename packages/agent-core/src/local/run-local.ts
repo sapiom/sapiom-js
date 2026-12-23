@@ -59,8 +59,8 @@ export interface RunLocalOptions {
   /** Stub overrides (already parsed). Unmatched calls use built-in defaults. */
   stubs?: StubFile;
   maxAttemptsPerStep?: number;
-  /** Called synchronously at attempt start and settlement for live Studio
-   * observability. Exceptions are isolated by the dispatcher. */
+  /** Called synchronously at attempt start and settlement for live tracing.
+   * Exceptions are isolated by the dispatcher. */
   onStepTrace?: LocalStepTraceSink;
 }
 

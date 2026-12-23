@@ -160,6 +160,21 @@ describe("resolveEnvironment", () => {
 });
 
 describe("readCredentials", () => {
+  it("exposes only API key credentials from older files without rewriting them", async () => {
+    const file = structuredClone(sampleFile);
+    Object.assign(file.environments.production.credentials, {
+      delegatedTokens: { accessToken: "unused", refreshToken: "unused" },
+    });
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(file));
+
+    expect((await resolveEnvironment()).credentials).toEqual(sampleCredentials);
+    expect(await readCredentials("production")).toEqual(sampleCredentials);
+    expect(await readCredentialsOrThrow("production")).toEqual(
+      sampleCredentials,
+    );
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+
   it("should return credentials when they exist", async () => {
     vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(sampleFile));
 
@@ -331,15 +346,16 @@ describe("writeCredentials", () => {
     expect(fs.writeFile).toHaveBeenCalledTimes(1);
   });
 
-  it("should update existing file preserving other environments", async () => {
+  it("writes only API key credentials and preserves other environments", async () => {
     vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(sampleFile));
 
     const newCreds = { ...sampleCredentials, apiKey: "sk-new-key" };
+    const entry = { ...newCreds, delegatedTokens: { accessToken: "unused" } };
     await writeCredentials(
       "staging",
       "https://staging.app.sapiom.ai",
       "https://staging.api.sapiom.ai",
-      newCreds,
+      entry,
     );
 
     const written = JSON.parse(
@@ -438,6 +454,46 @@ describe("clearCredentials", () => {
     vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(sampleFile));
 
     await clearCredentials("nonexistent");
+    expect(fs.writeFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("a store written only by the CLI (no `environments` map)", () => {
+  const cliStore = { profiles: { default: { apiKey: "sk-cli" } } };
+
+  beforeEach(() => {
+    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(cliStore));
+  });
+
+  it("resolves the built-in preset instead of throwing", async () => {
+    const env = await resolveEnvironment();
+    expect(env.name).toBe("production");
+    expect(env.credentials).toBeNull();
+  });
+
+  it("reads no credential without throwing", async () => {
+    await expect(readCredentialsOrThrow("production")).resolves.toBeNull();
+  });
+
+  it("writes the environment and keeps the CLI's profiles", async () => {
+    await writeCredentials(
+      "production",
+      "https://app.sapiom.ai",
+      "https://api.sapiom.ai",
+      sampleCredentials,
+    );
+
+    const written = JSON.parse(
+      vi.mocked(fs.writeFile).mock.calls[0][1] as string,
+    );
+    expect(written.profiles).toEqual(cliStore.profiles);
+    expect(written.environments.production.credentials).toEqual(
+      sampleCredentials,
+    );
+  });
+
+  it("clears nothing without throwing", async () => {
+    await expect(clearCredentials("production")).resolves.toBeUndefined();
     expect(fs.writeFile).not.toHaveBeenCalled();
   });
 });
