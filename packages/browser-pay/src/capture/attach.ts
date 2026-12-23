@@ -1,6 +1,10 @@
 import type { AttachOptions } from "../interceptor.js";
 import { failAfter } from "../relay-transfers.js";
-import { parsePurchaseRules, type PurchaseRules } from "./match.js";
+import {
+  REQUEST_RULE,
+  parsePurchaseRules,
+  type PurchaseRules,
+} from "./match.js";
 import { tokenHandler } from "./token.js";
 import { UNMIGRATED_HANDLERS } from "../handler-registry.js";
 import { MAX_RULE_BYTES, RULES_UNAVAILABLE } from "./response.js";
@@ -15,12 +19,7 @@ export async function loadRules(options: AttachOptions) {
       injectionRef: revision,
       pageOrigin: rules.pageOrigin,
       versions: [2],
-      capabilities: [
-        "json-fields-v2",
-        "same-origin-placeholder",
-        "session-widget-lineage",
-        "widget-origin-v1",
-      ],
+      capabilities: ["json-fields-v2", REQUEST_RULE],
     };
     if (Buffer.byteLength(JSON.stringify(payload)) > 2048) throw new Error();
     const deadline = Date.now() + 1000;
@@ -68,10 +67,7 @@ export async function loadRules(options: AttachOptions) {
 function enrolled(plan: PurchaseRules) {
   return {
     ...plan,
-    handlers: [
-      ...plan.rules.map((rule) => tokenHandler(rule, true)),
-      ...UNMIGRATED_HANDLERS,
-    ],
+    handlers: [...plan.rules.map(tokenHandler), ...UNMIGRATED_HANDLERS],
   };
 }
 export type EnrolledRules = Awaited<ReturnType<typeof loadRules>>;

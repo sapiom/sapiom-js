@@ -11,21 +11,61 @@
       "origin": "https://fts-uat.cardconnect.com",
       "path": "/cardsecure/api/v1/ccn/tokenize",
       "method": "POST",
-      "capability": "same-origin-placeholder",
-      "frame": "same-origin-placeholder",
+      "capability": "request-rule-v1",
+      "frame": "request-rule-v1",
       "mediaType": "application/json",
-      "query": "none"
+      "query": "none",
+      "source": {
+        "kind": "placeholder",
+        "origin": "https://fts-uat.cardconnect.com"
+      },
+      "fields": {
+        "account": {
+          "kind": "base64",
+          "minBytes": 256
+        },
+        "encryptionhandler": {
+          "kind": "exact",
+          "value": "RSA_OAEP"
+        },
+        "source": {
+          "kind": "exact",
+          "value": "iToke"
+        },
+        "unique": {
+          "kind": "exact",
+          "value": false
+        }
+      }
     },
     {
       "id": "clover/test-tokenizer/test/token",
       "origin": "https://token-sandbox.dev.clover.com",
       "path": "/v1/tokens",
       "method": "POST",
-      "capability": "session-widget-lineage",
-      "frame": "session-widget-lineage",
+      "capability": "request-rule-v1",
+      "frame": "request-rule-v1",
       "mediaType": "application/json",
       "query": "none",
-      "headers": ["apikey"]
+      "headers": ["apikey"],
+      "source": {
+        "kind": "widget",
+        "origin": "https://checkout.sandbox.dev.clover.com"
+      },
+      "fields": {
+        "card.first6": {
+          "kind": "first6"
+        },
+        "card.last4": {
+          "kind": "last4"
+        },
+        "card.encrypted_pan": {
+          "kind": "encrypted"
+        },
+        "card.public_key_hash": {
+          "kind": "absent"
+        }
+      }
     }
   ]
 }

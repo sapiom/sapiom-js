@@ -1,6 +1,9 @@
 import { UnprovenTokenRequest } from "./capture/token.js";
-import { cardConnectHandler } from "./cardconnect-handler.js";
-import { cloverHandler } from "./clover-handler.js";
+import {
+  cardConnectHandler,
+  cardConnectDestinations,
+} from "./cardconnect-handler.js";
+import { cloverHandler, cloverDestinations } from "./clover-handler.js";
 import { wixHandler } from "./wix-handler.js";
 import type {
   HandlerPorts,
@@ -12,8 +15,8 @@ import type {
 export const UNMIGRATED_HANDLERS: readonly PspHandler[] = [wixHandler];
 // A released endpoint missing from a purchase plan must never become a generic payment.
 const tokenizerDestinations = new Set([
-  ...cardConnectHandler.destinations,
-  ...cloverHandler.destinations,
+  ...cardConnectDestinations,
+  ...cloverDestinations,
 ]);
 export function isTokenizerPost(method: string, url: string): boolean {
   return (

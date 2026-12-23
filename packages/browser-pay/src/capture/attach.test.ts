@@ -49,12 +49,51 @@ it.each([
   { rules: [{ ...card, code: "evaluate" }] },
   { rules: [{ ...card, origin: "https://*.example" }] },
   { rules: [{ ...card, path: "/*" }] },
+  {
+    rules: [
+      { ...card, path: "/order/:id" },
+      { ...card, id: "other/pay/test/token", path: "/order/123" },
+    ],
+  },
+  {
+    rules: [
+      { ...card, path: "/order/:id" },
+      { ...card, id: "other/pay/test/token", path: "/order/:number" },
+    ],
+  },
+  { rules: [{ ...card, path: "/../token" }] },
+  { rules: [{ ...card, method: "DELETE" }] },
+  { rules: [{ ...card, method: "GET", query: "fields" }] },
   { rules: [{ ...clover, headers: ["cookie"] }] },
-  { rules: [card, { ...clover, widgetOrigin: "https://*.example" }] },
-  { rules: [{ ...clover, id: "another/widget/test/token" }] },
-  { rules: [{ ...clover, id: "clover/other/test/token" }] },
-  { rules: [{ ...clover, origin: "https://different.example" }] },
-  { rules: [{ ...clover, path: "/other" }] },
+  {
+    rules: [
+      card,
+      { ...clover, source: { kind: "widget", origin: "https://*.example" } },
+    ],
+  },
+  { rules: [{ ...clover, source: undefined }] },
+  { rules: [{ ...clover, source: { ...clover.source, kind: "unwatched" } }] },
+  { rules: [{ ...clover, fields: {} }] },
+  { rules: [{ ...clover, fields: { "card..key": { kind: "filled" } } }] },
+  {
+    rules: [{ ...card, fields: { account: { kind: "base64", minBytes: 0 } } }],
+  },
+  { rules: [{ ...card, fields: { unique: { kind: "exact", value: 0 } } }] },
+  {
+    rules: [
+      { ...card, fields: { account: { kind: "filled", script: "execute" } } },
+    ],
+  },
+  {
+    rules: [
+      {
+        ...card,
+        fields: Object.fromEntries(
+          Array.from({ length: 9 }, (_, i) => [String(i), { kind: "digits" }]),
+        ),
+      },
+    ],
+  },
   { rules: [{ ...card, id: "wix/widget/test/token" }] },
   {
     rules: [

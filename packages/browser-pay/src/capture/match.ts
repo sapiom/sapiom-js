@@ -1,8 +1,11 @@
 import {
-  cloverTokenOrigins,
-  cloverTokenPath,
-  cloverWidgetOrigins,
-} from "./legacy-clover.js";
+  overlaps,
+  requestShape,
+  validPath,
+  type Destination,
+  type Shape,
+} from "./request.js";
+import { compileFields, type FieldCheck } from "./fields.js";
 import type { ProcessorEnvironment } from "../psp-handler.js";
 import { isRecord } from "../guards.js";
 
@@ -148,28 +151,22 @@ function matchesPost(
   );
 }
 
-export interface TokenRule {
+export const REQUEST_RULE = "request-rule-v1";
+
+export interface TokenRule extends Destination {
   profileId: string;
   environment: ProcessorEnvironment;
-  origin: string;
-  path: string;
-  frame: "same-origin-placeholder" | "session-widget-lineage";
-  widgetOrigin?: string;
-  forwardApiKey?: boolean;
+  shape: Shape;
+  source: { kind: "placeholder" | "widget"; origin: string };
+  checks: ReadonlyMap<string, FieldCheck>;
+  headers: readonly string[];
 }
 
 export interface PurchaseRules {
   merchantOrigin: string;
   expiresAt: number;
   rules: TokenRule[];
-  unsupportedDestinations: ReadonlySet<string>;
-}
-
-export function matchesToken(
-  rule: TokenRule,
-  request: ObservedRequest,
-): boolean {
-  return !!request.frameId && matchesPost(rule.origin, rule.path, request);
+  unsupportedDestinations: Destination[];
 }
 
 function parseTokenRule(
@@ -177,10 +174,10 @@ function parseTokenRule(
   environment: ProcessorEnvironment,
 ):
   | (TokenRule & { id: string })
-  | { id: string; unsupported: string }
+  | { id: string; unsupported: Destination }
   | undefined {
   if (!isRecord(value)) return;
-  const { id, frame, headers, path } = value;
+  const { id, frame, headers, path, method } = value;
   if (
     typeof id !== "string" ||
     id.length > 128 ||
@@ -189,65 +186,61 @@ function parseTokenRule(
     !isCaptureOrigin(value.origin) ||
     value.origin.length > 256 ||
     typeof path !== "string" ||
-    path.length > 256 ||
-    !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) ||
-    value.method !== "POST" ||
+    !validPath(path) ||
+    (method !== "POST" && method !== "GET" && method !== "PUT") ||
     value.capability !== frame ||
     typeof frame !== "string" ||
     !/^[a-z][a-z0-9-]{0,63}$/.test(frame)
   )
     return;
   // Reserve the destination, but never interpret a future format's private fields.
-  const unsupported = { id, unsupported: value.origin + path };
-  if (frame !== "same-origin-placeholder" && frame !== "session-widget-lineage")
-    return unsupported;
-  const fields = [
+  const destination: Destination = { origin: value.origin, path, method };
+  const unsupported = { id, unsupported: destination };
+  if (frame !== REQUEST_RULE) return unsupported;
+  const { source } = value;
+  const keys = [
     "id",
     "origin",
     "path",
     "method",
     "capability",
     "frame",
-    "mediaType",
     "query",
+    "source",
+    "fields",
   ];
-  const { widgetOrigin } = value;
-  if (frame !== "same-origin-placeholder") {
-    if (headers !== undefined) fields.push("headers");
-    if (widgetOrigin !== undefined) fields.push("widgetOrigin");
-  }
+  if (method !== "GET") keys.push("mediaType");
+  const shape = requestShape(value);
+  if (headers !== undefined) keys.push("headers");
   if (
-    !exact(value, fields) ||
-    value.mediaType !== "application/json" ||
-    value.query !== "none"
+    !exact(value, keys) ||
+    !shape ||
+    !isRecord(source) ||
+    !exact(source, ["kind", "origin"]) ||
+    !isCaptureOrigin(source.origin) ||
+    (source.kind !== "placeholder" && source.kind !== "widget") ||
+    (headers !== undefined &&
+      (!Array.isArray(headers) ||
+        headers.length !== 1 ||
+        headers[0] !== "apikey"))
   )
     return;
   const [profileId] = id.split("/");
-  if (
-    headers !== undefined &&
-    (!Array.isArray(headers) || headers.length !== 1 || headers[0] !== "apikey")
-  )
-    return;
-  if (
-    widgetOrigin !== undefined &&
-    (!isCaptureOrigin(widgetOrigin) || widgetOrigin.length > 256)
-  )
-    return;
-  // These existing routes have separate proof and relay semantics, not tokenizer evidence.
+  // Dedicated routes cannot acquire tokenizer permissions from a served profile.
   if (["wix", "adyen-checkout", "shopify-card-vault"].includes(profileId))
     return unsupported;
-  const base = { id, profileId, environment, origin: value.origin, path };
-  if (frame === "same-origin-placeholder") return { ...base, frame };
-  const legacy =
-    id === `clover/${environment}-tokenizer/${environment}/token` &&
-    value.origin === cloverTokenOrigins[environment] &&
-    path === cloverTokenPath;
-  if (!widgetOrigin && !legacy) return unsupported;
+  const checks = compileFields(value.fields);
+  if (checks === "unsupported") return unsupported;
+  if (!checks) return;
   return {
-    ...base,
-    frame,
-    widgetOrigin: widgetOrigin ?? cloverWidgetOrigins[environment],
-    forwardApiKey: headers !== undefined,
+    id,
+    profileId,
+    environment,
+    ...destination,
+    shape,
+    source: { kind: source.kind, origin: source.origin },
+    checks,
+    headers: headers ?? [],
   };
 }
 
@@ -281,18 +274,17 @@ export function parsePurchaseRules(
     return;
   const rules: TokenRule[] = [];
   const ids = new Set<string>();
-  const destinations = new Set<string>();
-  const unsupportedDestinations = new Set<string>();
+  const destinations: Destination[] = [];
+  const unsupportedDestinations: Destination[] = [];
   for (const raw of plan.rules) {
     const rule = parseTokenRule(raw, plan.mode);
     if (!rule || ids.has(rule.id)) return;
-    const destination =
-      "unsupported" in rule ? rule.unsupported : rule.origin + rule.path;
-    if (destinations.has(destination)) return;
+    const destination = "unsupported" in rule ? rule.unsupported : rule;
+    if (destinations.some((other) => overlaps(other, destination))) return;
     ids.add(rule.id);
-    destinations.add(destination);
-    // Skipping an unknown format must not turn its POST into a direct or generic send.
-    if ("unsupported" in rule) unsupportedDestinations.add(destination);
+    destinations.push(destination);
+    // Skipping an unknown format must not turn its request into a direct or generic send.
+    if ("unsupported" in rule) unsupportedDestinations.push(destination);
     else rules.push(rule);
   }
   if (!rules.length) return;

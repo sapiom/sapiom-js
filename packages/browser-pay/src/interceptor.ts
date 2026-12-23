@@ -35,6 +35,7 @@ import {
   readAttachedSessionId,
 } from "./paused-request.js";
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
+import { targets } from "./capture/request.js";
 import { isCaptureOrigin } from "./capture/match.js";
 import { RULES_UNAVAILABLE } from "./capture/response.js";
 import { loadRules, type EnrolledRules } from "./capture/attach.js";
@@ -96,8 +97,9 @@ export interface AttachOptions {
    * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
    * If supplied, processorProfiles must include a tokenizer and environment in the returned plan.
    * For a Wix-only, Adyen-only or Shopify-only selection, omit rules rather than expanding the list.
-   * Profiles may reuse the watched iToke account or encrypted widget card format.
-   * A different payload or browser proof requires SDK support. Unrecognized formats cannot authorize a send.
+   * Each attach fetches the request method, URL pattern, body format, browser source and field checks.
+   * New layouts using supported checks need no SDK upgrade. A new browser action still requires SDK support.
+   * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before submitting payment. Relay attempts during enrollment fail closed.
    */
@@ -1203,6 +1205,11 @@ class PaymentInterceptor {
         request.url,
         postDataPlan(request) !== "empty",
         this.number,
+      ) &&
+      // A GET may carry encrypted fields in its query with no clear placeholder.
+      !this.enrolled?.rules.some((rule) => targets(rule, request)) &&
+      !this.enrolled?.unsupportedDestinations.some((route) =>
+        targets(route, request),
       )
     ) {
       void this.settle(entry, "continue");
@@ -1313,9 +1320,9 @@ class PaymentInterceptor {
       return { action: "fail", reason: "unreadable_body" };
     }
     if (
-      this.enrolled &&
-      request.method.toUpperCase() === "POST" &&
-      this.enrolled.unsupportedDestinations.has(request.url.split(/[?#]/, 1)[0])
+      this.enrolled?.unsupportedDestinations.some((route) =>
+        targets(route, request),
+      )
     )
       return { action: "fail", reason: "destination_not_allowed" };
     const adyen =

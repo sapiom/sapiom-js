@@ -1,13 +1,12 @@
 import { startCdpStub, waitFor } from "../test/cdp-stub";
 import fixture from "../test/capture/capture-plan.v2.fixture.json";
-import negotiated from "../test/capture/capture-plan.v2.negotiated.fixture.json";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
 import { HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import { attachInterceptor, httpPaymentRelay } from "./index";
 
 // Replay the two released tokenizer shapes against the backend v2 fixture.
 const [releasedCard, releasedWidget] = fixture.rules;
-const cloverWidget = "https://checkout.sandbox.dev.clover.com";
+const cloverWidget = releasedWidget.source.origin;
 const placeholder = {
   number: "4242424242424242",
   injectionRef: fixture.revision,
@@ -24,63 +23,159 @@ const tokens = JSON.stringify({
 });
 const endpoint = `https://api.sapiom.test/v1/transactions/${fixture.checkoutId}/payment/relay`;
 
-// The backend HTTP example-vault selector deliberately omits headers, unlike Clover.
+// A backend can change the checks at the next attach without changing this SDK.
 const vault = {
+  ...releasedWidget,
   id: "example-vault/hosted/test/token",
   origin: "https://vault.example",
-  path: "/v1/tokens",
-  frame: "session-widget-lineage",
-  widgetOrigin: "https://checkout.vault.example",
-  method: "POST",
-  capability: "session-widget-lineage",
-  mediaType: "application/json",
-  query: "none",
+  source: { kind: "widget", origin: "https://checkout.vault.example" },
+  headers: undefined,
+};
+const required = {
+  ...vault.fields,
+  "card.keyId": { kind: "filled" },
+  "card.sequence": { kind: "digits" },
+};
+const newLayout = {
+  "payment.sealed": { kind: "base64", minBytes: 256 },
+  "payment.suffix": { kind: "last4" },
 };
 
-// New PSPs must be able to reuse the recorded payment formats without a client release.
+// The public rule contract changes transport independently of the card checks.
+const compact = (kid?: string) =>
+  [
+    Buffer.from(JSON.stringify({ alg: "dir", enc: "A256GCM", kid })).toString(
+      "base64url",
+    ),
+    "",
+    Buffer.alloc(12, 1).toString("base64url"),
+    "YWJj",
+    Buffer.alloc(16, 2).toString("base64url"),
+  ].join(".");
+const shapes = [
+  {
+    rule: {
+      method: "PUT",
+      path: "/orders/:id/card",
+      mediaType: "application/json",
+      query: "none",
+      fields: { "payment.sealed": { kind: "encrypted" } },
+    },
+    target: "/orders/cart-23/card",
+    body: JSON.stringify({ payment: { sealed: ciphertext } }),
+    invalid: [
+      { target: "/orders/cart%2F23/card" },
+      { target: "/orders/" + "a".repeat(129) + "/card" },
+    ],
+  },
+  {
+    rule: {
+      method: "POST",
+      path: "/submit",
+      mediaType: "application/x-www-form-urlencoded",
+      query: { channel: "web checkout" },
+      fields: { "payment.key": { kind: "filled" } },
+    },
+    target: "/submit?channel=web+checkout",
+    body: "payment.key=k-7",
+    invalid: [
+      { body: "payment.key=k-7&payment%2Ekey=other" },
+      { body: "payment.key=%GG" },
+      { target: "/submit?channel=web+checkout&other=1" },
+    ],
+  },
+  {
+    rule: {
+      method: "GET",
+      path: "/lookup",
+      mediaType: undefined,
+      query: "fields",
+      fields: { sealed: { kind: "base64", minBytes: 256 } },
+    },
+    target: "/lookup?sealed=" + encodeURIComponent(ciphertext),
+    body: "",
+    invalid: [
+      { target: "/lookup?sealed=%XX" },
+      { target: "/lookup?sealed=YQ%3D%3D" },
+      { body: "unexpected" },
+    ],
+  },
+  {
+    rule: {
+      method: "POST",
+      path: "/sealed",
+      mediaType: "application/jose",
+      query: "none",
+      fields: { kid: { kind: "filled" }, alg: { kind: "exact", value: "dir" } },
+    },
+    target: "/sealed",
+    body: compact("k-7"),
+    invalid: [{ body: compact() }, { body: compact("k-7") + ".extra" }],
+  },
+];
+
 it.each([
-  { format: "legacy", restricted: false },
-  { format: "legacy", restricted: true },
-  { format: "negotiated", restricted: false },
+  { format: "published", restricted: false },
+  { format: "transport", restricted: false },
+  { format: "published", restricted: true },
+  { format: "new layout", restricted: false },
   { format: "example-vault", restricted: false },
   { format: "keyed-widget", restricted: false },
+  { format: "new field", restricted: false },
   { format: "mixed", restricted: false },
   { format: "mixed", restricted: true },
 ])(
   "recognizes served formats independently of the hint ($format, restricted: $restricted)",
   async ({ format, restricted }) => {
+    const transport = format === "transport";
     const mixed = format === "mixed";
     const keyed = format === "keyed-widget";
-    const usesVault = mixed || keyed || format === "example-vault";
+    const usesVault = format !== "published";
+    const changed = format === "new field" || mixed;
+    const layout = format === "new layout";
     const accountProfile = mixed ? "acquirer-east" : "cardconnect";
     const widgetProfile = usesVault ? "example-vault" : "clover";
-    const widget = usesVault ? vault.widgetOrigin : cloverWidget;
+    const widget = usesVault ? vault.source.origin : cloverWidget;
     const card = mixed
       ? {
           ...releasedCard,
           id: `${accountProfile}/tokenizer/test/token`,
           origin: "https://secure.east.example",
+          source: {
+            kind: "placeholder",
+            origin: "https://secure.east.example",
+          },
         }
       : releasedCard;
-    const widgetRule = keyed
-      ? { ...vault, headers: ["apikey"] }
-      : usesVault
-        ? vault
-        : releasedWidget;
+    const widgetRule = !usesVault
+      ? releasedWidget
+      : {
+          ...vault,
+          headers: keyed ? ["apikey"] : undefined,
+          fields: layout ? newLayout : changed ? required : vault.fields,
+        };
+    const widgetBody = layout
+      ? JSON.stringify({ payment: { sealed: ciphertext, suffix: "4242" } })
+      : changed
+        ? JSON.stringify({
+            card: { ...JSON.parse(tokens).card, keyId: "k-7", sequence: "007" },
+          })
+        : tokens;
     const unsupported = {
-      ...releasedCard,
+      ...vault,
       id: "other/new/test/token",
       origin: "https://other.example",
+      fields: { ...required, "card.keyId": { kind: "future-proof" } },
+    };
+    const futureFormat = {
+      ...releasedCard,
+      id: "future/new/test/token",
+      origin: "https://future.example",
       frame: "future-proof",
       capability: "future-proof",
       mediaType: "application/x-www-form-urlencoded",
       query: "fixed",
       fieldNames: ["encrypted_account"],
-    };
-    const missingOrigin = {
-      ...releasedWidget,
-      id: "another/widget/test/token",
-      origin: "https://token.another.example",
     };
     let pageOrigin = fixture.merchantOrigin;
     let widgetOrigin = widget;
@@ -110,10 +205,25 @@ it.each([
     const posts: { url: string; key: string | null; body: unknown }[] = [];
     const plan = {
       ...fixture,
-      rules: mixed
-        ? [unsupported, missingOrigin, card, widgetRule]
-        : format === "negotiated"
-          ? negotiated.rules
+      rules: transport
+        ? [
+            ...shapes.map(({ rule }, i) => ({
+              ...card,
+              ...rule,
+              id: `checkout/flow-${i}/test/token`,
+            })),
+            {
+              ...card,
+              id: "unsupported/query/test/token",
+              path: "/disabled/:id",
+              method: "GET",
+              mediaType: undefined,
+              query: "fields",
+              fields: { sealed: { kind: "future-proof" } },
+            },
+          ]
+        : mixed
+          ? [unsupported, futureFormat, card, widgetRule]
           : [card, widgetRule],
       expiresAt: Date.now() + 60_000,
     };
@@ -168,12 +278,7 @@ it.each([
             injectionRef: fixture.revision,
             pageOrigin,
             versions: [2],
-            capabilities: [
-              "json-fields-v2",
-              "same-origin-placeholder",
-              "session-widget-lineage",
-              "widget-origin-v1",
-            ],
+            capabilities: ["json-fields-v2", "request-rule-v1"],
           },
         },
       ]);
@@ -209,6 +314,8 @@ it.each([
         url: string,
         postData: string,
         expected = "Fetch.failRequest",
+        method = "POST",
+        mediaType: string | null = "application/json",
       ) => {
         stub.emit({
           method: "Fetch.requestPaused",
@@ -219,13 +326,13 @@ it.each([
             resourceType: "XHR",
             request: {
               url,
-              method: "POST",
+              method,
               headers: {
-                "Content-Type": "application/json",
+                ...(mediaType ? { "Content-Type": mediaType } : {}),
                 apikey: "widget-key",
                 Cookie: "private",
               },
-              postData,
+              ...(postData ? { postData } : {}),
             },
           },
         });
@@ -240,6 +347,52 @@ it.each([
           stub.commands.find((c) => c.params.requestId === id)?.method,
         ).toBe(expected);
       };
+      if (transport) {
+        await pause(
+          "unsupported GET",
+          "number",
+          card.origin + "/disabled/123?sealed=secret",
+          "",
+          "Fetch.failRequest",
+          "GET",
+          null,
+        );
+        for (const [i, { rule, body, target, invalid }] of shapes.entries()) {
+          const media = rule.mediaType ?? null;
+          for (const [n, change] of invalid.entries()) {
+            await pause(
+              `refuse-${i}-${n}`,
+              "number",
+              card.origin +
+                ("target" in change ? (change.target ?? target) : target),
+              "body" in change ? (change.body ?? body) : body,
+              "Fetch.failRequest",
+              rule.method,
+              media,
+            );
+          }
+          expect(posts).toHaveLength(i + 1);
+          await pause(
+            `accept-${i}`,
+            "number",
+            card.origin + target,
+            body,
+            "Fetch.fulfillRequest",
+            rule.method,
+            media,
+          );
+          expect(posts[i + 1].body).toMatchObject({
+            profileId: "checkout",
+            request: {
+              url: card.origin + target,
+              body,
+              method: rule.method,
+              headers: { origin: card.origin },
+            },
+          });
+        }
+        return;
+      }
       const refusals: string[] = [];
       handle.on((event) => {
         if (event.type === "failed") refusals.push(event.reason);
@@ -247,20 +400,62 @@ it.each([
       const url = widgetRule.origin + widgetRule.path;
       if (mixed) {
         await pause(
-          "unsupported",
-          "number",
+          "unsupported kind",
+          "widget",
           unsupported.origin + unsupported.path,
+          widgetBody,
+        );
+        await pause(
+          "unknown format",
+          "number",
+          futureFormat.origin + futureFormat.path,
           account,
         );
         widgetOrigin = cloverWidget;
-        await pause(
-          "missing origin",
-          "widget",
-          missingOrigin.origin + missingOrigin.path,
-          tokens,
-        );
-        await pause("cannot inherit Clover origin", "widget", url, tokens);
+        await pause("cannot inherit Clover origin", "widget", url, widgetBody);
         widgetOrigin = widget;
+      }
+      if (changed) {
+        await pause(
+          "missing key",
+          "widget",
+          url,
+          widgetBody.replace(',"keyId":"k-7"', ""),
+        );
+        await pause(
+          "empty key",
+          "widget",
+          url,
+          widgetBody.replace('"k-7"', '""'),
+        );
+        await pause(
+          "non-digits",
+          "widget",
+          url,
+          widgetBody.replace('"007"', '"7a"'),
+        );
+      }
+      if (layout) await pause("old layout", "widget", url, tokens);
+      if (!usesVault) {
+        await pause(
+          "unexpected key hash",
+          "widget",
+          url,
+          tokens.replace('"card":{', '"card":{"public_key_hash":null,'),
+        );
+        await pause(
+          "empty encrypted value",
+          "widget",
+          url,
+          tokens.replace(ciphertext, ""),
+        );
+        for (const [id, body] of [
+          ["wrong source", account.replace("iToke", "other")],
+          ["not boolean", account.replace("false", '"false"')],
+          ["short cipher", account.replace(ciphertext, "YQ==")],
+          ["unpadded", account.replace(/==/, "")],
+        ])
+          await pause(id, "number", card.origin + card.path, body);
       }
       await pause(
         "ordinary",
@@ -273,17 +468,17 @@ it.each([
         "wrong digits",
         "widget",
         url,
-        tokens.replace('"4242"', '"1111"'),
+        widgetBody.replace('"4242"', '"1111"'),
       );
-      await pause("query", "widget", url + "?extra", tokens);
+      await pause("query", "widget", url + "?extra", widgetBody);
       // Missing token proof is a destination refusal, not competing handler claims.
       expect(refusals[refusals.length - 1]).toBe("destination_not_allowed");
       await pause("wrong frame", "page", card.origin + card.path, account);
       widgetOrigin = "https://other.example";
-      await pause("unrelated widget", "widget", url, tokens);
+      await pause("unrelated widget", "widget", url, widgetBody);
       widgetOrigin = widget;
       pageOrigin = "https://sibling.example";
-      await pause("wrong store", "widget", url, tokens);
+      await pause("wrong store", "widget", url, widgetBody);
       pageOrigin = fixture.merchantOrigin;
       expect(posts).toHaveLength(1);
       await pause(
@@ -293,7 +488,7 @@ it.each([
         account,
         restricted ? "Fetch.failRequest" : "Fetch.fulfillRequest",
       );
-      await pause("widget", "widget", url, tokens, "Fetch.fulfillRequest");
+      await pause("widget", "widget", url, widgetBody, "Fetch.fulfillRequest");
       const sent = (
         profileId: string,
         body: string,
@@ -313,7 +508,6 @@ it.each([
             url,
             body,
             headers: {
-              "content-type": "application/json",
               origin,
               ...(profileId === widgetProfile && (!usesVault || keyed)
                 ? { apikey: "widget-key" }
@@ -333,11 +527,11 @@ it.each([
                 card.origin,
               ),
             ]),
-        sent(widgetProfile, tokens, url, widget),
+        sent(widgetProfile, widgetBody, url, widget),
       ]);
       const clock = jest.spyOn(Date, "now").mockReturnValue(plan.expiresAt);
       try {
-        await pause("expired", "widget", url, tokens);
+        await pause("expired", "widget", url, widgetBody);
       } finally {
         clock.mockRestore();
       }
