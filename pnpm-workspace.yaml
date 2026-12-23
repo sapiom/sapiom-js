@@ -25,12 +25,16 @@ overrides:
   "fast-uri@3": ^3.1.9
   "fast-xml-parser@4": ^5.12.1
   "handlebars@4": ^4.7.10
-  "hono@4": ^4.13.16
+  "hono@4": ^4.13.26
   "@hono/node-server@1": ^2.1.6
   "ip-address@10": ^10.7.4
   "js-yaml@3": ^3.15.2
   "js-yaml@4": ^4.3.2
   "langsmith@0.3": ^0.6.0
+  # No minimatch 9.x or 10.x release has the fixes. These two development tools
+  # work with 11. Keep the keys scoped: ESLint 8 and glob 7 need minimatch 3.
+  "@stryker-mutator/core@9>minimatch": ^11.0.10
+  "@typescript-eslint/typescript-estree@7>minimatch": ^11.0.10
   "postcss@8": ^8.5.23
   "proxy-addr@2": ^2.0.8
   "qs@6": ^6.16.1
