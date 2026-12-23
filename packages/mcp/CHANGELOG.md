@@ -112,20 +112,13 @@
 
 ### Minor Changes
 
-- 12fa3c9: Agent Studio sessions now read Sapiom's served platform authoring rules. On session start the harness fetches `GET /v1/agents/authoring-rules` and inlines the body into the session's copy of the `sapiom-agent-authoring` skill, replacing the bundled summaries, so a rules change reaches Studio without a package release. On any failure, or with `SAPIOM_AUTHORING_RULES_FETCH_DISABLED=1`, the session keeps the bundled skill; the skill's last line names which copy it got (`source: served` or `source: bundled`). `@sapiom/mcp/auth` exports `fetchServedContent`, the one fetch the MCP primer, the Studio system prompt, the drift check and the session skill now share.
+- 12fa3c9: Export `fetchServedContent` from `@sapiom/mcp/auth`. The MCP primer and authoring rules drift check use the same fetch implementation.
 
 ## 0.19.2
 
 ### Patch Changes
 
-- efef2da: Studio's agent map now shows Jev's role and edge labels, as `sapiom_dev_map` does: cached per project and shown only at p ≥ 0.8. Edges from different agents no longer merge into one shared line, so each line shows who calls whom. `accountEvaluate` is exported from `@sapiom/mcp/map`.
-
-## 0.19.1
-
-### Patch Changes
-
-- Updated dependencies [45c2846]
-  - @sapiom/agent-map@0.4.0
+- efef2da: Export `accountEvaluate` from `@sapiom/mcp/map`.
 
 ## 0.19.0
 
@@ -138,16 +131,14 @@
   - **Steps** come from `agents check`.
   - **Triggers and deploy state** come from the signed-in account.
 
-  The source scan Studio's agent Canvas uses now lives in `@sapiom/mcp/map`, and `@sapiom/harness` imports it from there. The Canvas behaves the same.
+  The source scanner is available from `@sapiom/mcp/map`.
 
 - ec3d07a: `sapiom_dev_map` labels the map with Jev when you are signed in. Each described agent gets a `role` (intake, worker, orchestrator, reporter, monitor or utility) and each launch or event edge a `label` (hands work to, feeds data to or monitors), shown only when its probability is at least 0.8. One batched call to `jev-1.13.0` per map, and only for questions not already in `.sapiom/cache/map-labels.json`, so an unchanged map makes no call and its labels never flip. Signed out, with `platform: false`, or when Jev fails or is slow, the map says `labels: "unavailable"` and is otherwise unchanged.
 
 ### Patch Changes
 
-- Updated dependencies [600ac11]
-  - @sapiom/agent-map@0.3.0
-  - @sapiom/agent-core@0.15.4
-  - @sapiom/sandbox-preview@0.1.30
+- @sapiom/agent-core@0.15.4
+- @sapiom/sandbox-preview@0.1.30
 
 ## 0.18.0
 
@@ -185,9 +176,6 @@
 
 ### Minor Changes
 
-- d532e49: Verify Studio host context over bounded authenticated loopback requests. Recognize
-  legacy Studio launches and keep invalid or unavailable Studio context distinct
-  from standalone access. No shared map tools or new instructions activate yet.
 - c8c706e: Serve the authoring primer live → last-known-good → bundled, and stop pinning the bundled copy
   to the backend by digest (SAP-3579).
 
@@ -212,10 +200,6 @@
     content release no longer needs a paired sapiom-js PR to keep this package green; the
     backend's matching `SAPIOM_JS_FALLBACK_DIGEST` pin is removed in sapiom/Sapiom separately.
 
-- b052979: Add a browser-safe Studio host protocol and an offline MCP capability descriptor.
-  The probe reports the installed package identity without starting the server; map
-  features remain inactive until their implementations and Studio activation land.
-
 ### Patch Changes
 
 - 1a3db42: Re-sync the offline `AUTHORING_INSTRUCTIONS` fallback with the served 2.14 primer (SAP-3178,
@@ -228,14 +212,8 @@
   exposure caveats). The tools themselves shipped in 0.15.0; this moves only the offline copy of
   the text that teaches them. The digest pin now matches the backend's `SAPIOM_JS_FALLBACK_DIGEST`.
 - Updated dependencies [0c6e945]
-- Updated dependencies [b052979]
-- Updated dependencies [d9d6b13]
-- Updated dependencies [8a77b06]
-- Updated dependencies [5e9aacd]
-- Updated dependencies [5b61bac]
 - Updated dependencies [85610db]
   - @sapiom/agent-core@0.14.3
-  - @sapiom/agent-map@0.2.0
   - @sapiom/sandbox-preview@0.1.25
 
 ## 0.16.0
@@ -255,8 +233,7 @@
 
   - The `sapiom-agent-authoring` skill's platform chapters are now a short
     summary plus a pointer to the served section, bracketed by
-    `<!-- section: … -->` markers so a Studio session can splice the served text
-    in. The authoring mechanics (step model, directives, `ctx.shared`,
+    `<!-- section: … -->` markers. The authoring mechanics (step model, directives, `ctx.shared`,
     pause/resume, stubs) are unchanged.
   - Every scaffolded `AGENTS.md` (both `@sapiom/agent-core` templates, the
     `@sapiom/cli` template and all gallery examples) and `examples/AUTHORING.md`
@@ -276,8 +253,7 @@
     `node scripts/authoring-rules-stamp.mjs --from-served` moves every stamp in
     the repo to the current release at once.
 
-- fefb4f8: Expose the shared credential-store path to authenticated local integrations and stop affected Studio-managed Claude sessions and background tasks when the current Sapiom connection is removed.
-- d7f5c04: Let Studio request and privately retain a delegated signed-in user credential alongside its existing organization connection. Serialize user-token refresh with Studio login/sign-out, persist rotations atomically, and revoke the user-token family on sign-out when the backend is reachable. Existing CLI callers and legacy project ownership remain unchanged.
+- fefb4f8: Expose the shared credential-store path to authenticated local integrations.
 - 5d18ba3: Expose all four backend trigger kinds from the local authoring MCP (SAP-3174).
   `sapiom_dev_agents_schedule` now accepts `kind: "event"` (+ `eventType`) and
   `kind: "webhook"` alongside `schedule_cron` / `schedule_once`. A webhook create
@@ -311,21 +287,7 @@
 ### Patch Changes
 
 - 0710301: Say that an App Link is a redirector, not a reverse proxy. `sapiom_dev_app_publish`'s description and its publish summary now state that the link's root answers a 302 to whichever preview URL is currently serving the app, that sub-paths are not proxied, and that the app's own API therefore lives at the preview URL — which must be re-resolved per use rather than stored, because it changes when a wake recreates the sandbox and for an org-scoped app carries a short-lived token that expires. They also say who can take those routes: for an org-scoped app the redirect and `GET {link}/__status` both need a logged-in member's browser session rather than an API key, so its API is browser-only and a machine caller needs the app published `public` (whose link and `__status` need no session) or inbound traffic on `/hook/…`, which requires `webhooksEnabled`, off by default. The summary branches on visibility, so a public app is not warned about a gate it does not have.
-- 6b0b11f: Name the two Sapiom MCP servers by role in both offline fallbacks — "the local
-  authoring server" and "the hosted capability server" — instead of by registration
-  alias (SAP-3179).
-
-  The two texts disagreed: the Studio prompt called the servers `sapiom` (hosted) and
-  `sapiom-dev` (local), which is what Studio registers; the authoring primer called them
-  `sapiom` (local) and `sapiom-direct` (hosted), which is what a plain Claude Code user is
-  told to register. A Studio session reads both, so "use the `sapiom` alias to author
-  agents" pointed it at the remote server the prompt had just said not to call while
-  authoring. Aliases now appear only inside the two `claude mcp add` commands, which are
-  unchanged. The Studio prompt also disambiguates the two same-named `sapiom_authenticate`
-  / `sapiom_status` pairs, so a session signs in against the local server.
-
-  Both digest pins move with the bodies. The paired backend content release
-  (sapiom/Sapiom#4884) must adopt the same two bodies for the cross-repo pins to agree.
+- 6b0b11f: Refer to the local authoring server and the hosted capability server by role in the offline primer (SAP-3179). Registration aliases appear only in the two `claude mcp add` commands.
 
 - Updated dependencies [4c9bafb]
 - Updated dependencies [5d18ba3]
@@ -335,10 +297,7 @@
 
 ### Minor Changes
 
-- 8ae573b: App Link management from `sapiom-dev` (SAP-3178). `sapiom_dev_app_publish` publishes, and
-  only publishes; everything else about a link was REST-only behind an `org.write` key, so a
-  Studio user who published a webhook receiver could not turn webhooks on from Studio. Three new
-  tools close that:
+- 8ae573b: Add three App Link management tools to `sapiom-dev` (SAP-3178).
 
   - **`sapiom_dev_app_list`** — every App Link in the organization: URL, visibility, whether
     webhooks are on (and the `/hook` URL when they are), spend cap, wake rate limit, wake state.
@@ -372,17 +331,14 @@
   - **App Link webhooks** — `/hook/*` forwarding, off by default behind `webhooksEnabled`, 60 s
     hold, byte-exact body so third-party signature schemes verify inside the app.
 
-  `@sapiom/mcp`'s `AUTHORING_INSTRUCTIONS` (primer 2.9) and `@sapiom/harness`'s
-  `DEFAULT_SYSTEM_PROMPT` (1.1) move with their digest pins; the 2.9 primer also drops the
+  The `@sapiom/mcp` primer moves to 2.9 with an updated digest. It drops the
   `deadlineMinutes` clause that offered a knob `llm.run` does not have. The
   `sapiom-agent-authoring` skill gains a pointer to where these are taught, not a restatement.
 
   Naming note: the 2.9 primer spells the receipts and replay routes with their real
   `/v1/workflows/` REST prefix, because no tool or docs page covers them yet and the routes
   are the only surface that exists. The primer's guard is therefore scoped to the per-step
-  executions path it was written about. The Studio system prompt, which is Agent Studio
-  visible text and subject to the terminology gate, names the same routes without the prefix
-  and defers to the primer for the full paths.
+  executions path it was written about.
 
 - Updated dependencies [e690f7c]
   - @sapiom/agent-core@0.13.5
@@ -392,7 +348,7 @@
 
 ### Minor Changes
 
-- ae0a77e: Resolve the latest saved credential and selected environment whenever Agent Studio creates, resumes, or runs a background Claude session. A confirmed credential removal now clears the launch key, while a malformed or unreadable store preserves the last-known key. Unknown selected environments now fail the affected launch with an explicit configuration error instead of silently routing it to production. Preserve `--no-auth` as a process-wide opt-out and expose a strict credential-store reader for safe live reconciliation.
+- ae0a77e: Export `readCredentialsOrThrow` so callers can distinguish missing credentials from an unreadable or malformed credential store.
 
 ### Patch Changes
 
@@ -559,52 +515,7 @@
 
 ### Patch Changes
 
-- f21f6a6: Windows: sessions create and deliver their prompt, the canvas refreshes, and nothing pops a console window
-
-  The desktop app was unusable on Windows — every `POST /api/sessions` answered
-  `500 {"error":"internal error"}`, and when a session did start, its first
-  prompt never reached the agent. Root-caused on a real machine and fixed
-  end to end.
-
-  - **Sessions.** Claude Code's own native auto-updater had renamed the running
-    `claude.exe` to `claude.exe.old.<ts>` inside the app-managed npm prefix and
-    never written the replacement, so every spawn failed while `doctor` (which
-    shells `where`) still reported the agent present. Boot now verifies the
-    agent actually spawns, repairs the managed install when it doesn't, and sets
-    `DISABLE_AUTOUPDATER` for installs the app owns. The refusal itself names
-    the situation instead of "target could not be determined".
-  - **The first prompt.** It is held until the session reports ready, which only
-    happens when the generated `SessionStart` hook POSTs back — and Claude Code
-    runs hooks through Git Bash on Windows, which cannot resolve a `.cmd`, so
-    the desktop's `node.cmd`-only shims meant the hook never ran. The host now
-    ships npm's extensionless sh shim too, a 20s hook-timeout fallback rescues a
-    session whose hook chain is broken (gated on Claude's blocking-prompt
-    screens so it can never answer a trust dialog), `emit.cjs` gets budgets a
-    cold loopback survives (SessionStart only — the other hooks block the
-    agent), and multi-line prompts are paste-wrapped under ConPTY, which hides
-    the bracketed-paste announcement.
-  - **Console windows.** The `sapiom-dev` MCP server was launched via `npx`,
-    whose `cmd.exe` sat on screen as a persistent blank window; closing it
-    killed the server and every later tool call hung. The app now installs
-    `@sapiom/mcp` into its own prefix and launches it through the app binary
-    (GUI subsystem — no console can exist), and every `child_process` call
-    across the harness, agent-core, the MCP and the desktop passes
-    `windowsHide`.
-  - **Canvas.** `fs.watch` reports native separators, so the watcher's
-    POSIX-literal comparison never matched on Windows and `canvas.reload` was
-    never published — every canvas hot-reload was silently dead there (the
-    "Preparing your agent" placeholder outliving a finished install was the
-    visible symptom).
-  - **Diagnosis.** 500s now carry the real message (and errno) instead of
-    "internal error", the desktop tees its main-process log to
-    `<userData>/logs/main.log`, and spawn failures map to actionable 4xx.
-  - **Also:** Git is provisioned from git-for-windows' checksum-pinned MinGit
-    when a Windows machine has none (template clone and deploy shell out to a
-    real `git`); client-supplied `cwd` is normalized server-side and the SPA's
-    path helpers understand both separators; gateway requests time out instead
-    of hanging an MCP tool call for minutes; and the updater falls back to
-    HTTP/1.1, names a GitHub 429 for what it is, and bounds every path that can
-    reach GitHub.
+- f21f6a6: Open the OAuth sign-in page asynchronously on Windows without a visible console window. Preserve query parameters in the sign-in URL.
 
 - Updated dependencies [f21f6a6]
   - @sapiom/agent-core@0.10.7
@@ -613,14 +524,9 @@
 
 ### Patch Changes
 
-- 19b8bbb: Install a new agent's dependencies on scaffold, and turn the Canvas's "Could not resolve …" render error into an actionable "run npm install" hint
+- 19b8bbb: Add the `installDependencies` option to `scaffold()` and report success through `dependenciesInstalled`. The `sapiom_dev_agents_scaffold` tool enables it. Scaffolding still succeeds when npm is missing or offline.
 
-  The Canvas step-graph extraction (`check` / `loadDefinition`) esbuild-bundles a project's `index.ts` resolving its imports — `@sapiom/agent`, `zod`, … — from the project's own `node_modules`. A newly-scaffolded (or freshly-cloned) agent whose deps were never installed therefore failed its very first, unprompted Canvas render with a raw esbuild wall (`Could not resolve "@sapiom/agent" … Could not resolve "zod"`), which the failure panel relayed verbatim.
-
-  Two fixes:
-
-  - `scaffold()` gains an opt-in `installDependencies` flag (returned as `dependenciesInstalled`), and the `sapiom_dev_agents_scaffold` MCP tool — the Studio's create path — now passes it, so a new agent opens with a working Canvas. Best-effort and non-fatal: a missing/offline npm still yields a successful scaffold. The `installProjectDependencies` helper (previously demo-only inside the harness's example seed) now lives in `@sapiom/agent-core` and is shared by both.
-  - `check` and `loadDefinition` now route bundle failures through `describeBundleFailure`, which detects the "no `node_modules` + unresolved import" case and returns `Dependencies are not installed. Run \`npm install\` in <dir>, then try again.` (preserving the raw esbuild detail). Every other bundle failure's message is unchanged.
+  `@sapiom/agent-core` exports `installProjectDependencies`. When imports fail because dependencies are missing, `check` and `loadDefinition` suggest running `npm install` and preserve the original esbuild diagnostics.
 
 - Updated dependencies [19b8bbb]
   - @sapiom/agent-core@0.10.5
@@ -644,40 +550,20 @@
   account-free local validation from metered cloud builds and production runs,
   and make execution inspection's cost-agnostic evidence boundary explicit.
 - 25fc26f: Make local agent runs parse step inputs through their Zod schemas like production, normalize relative check directories, stage and retry gallery clones across branch-propagation delays, and clarify that local validation stubs Sapiom capability traffic without sandboxing arbitrary author-code side effects.
-- 9addb66: Keep Agent Studio workspace discovery consistent across scanning, live updates, and the folder picker; preserve Studio state when cloning gallery templates; and clarify bundled starter network requirements.
 - Updated dependencies [1000510]
 - Updated dependencies [25fc26f]
-- Updated dependencies [9addb66]
   - @sapiom/agent-core@0.10.3
 
 ## 0.12.1
 
 ### Patch Changes
 
-- 87636c1: Make bundled starters work from a fresh Agent Studio session by preserving Studio-owned state, writing the project discovery marker, and handing Claude the local scaffold MCP tool directly.
+- 87636c1: Clarify that scaffolding can query npm for dependency versions and requires no Sapiom account.
 - Updated dependencies [87636c1]
   - @sapiom/agent-core@0.10.2
   - @sapiom/sandbox-preview@0.1.12
 
 ## 0.12.0
-
-### Minor Changes
-
-- be2b81b: Studio feedback: `sendFeedback` SDK function + the `sapiom_send_feedback` MCP tool (SAP-2286).
-
-  `@sapiom/agent-core` gains `sendFeedback({ message, context?, clientMeta? }, client)`, which POSTs
-  to `/v1/studio-feedback` and returns the stored record's id. Because that route sits at the API host
-  root rather than under `/v1/workflows`, `GatewayClient` gains one new public method,
-  `postAtHostRoot(path, body?)` — a separate method rather than a special-cased path prefix, so a call
-  site always declares which base its path is relative to. Every JSON request now funnels through a
-  single private `send()` (`openStream` keeps its own handshake path); as a side effect a `NETWORK`
-  error message now names the full URL instead of only the base.
-
-  `@sapiom/mcp` registers `sapiom_send_feedback`, which relays a user's feedback along with
-  client-side context it gathers itself (package version, platform, arch, node version, environment,
-  timestamp) so the model never has to read that off the machine. Internal: `ok`/`fail`/`gatewayClient`
-  moved from `tools/agents.ts` to a new `tools/shared.ts`, and `packageVersion()` from `analytics.ts`
-  to a new `version.ts`.
 
 ### Patch Changes
 
@@ -705,9 +591,7 @@
   the plugin so agents route "preview this app" asks correctly.
 - Updated dependencies [696f111]
 - Updated dependencies [48fb35c]
-- Updated dependencies [95bfcd1]
 - Updated dependencies [bf44229]
-- Updated dependencies [dab6d44]
 - Updated dependencies [ebfa0bc]
 - Updated dependencies [58ec57f]
   - @sapiom/agent-core@0.9.2
@@ -744,7 +628,7 @@
 
 ### Minor Changes
 
-- 020139a: Add a `./auth` subpath export (`@sapiom/mcp/auth`) re-exporting the browser-OAuth flow (`performBrowserAuth`) and the `~/.sapiom/credentials.json` store (`resolveEnvironment`, `readCredentials`, `writeCredentials`, `clearCredentials`) — for consumers (e.g. `@sapiom/harness`) that want Sapiom's login without importing the MCP server entrypoint, which starts an stdio server as a side effect on import.
+- 020139a: Add a `./auth` subpath export (`@sapiom/mcp/auth`) re-exporting the browser-OAuth flow (`performBrowserAuth`) and the `~/.sapiom/credentials.json` store (`resolveEnvironment`, `readCredentials`, `writeCredentials`, `clearCredentials`) — for consumers that want Sapiom's login without importing the MCP server entrypoint, which starts an stdio server as a side effect on import.
 
   The package now declares an `exports` map (`"."` and `"./auth"`); `main`/`types` are unchanged for non-exports-aware consumers, but this does mean a deep import like `@sapiom/mcp/dist/auth.js` is no longer resolvable — use `@sapiom/mcp/auth` instead.
 

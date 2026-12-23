@@ -38,20 +38,10 @@
     "prepublishOnly": "pnpm build"
   },
   "dependencies": {
-    "@sapiom/agent": "workspace:^",
     "@sapiom/agent-core": "workspace:^",
     "@sapiom/analytics-core": "workspace:^",
     "@sapiom/sandbox-preview": "workspace:^",
-    "commander": "^14.0.2",
-    "zod": "catalog:"
-  },
-  "peerDependencies": {
-    "@sapiom/harness": ">=0.23.2"
-  },
-  "peerDependenciesMeta": {
-    "@sapiom/harness": {
-      "optional": true
-    }
+    "commander": "^14.0.2"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",

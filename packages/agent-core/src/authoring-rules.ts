@@ -41,10 +41,10 @@ export const AUTHORING_RULES_URL =
 export const AUTHORING_RULES_PATH = "/v1/agents/authoring-rules";
 
 /** The content release the shipped summaries and pointers were written against. */
-export const AUTHORING_RULES_RELEASE = "1.1";
+export const AUTHORING_RULES_RELEASE = "2026-12-18";
 
 /** First 12 hex of sha-256 over that release's body — what the server reports in `X-Sapiom-Content-Digest`. */
-export const AUTHORING_RULES_DIGEST = "8ed17f08af11";
+export const AUTHORING_RULES_DIGEST = "827749d24755";
 
 /**
  * The section anchors the served body carries (`<!-- section: NAME -->`), in

@@ -501,7 +501,7 @@ async function resolveStrings(
     }
     // `input.definition` read from the step's own input parameter: the schema default is the
     // target the code declares. A caller can pass another slug at run time; the map shows the
-    // declared one, as the Canvas does.
+    // declared one.
     const isOwnParameter = ts.isIdentifier(object) && declaringFunction(node, object.text) !== null;
     const fallback = isOwnParameter ? zodFieldDefault(unit, node.name.text) : null;
     return fallback ? [{ value: fallback }] : null;

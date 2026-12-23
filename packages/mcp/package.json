@@ -48,14 +48,13 @@
     "clean": "rm -rf dist *.tsbuildinfo",
     "dev": "tsc --watch",
     "start": "node dist/index.js",
-    "test": "vitest run && vitest run --config vitest.perf.config.ts && node --test scripts/capabilities.test.mjs",
+    "test": "vitest run && vitest run --config vitest.perf.config.ts",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
     "format": "prettier --write \"src/**/*.ts\"",
     "prepublishOnly": "pnpm build",
-    "test:capabilities": "pnpm build && node --test scripts/capabilities.test.mjs",
     "test:package": "pnpm --filter \"@sapiom/mcp...\" build && node scripts/check-package.mjs"
   },
   "dependencies": {
@@ -64,7 +63,6 @@
     "@sapiom/analytics-core": "workspace:^",
     "@sapiom/sandbox-preview": "workspace:^",
     "zod": "catalog:",
-    "@sapiom/agent-map": "workspace:^",
     "typescript": "^5.4.2"
   },
   "devDependencies": {
@@ -80,6 +78,5 @@
   },
   "publishConfig": {
     "access": "public"
-  },
-  "sapiomCapabilities": 1
+  }
 }

@@ -76,10 +76,8 @@ export interface CheckOptions {
   sourceDir: string;
   /**
    * Run the project's `tsc --noEmit` before bundling (default true). Callers
-   * that only need the manifest/graph — not type safety — can pass false to
-   * skip the dominant multi-second cost (e.g. the harness's diagram
-   * extraction); esbuild still surfaces real breakage (unresolvable imports,
-   * syntax errors) as BUNDLE_FAILED.
+   * such as the MCP map scanner can skip typechecking when they only need
+   * the manifest. Import and syntax errors still fail the bundle.
    */
   typecheck?: boolean;
 }
@@ -107,10 +105,8 @@ export interface EntryContractManifest {
  * schema publishes no contract: the dashboard then claims the agent takes no input. This is
  * a warning, not an error — an opaque agent stays legal — so `check` still exits 0.
  *
- * Lives in `check()` (not the CLI wrapper) so it lands in the shared `warnings` array: the
- * `sapiom_dev_agents_check` MCP tool and the dashboard canvas both consume `check()` directly,
- * and that MCP tool is the surface the primer points coding agents at — the whole reason the
- * contract goes undeclared. Returns the warning (naming the entry step), or null when declared.
+ * Both the CLI and the MCP tool return this warning in the shared `warnings`
+ * array. Returns null when the entry contract is declared.
  */
 export function entryInputSchemaWarning(
   manifest: EntryContractManifest,
@@ -162,21 +158,9 @@ export async function check(opts: CheckOptions): Promise<CheckResult> {
       await esbuild.build({
         entryPoints: [entryFile],
         outfile: bundlePath,
-        // Anchor esbuild to the project. Given no working directory it adopts
-        // the CALLER's cwd, and then it enumerates that cwd's ancestor chain on
-        // top of the project's (measured: without this, a build for a project
-        // under /home/ubuntu read /home/ubuntu/repos/sapiom-js/packages and
-        // every directory above it; with it, only the project's chain). For the
-        // Studio Canvas the caller is the harness package, buried inside the
-        // app bundle — so a directory nowhere near the user's agent could fail
-        // the build. That is the reported `Cannot read directory
-        // "../../../../../../../..": result too large` + `Could not resolve
-        // <project>/index.ts` pair: an unreadable ancestor of OUR cwd aborted
-        // resolution of a project that bundled fine on its own, which is why
-        // the same directory passed `check` from a terminal and failed here.
-        // It also makes diagnostics legible — paths print relative to the
-        // working directory, so a project error reads `index.ts` rather than
-        // `../../../../../Users/me/agents/x/index.ts`.
+        // Keep resolution and diagnostics relative to the project. Otherwise
+        // esbuild also walks ancestors of the caller's working directory, and
+        // an unreadable ancestor there can fail an unrelated project build.
         absWorkingDir: sourceDir,
         bundle: true,
         platform: "node",
@@ -277,8 +261,7 @@ export async function check(opts: CheckOptions): Promise<CheckResult> {
     }
 
     // Nudge (not block) authors who never declared the entry input contract — the schema
-    // the dashboard Run form, trigger snippet, and engine validation all read. Shared here
-    // so CLI, the sapiom_dev_agents_check MCP tool, and the dashboard canvas all inherit it.
+    // the dashboard Run form, trigger snippet, and engine validation all read.
     const entryWarning = entryInputSchemaWarning(
       manifest as EntryContractManifest,
     );

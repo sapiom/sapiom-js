@@ -50,7 +50,7 @@ export async function loadDefinition(
         outfile: bundlePath,
         // Resolution (and diagnostics) stay anchored to the project regardless
         // of who called us — see check.ts: unanchored, esbuild also walks the
-        // caller's cwd chain, which for the harness is deep inside the app.
+        // caller's cwd chain.
         absWorkingDir: path.resolve(sourceDir),
         bundle: true,
         platform: "node",

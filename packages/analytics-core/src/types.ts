@@ -10,8 +10,7 @@ export type EventSource =
   | "cli"
   | "agent"
   | "langchain"
-  | "backend"
-  | "harness";
+  | "backend";
 
 /** Minimal response shape the sender needs — structurally satisfied by `Response`. */
 export interface FetchResponseLike {

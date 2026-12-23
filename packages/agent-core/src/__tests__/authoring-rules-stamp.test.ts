@@ -105,7 +105,7 @@ const rel = (file: string) => path.relative(REPO_ROOT, file);
 
 /** Any mention of a concrete release, in prose or as the HTML-comment stamp. */
 const CONCRETE_RELEASE =
-  /written against release \d+\.\d+|sapiom-authoring-rules\s+release=/;
+  /written against release\s+\d|sapiom-authoring-rules\s+release=/;
 
 describe("authoring-rules stamp", () => {
   it("renders and parses round-trip", () => {
@@ -125,7 +125,9 @@ describe("authoring-rules stamp", () => {
   });
 
   it("the shipped stamp is a well-formed release id and 12-hex digest", () => {
-    expect(AUTHORING_RULES_RELEASE).toMatch(/^\d+\.\d+$/);
+    expect(AUTHORING_RULES_RELEASE).toMatch(
+      /^(?:\d+\.\d+|\d{4}-\d{2}-\d{2}(?:\.\d+)?)$/,
+    );
     expect(AUTHORING_RULES_DIGEST).toMatch(/^[0-9a-f]{12}$/);
   });
 
@@ -136,16 +138,11 @@ describe("authoring-rules stamp", () => {
         release: AUTHORING_RULES_RELEASE,
         digest: AUTHORING_RULES_DIGEST,
       });
-      // The prose beside the stamp names the same release, so a reader and the
-      // machine see one number.
-      expect(markdown).toContain(
-        `written against release ${AUTHORING_RULES_RELEASE}`,
+      const releases = Array.from(
+        markdown.matchAll(/written against release\s+([\d.-]*\d)/g),
+        (match) => match[1],
       );
-      expect(markdown).not.toMatch(
-        new RegExp(
-          `written against release (?!${AUTHORING_RULES_RELEASE.replace(".", "\\.")}\\b)\\d+\\.\\d+`,
-        ),
-      );
+      expect(new Set(releases)).toEqual(new Set([AUTHORING_RULES_RELEASE]));
     });
   }
 

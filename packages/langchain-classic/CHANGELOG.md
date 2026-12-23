@@ -71,9 +71,7 @@
 
   Net invariant: one logical tool call = exactly one `tool.call` event, always.
 
-- Updated dependencies [95bfcd1]
 - Updated dependencies [bf44229]
-- Updated dependencies [dab6d44]
 - Updated dependencies [ebfa0bc]
   - @sapiom/analytics-core@0.2.1
 

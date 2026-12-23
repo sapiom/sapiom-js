@@ -26,17 +26,10 @@
  * embeds a live credential and is treated as a secret — it is never returned,
  * logged, or written to `sapiom.json` (see git.ts `cloneRepo`).
  *
- * `definitionId` representation: the engine id is a bigint. The harness surfaces
- * it as a `number` (`workspace-context.ts`); the rest of agent-core (`config.ts`,
- * `link.ts`, `deploy.ts`, `types.ts`) uniformly treats definition ids as opaque
- * `string`s to avoid float precision loss on large bigints. This module keeps
- * that convention — `CloneOptions.definitionId` is a `string` — and callers that
- * only have a `number` (e.g. the MCP tool, on behalf of the harness) normalize at
- * that boundary with `String(definitionId)` before calling in.
+ * Definition IDs are engine bigints. Keep them as opaque strings to avoid
+ * losing precision when operating on a deployed agent.
  */
 import {
-  existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -47,6 +40,7 @@ import path from "node:path";
 
 import { GatewayClient } from "./client.js";
 import { writeConfig } from "./config.js";
+import { assertEmptyTarget } from "./empty-target.js";
 import { AgentOperationError } from "./errors.js";
 import { cloneRepo as defaultCloneRepo, type CloneRepoOptions } from "./git.js";
 
@@ -112,7 +106,7 @@ export interface CloneOptions {
    * `deploy`). Mutually exclusive with `templateId` and `forkId`.
    */
   definitionId?: string;
-  /** Absolute path to clone into. Must be empty except for Studio-owned `.sapiom/`. */
+  /** Absolute path to clone into. Must be new or empty. */
   targetDir: string;
   /**
    * Clone implementation, injectable for tests. Defaults to the real git clone.
@@ -175,24 +169,7 @@ export async function clone(
     });
   }
 
-  // Agent Studio creates private session/Canvas state before the coding agent
-  // receives the clone prompt. Accept exactly that one real `.sapiom/`
-  // directory, while keeping every other pre-existing entry a hard stop.
-  let preserveStudioState = false;
-  if (existsSync(targetDir)) {
-    const entries = readdirSync(targetDir);
-    if (entries.length === 1 && entries[0] === ".sapiom") {
-      const studioState = lstatSync(path.join(targetDir, ".sapiom"));
-      preserveStudioState =
-        studioState.isDirectory() && !studioState.isSymbolicLink();
-    }
-    if (entries.length > 0 && !preserveStudioState) {
-      throw new AgentOperationError({
-        code: "DIR_NOT_EMPTY",
-        message: `Target directory '${targetDir}' already exists and is not empty.`,
-      });
-    }
-  }
+  assertEmptyTarget(targetDir);
 
   // 1. Provision the per-fork repo (unless the caller already has a fork id, or
   // is cloning by definitionId, which skips forking entirely).
@@ -230,10 +207,8 @@ export async function clone(
     });
   }
 
-  // 3. Clone into an isolated sibling, then move the completed checkout into
-  // the destination. This keeps an empty target or Studio's existing `.sapiom/`
-  // state untouched across failures and gives each propagation retry a clean
-  // path. The parent must exist for git's cwd.
+  // 3. Stage each retry in a fresh sibling directory so a failed clone
+  // leaves the destination untouched. The parent must exist for git's cwd.
   const parent = path.dirname(path.resolve(targetDir));
   mkdirSync(parent, { recursive: true });
   let stagedRoot: string | null = null;
@@ -276,14 +251,18 @@ export async function clone(
       });
     }
 
+    // Keep local state (including the map cache) under the caller's control.
     const clonedEntries = readdirSync(cloneTarget);
     if (clonedEntries.includes(".sapiom")) {
       throw new AgentOperationError({
-        code: "STUDIO_STATE_CONFLICT",
+        code: "RESERVED_DIRECTORY",
         message: "The cloned repository contains a reserved .sapiom directory.",
         hint: "Remove .sapiom from the template repository, then try again.",
       });
     }
+
+    // The checkout may have taken time. Do not overwrite files added meanwhile.
+    assertEmptyTarget(targetDir);
     mkdirSync(targetDir, { recursive: true });
     for (const entry of clonedEntries) {
       renameSync(path.join(cloneTarget, entry), path.join(targetDir, entry));

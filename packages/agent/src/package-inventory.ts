@@ -1,7 +1,7 @@
 // `zod/v4` is available from both supported peer ranges (Zod 3.25 and 4.x).
 import { z } from "zod/v4";
 
-/** Protocol version for the package inventory exchanged by build and Studio tooling. */
+/** Protocol version for the package inventory exchanged by build tools. */
 export const PACKAGE_INVENTORY_PROTOCOL = 1 as const;
 
 export type PackageInventoryVersion =

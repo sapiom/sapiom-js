@@ -49,7 +49,6 @@ try {
       type: "module",
       dependencies: {
         "@sapiom/mcp": overrides["@sapiom/mcp"],
-        "@sapiom/agent-map": overrides["@sapiom/agent-map"],
       },
       pnpm: { overrides },
     }),

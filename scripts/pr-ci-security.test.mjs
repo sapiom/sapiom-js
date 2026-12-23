@@ -5,11 +5,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const PULL_REQUEST_WORKFLOWS = [
-  ".github/workflows/test.yml",
-  ".github/workflows/harness.yml",
-  ".github/workflows/opencode-native.yml",
-];
+const PULL_REQUEST_WORKFLOWS = [".github/workflows/test.yml"];
 
 function readWorkflow(relativePath) {
   return readFileSync(path.join(ROOT, relativePath), "utf8");

@@ -1,6 +1,6 @@
 /**
- * Perf floor for the source scan that runs when Agent Studio refreshes an
- * agent Canvas. A workspace can contribute up to 200 bounded source files;
+ * Perf floor for the agent map source scan.
+ * A workspace can contribute up to 200 bounded source files;
  * the representative tree below fills that limit while only a minority of
  * files contain direct agent APIs. Every file still contains agent vocabulary
  * so the benchmark exercises the parser path rather than mostly measuring the
@@ -33,9 +33,7 @@ describe("workflow source scan perf (200-file workspace)", () => {
   let root: string;
 
   beforeAll(async () => {
-    root = await fs.mkdtemp(
-      path.join(os.tmpdir(), "harness-interconnections-perf-"),
-    );
+    root = await fs.mkdtemp(path.join(os.tmpdir(), "mcp-source-scan-perf-"));
     await Promise.all(
       Array.from({ length: SOURCE_FILE_COUNT }, async (_, index) => {
         const directory = path.join(root, `module-${index % 10}`);

@@ -32,7 +32,9 @@ function load(): CredentialsFile {
   if (!existsSync(file)) return { profiles: {} };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8')) as CredentialsFile;
-    return parsed.profiles ? parsed : { profiles: {} };
+    if (!parsed || typeof parsed !== 'object') return { profiles: {} };
+    // Keep other top-level keys: the MCP server shares this file (`environments`).
+    return parsed.profiles ? parsed : { ...parsed, profiles: {} };
   } catch {
     return { profiles: {} };
   }

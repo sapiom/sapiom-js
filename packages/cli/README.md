@@ -8,27 +8,14 @@ npm install -g @sapiom/cli
 npx @sapiom/cli <command>
 ```
 
-## Harness
-
-Launch a local coding environment with MCP pre-wired and your agent running in
-an embedded terminal:
-
-```sh
-sapiom dev [dir]          # open the harness in the current (or given) directory
-sapiom dev --port 4200    # use a custom port
-sapiom dev --no-open      # skip opening the browser automatically
-```
-
-`sapiom dev` requires `@sapiom/harness` to be installed. Install it once with:
-
-```sh
-npm install -g @sapiom/harness
-```
-
 ## Agents
+
+Choose a new or empty directory for the project. Existing files, including
+hidden entries such as `.sapiom/`, prevent initialization.
 
 ```sh
 sapiom agents init my-app    # scaffold a new agent project
+cd my-app && npm install
 sapiom agents check          # validate locally (bundle, manifest, graph)
 sapiom agents deploy         # build and ship
 ```
