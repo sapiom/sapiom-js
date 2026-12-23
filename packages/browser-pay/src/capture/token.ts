@@ -59,6 +59,8 @@ function tokenEvidence(
   };
 }
 
+export class UnprovenTokenRequest extends Error {}
+
 export function tokenHandler(rule: TokenRule, enrolled: boolean): PspHandler {
   return {
     profileId: rule.profileId,
@@ -101,7 +103,7 @@ export function tokenHandler(rule: TokenRule, enrolled: boolean): PspHandler {
           return evidence;
       }
       // An enrolled token POST without proof cannot fall through to generic relay.
-      if (enrolled) throw new Error("Unproven token request");
+      if (enrolled) throw new UnprovenTokenRequest();
       return;
     },
   };

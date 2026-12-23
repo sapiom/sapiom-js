@@ -94,6 +94,8 @@ export interface AttachOptions {
   capture?: CheckoutCapture;
   /**
    * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
+   * If supplied, processorProfiles must include a tokenizer and environment in the returned plan.
+   * For a Wix-only, Adyen-only or Shopify-only selection, omit rules rather than expanding the list.
    * Profiles may reuse the watched iToke account or encrypted widget card format.
    * A different payload or browser proof requires SDK support. Unrecognized formats cannot authorize a send.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
@@ -1347,6 +1349,8 @@ class PaymentInterceptor {
     const tokenMatch =
       handler.kind === "matched" &&
       this.enrolled?.rules.some((rule) => rule.profileId === handler.profileId);
+    if (handler.kind === "unproven")
+      return { action: "fail", reason: "destination_not_allowed" };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
     if (

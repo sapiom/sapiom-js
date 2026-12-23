@@ -240,6 +240,10 @@ it.each([
           stub.commands.find((c) => c.params.requestId === id)?.method,
         ).toBe(expected);
       };
+      const refusals: string[] = [];
+      handle.on((event) => {
+        if (event.type === "failed") refusals.push(event.reason);
+      });
       const url = widgetRule.origin + widgetRule.path;
       if (mixed) {
         await pause(
@@ -272,6 +276,8 @@ it.each([
         tokens.replace('"4242"', '"1111"'),
       );
       await pause("query", "widget", url + "?extra", tokens);
+      // Missing token proof is a destination refusal, not competing handler claims.
+      expect(refusals[refusals.length - 1]).toBe("destination_not_allowed");
       await pause("wrong frame", "page", card.origin + card.path, account);
       widgetOrigin = "https://other.example";
       await pause("unrelated widget", "widget", url, tokens);

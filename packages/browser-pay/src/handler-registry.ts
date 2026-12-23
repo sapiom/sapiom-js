@@ -1,3 +1,4 @@
+import { UnprovenTokenRequest } from "./capture/token.js";
 import { cardConnectHandler } from "./cardconnect-handler.js";
 import { cloverHandler } from "./clover-handler.js";
 import { wixHandler } from "./wix-handler.js";
@@ -30,6 +31,7 @@ export const PSP_HANDLERS: readonly PspHandler[] = [
 export type HandlerMatch =
   | { kind: "none" }
   | { kind: "refused" }
+  | { kind: "unproven" }
   | { kind: "matched"; profileId: string; recognised: Recognised };
 
 export async function recognisePsp(
@@ -49,7 +51,8 @@ export async function recognisePsp(
       )
         return { kind: "refused" };
       match = { kind: "matched", profileId: handler.profileId, recognised };
-    } catch {
+    } catch (error) {
+      if (error instanceof UnprovenTokenRequest) return { kind: "unproven" };
       return { kind: "refused" };
     }
   }
