@@ -164,15 +164,21 @@ It also reads the other dashboard pages. \`sapiom_org_list_api_keys\` lists the 
 public prefix, the access and the dates; it never returns a key. \`sapiom_org_list_members\` lists
 the people on the developer's team and the invitations that are not accepted; only a person can
 change the team, in the dashboard. \`sapiom_org_get_branding\` reads the saved branding and what
-the hosted pages show now. \`sapiom_org_get_setup_status\` reads the five steps of the Get started
-checklist, each done, skipped or open, and the next open step; it is on the production connection
-only, because the checklist is stored there. The steps are, in order: Set up your sandbox, Connect
+the hosted pages show now. \`sapiom_org_get_setup_status\` reads the five setup steps recorded for
+the organization, each done, skipped or open, and the next open step; the dashboard Quickstart guide
+does not show them. It is on the production connection only, because the progress is stored there. The steps are, in order: Set up your sandbox, Connect
 to your agent, Make a test purchase, Customize branding, Go live.
 
 ## Cards and transactions
 
-On the Payments MCP (\`/v1/mcp/pay\`), use \`sapiom_submit_feedback\` once for a checkout problem,
-a Sapiom error or a stop without a confirmed order. Describe the steps, the result and any
+When browser checkout ends, call \`sapiom_report_outcome\` with the original transaction ID and
+\`purchase.paymentTransactionId\`. Use \`placed\` when the merchant confirmed (include the order number
+if known), \`not_placed\` for a definite stop, or \`unknown\` if submission was inconclusive. Follow
+\`nextAction\`. Check the existing order before reporting a later confirmation. Never pay again
+after an uncertain submission.
+
+For an additional bug report on the Payments MCP (\`/v1/mcp/pay\`), use \`sapiom_submit_feedback\` once.
+Describe the steps, the result and any
 recovery in one plain-text \`message\`. A transaction is optional. Sapiom saves the message and shares
 it with the team in Slack. Never include card numbers, security codes, authorization headers,
 passwords, tokens, personal data, full URLs or raw logs. Feedback cannot change an order.
@@ -184,7 +190,9 @@ Payment cards, card spending limits and transactions run on the hosted capabilit
 \`sapiom_get_transaction\`, \`sapiom_update_transaction\` and \`sapiom_cancel_transaction\`). Follow that
 server's instructions. Follow each result's \`nextAction\` or \`nextStep\`. Every next action you must
 act on, and every transaction that ended without completing, carries an \`instruction\` (a \`note\` on
-older actions) that says what to do now; follow it. When its actor is \`human\`,
+older actions) that says what to do now; follow it. A card-number purchase can use its budget's
+stored security code. Ask the user to confirm their security code only when
+\`nextAction.type\` is \`buyer_security_code\`. When its actor is \`human\`,
 stop: a person or trusted platform must reconcile through the existing REST/merchant recovery;
 do not act on it yourself. The update and cancel tools change only unfinished checkouts and never
 place or refund an order. Once a purchase's card has reached the merchant, its cancel is refused with
@@ -533,8 +541,8 @@ Full reference: the \`AGENTS.md\` and \`sapiom-agent-authoring\` skill inside yo
 project.`;
 
 /** `X-Sapiom-Content-Release` of the response this snapshot was taken from. */
-export const AUTHORING_INSTRUCTIONS_RELEASE = "2026-12-18";
+export const AUTHORING_INSTRUCTIONS_RELEASE = "2026-12-22";
 
 /** Full sha-256 hex of {@link AUTHORING_INSTRUCTIONS}; the served header carries its first 12 characters. */
 export const AUTHORING_INSTRUCTIONS_DIGEST =
-  "0c93b4d2f33fce3e5b30fd45b62c5104bc93431e654cf6d5ac3b20536ab84dea";
+  "b95992890d5d5acb3ffacb22fddcbbc484160ed1bf84ea962ccd3c6a9112aabf";
