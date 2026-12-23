@@ -25,6 +25,35 @@ export const MAX_FORWARDED_HEADERS = 32;
 const MAX_HEADER_NAME_LENGTH = 128;
 const MAX_HEADER_VALUE_LENGTH = 8192;
 
+const RESERVED_RULE_HEADERS = new Set([
+  ...UNFORWARDED_HEADERS,
+  "proxy-authenticate",
+  "origin",
+  "cookie",
+  "authorization",
+  "__proto__",
+  "prototype",
+  "constructor",
+]);
+
+export function validRuleHeaders(names: unknown): names is string[] {
+  // The verified browser origin occupies the remaining relay slot.
+  return (
+    Array.isArray(names) &&
+    names.length < MAX_FORWARDED_HEADERS &&
+    new Set(names).size === names.length &&
+    names.every(
+      (name) =>
+        typeof name === "string" &&
+        name.length <= MAX_HEADER_NAME_LENGTH &&
+        /^[a-z0-9!#$%&'+.^_`|~-]+$/.test(name) &&
+        !RESERVED_RULE_HEADERS.has(name) &&
+        !name.startsWith("sec-fetch-") &&
+        !name.startsWith("sec-ch-"),
+    )
+  );
+}
+
 const ANALYTICS_COOKIE_NAMES = [
   "_ga",
   "_gid",
@@ -68,14 +97,18 @@ export const genericHeader = (key: string) =>
 export function forwardedHeaders(
   raw: unknown,
   forwarded: (key: string) => boolean,
+  excludeConnectionOptions = false,
 ): Record<string, string> | undefined {
   // No prototype: a header named `__proto__` is kept, and one named
   // `constructor` counts toward the limit like any other.
   const out: Record<string, string> = Object.create(null);
+  const connectionOptions: string[] = [];
   let unrelayable = false;
   let cookie: string | undefined;
   const take = (name: string, value: string) => {
     const key = name.toLowerCase();
+    if (excludeConnectionOptions && key === "connection")
+      connectionOptions.push(value.toLowerCase());
     if (!forwarded(key)) return;
     if (key === "cookie") {
       cookie = value;
@@ -112,6 +145,8 @@ export function forwardedHeaders(
     }
   }
   if (unrelayable) return undefined;
+  for (const line of connectionOptions)
+    for (const option of line.split(",")) delete out[option.trim()];
   if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie

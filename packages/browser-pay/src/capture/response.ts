@@ -1,4 +1,4 @@
-export const MAX_RULE_BYTES = 16_384;
+export const MAX_RULE_BYTES = 65_536;
 export const RULES_UNAVAILABLE = "Browser Pay capture rules unavailable";
 
 export async function readRulesText(response: Response): Promise<string> {

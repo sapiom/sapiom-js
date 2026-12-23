@@ -1,3 +1,4 @@
+import { validRuleHeaders } from "../relay-headers.js";
 import {
   overlaps,
   requestShape,
@@ -187,7 +188,8 @@ function parseTokenRule(
     value.origin.length > 256 ||
     typeof path !== "string" ||
     !validPath(path) ||
-    (method !== "POST" && method !== "GET" && method !== "PUT") ||
+    typeof method !== "string" ||
+    !/^[A-Z0-9!#$%&'+.^_`|~-]+$/.test(method) ||
     value.capability !== frame ||
     typeof frame !== "string" ||
     !/^[a-z][a-z0-9-]{0,63}$/.test(frame)
@@ -213,25 +215,24 @@ function parseTokenRule(
   const shape = requestShape(value);
   if (headers !== undefined) keys.push("headers");
   if (
+    !isRecord(source) ||
+    (source.kind !== "placeholder" && source.kind !== "widget")
+  )
+    return unsupported;
+  if (!isCaptureOrigin(source.origin)) return;
+  if (
     !exact(value, keys) ||
     !shape ||
-    !isRecord(source) ||
     !exact(source, ["kind", "origin"]) ||
-    !isCaptureOrigin(source.origin) ||
-    (source.kind !== "placeholder" && source.kind !== "widget") ||
-    (headers !== undefined &&
-      (!Array.isArray(headers) ||
-        headers.length !== 1 ||
-        headers[0] !== "apikey"))
+    (headers !== undefined && !validRuleHeaders(headers))
   )
-    return;
+    return unsupported;
   const [profileId] = id.split("/");
   // Dedicated routes cannot acquire tokenizer permissions from a served profile.
   if (["wix", "adyen-checkout", "shopify-card-vault"].includes(profileId))
     return unsupported;
   const checks = compileFields(value.fields);
-  if (checks === "unsupported") return unsupported;
-  if (!checks) return;
+  if (!checks || checks === "unsupported") return unsupported;
   return {
     id,
     profileId,
@@ -269,7 +270,7 @@ export function parsePurchaseRules(
     data.injectionRef !== scope.revision ||
     !validEnvelope(plan, scope, now, 2) ||
     !plan.rules.length ||
-    plan.rules.length > 8
+    plan.rules.length > 32
   )
     return;
   const rules: TokenRule[] = [];

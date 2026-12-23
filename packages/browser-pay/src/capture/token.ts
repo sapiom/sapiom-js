@@ -4,7 +4,12 @@ import { readFields, targets } from "./request.js";
 import type { TokenRule } from "./match.js";
 
 function tokenEvidence(rule: TokenRule, request: HeldRequest): boolean {
-  if (!["XHR", "Fetch"].includes(request.resourceType ?? "")) return false;
+  if (
+    request.resourceType !== "XHR" &&
+    request.resourceType !== "Fetch" &&
+    !(rule.shape.method === "GET" && request.resourceType === "Script")
+  )
+    return false;
   const read = readFields(rule, rule.shape, request);
   return !!read && matchesFields(read, rule.checks, request.placeholderDigits);
 }

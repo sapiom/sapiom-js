@@ -99,6 +99,7 @@ export interface AttachOptions {
    * For a Wix-only, Adyen-only or Shopify-only selection, omit rules rather than expanding the list.
    * Each attach fetches the request method, URL pattern, body format, browser source and field checks.
    * New layouts using supported checks need no SDK upgrade. A new browser action still requires SDK support.
+   * GET rules can also match script loads. Navigating form submissions are not matched.
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before submitting payment. Relay attempts during enrollment fail closed.
@@ -1570,7 +1571,7 @@ class PaymentInterceptor {
     ) {
       return { action: "fail", reason: "unknown" };
     }
-    const headers = forwardedHeaders(request.headers, forwarded);
+    const headers = forwardedHeaders(request.headers, forwarded, tokenMatch);
     if (headers && handler.kind === "matched" && handler.recognised.origin)
       headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };

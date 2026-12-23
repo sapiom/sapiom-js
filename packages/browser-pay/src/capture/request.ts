@@ -5,7 +5,7 @@ import { jsonFields, type FieldReader } from "./fields.js";
 export interface Destination {
   origin: string;
   path: string;
-  method: "GET" | "POST" | "PUT";
+  method: string;
 }
 
 export type Shape =

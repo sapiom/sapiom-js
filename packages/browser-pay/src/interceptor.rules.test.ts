@@ -159,7 +159,7 @@ it.each([
       ? releasedWidget
       : {
           ...vault,
-          headers: keyed ? ["apikey"] : undefined,
+          headers: keyed ? ["apikey", "x-widget-id", "x-hop"] : undefined,
           fields: layout ? newLayout : changed ? required : vault.fields,
         };
     const widgetBody = layout
@@ -324,6 +324,7 @@ it.each([
         expected = "Fetch.failRequest",
         method = "POST",
         mediaType: string | null = "application/json",
+        resourceType = "XHR",
       ) => {
         stub.emit({
           method: "Fetch.requestPaused",
@@ -331,13 +332,16 @@ it.each([
           params: {
             requestId: id,
             frameId,
-            resourceType: "XHR",
+            resourceType,
             request: {
               url,
               method,
               headers: {
                 ...(mediaType ? { "Content-Type": mediaType } : {}),
                 apikey: "widget-key",
+                "X-Widget-Id": "shop",
+                "X-Hop": "private",
+                Connection: "keep-alive, X-Hop",
                 Cookie: "private",
               },
               ...(postData ? { postData } : {}),
@@ -399,6 +403,38 @@ it.each([
             },
           });
         }
+        const query = shapes.find(({ rule }) => rule.method === "GET")!;
+        await pause(
+          "script wrong frame",
+          "page",
+          card.origin + query.target,
+          "",
+          "Fetch.failRequest",
+          "GET",
+          null,
+          "Script",
+        );
+        await pause(
+          "navigation",
+          "number",
+          card.origin + query.target,
+          "",
+          "Fetch.failRequest",
+          "GET",
+          null,
+          "Document",
+        );
+        await pause(
+          "query script",
+          "number",
+          card.origin + query.target,
+          "",
+          "Fetch.fulfillRequest",
+          "GET",
+          null,
+          "Script",
+        );
+        expect(posts).toHaveLength(shapes.length + 2);
         return;
       }
       const refusals: string[] = [];
@@ -445,6 +481,12 @@ it.each([
       }
       if (layout) await pause("old layout", "widget", url, tokens);
       if (!usesVault) {
+        await pause(
+          "wrong first six",
+          "widget",
+          url,
+          tokens.replace('"424242"', '"411111"'),
+        );
         await pause(
           "unexpected key hash",
           "widget",
@@ -523,6 +565,9 @@ it.each([
             body,
             headers: {
               origin,
+              ...(profileId === widgetProfile && keyed
+                ? { "x-widget-id": "shop" }
+                : {}),
               ...(profileId === widgetProfile && (!usesVault || keyed)
                 ? { apikey: "widget-key" }
                 : {}),
