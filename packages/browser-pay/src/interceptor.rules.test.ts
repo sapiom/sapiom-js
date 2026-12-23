@@ -117,6 +117,7 @@ const shapes = [
 it.each([
   { format: "published", restricted: false },
   { format: "transport", restricted: false },
+  { format: "store page", restricted: false },
   { format: "published", restricted: true },
   { format: "new layout", restricted: false },
   { format: "example-vault", restricted: false },
@@ -128,6 +129,8 @@ it.each([
   "recognizes served formats independently of the hint ($format, restricted: $restricted)",
   async ({ format, restricted }) => {
     const transport = format === "transport";
+    const storePage = format === "store page";
+    const watchedFrame = storePage ? "page" : "number";
     const mixed = format === "mixed";
     const keyed = format === "keyed-widget";
     const usesVault = format !== "published";
@@ -146,7 +149,12 @@ it.each([
             origin: "https://secure.east.example",
           },
         }
-      : releasedCard;
+      : storePage
+        ? {
+            ...releasedCard,
+            source: { kind: "placeholder", origin: fixture.merchantOrigin },
+          }
+        : releasedCard;
     const widgetRule = !usesVault
       ? releasedWidget
       : {
@@ -195,7 +203,7 @@ it.each([
         method === "Runtime.evaluate" &&
         params.expression === HELD_PLACEHOLDER_ORIGIN
       )
-        return { result: { value: card.origin } };
+        return { result: { value: card.source.origin } };
       if (
         method === "Runtime.evaluate" &&
         params.expression === "location.origin"
@@ -304,7 +312,7 @@ it.each([
           context: {
             id: 7,
             name: ADYEN_WATCH_WORLD,
-            auxData: { isDefault: false, frameId: "number" },
+            auxData: { isDefault: false, frameId: watchedFrame },
           },
         },
       });
@@ -450,6 +458,7 @@ it.each([
           tokens.replace(ciphertext, ""),
         );
         for (const [id, body] of [
+          ["wrong handler", account.replace("RSA_OAEP", "other")],
           ["wrong source", account.replace("iToke", "other")],
           ["not boolean", account.replace("false", '"false"')],
           ["short cipher", account.replace(ciphertext, "YQ==")],
@@ -473,7 +482,12 @@ it.each([
       await pause("query", "widget", url + "?extra", widgetBody);
       // Missing token proof is a destination refusal, not competing handler claims.
       expect(refusals[refusals.length - 1]).toBe("destination_not_allowed");
-      await pause("wrong frame", "page", card.origin + card.path, account);
+      await pause(
+        "wrong frame",
+        storePage ? "number" : "page",
+        card.origin + card.path,
+        account,
+      );
       widgetOrigin = "https://other.example";
       await pause("unrelated widget", "widget", url, widgetBody);
       widgetOrigin = widget;
@@ -483,7 +497,7 @@ it.each([
       expect(posts).toHaveLength(1);
       await pause(
         "number",
-        "number",
+        watchedFrame,
         card.origin + card.path,
         account,
         restricted ? "Fetch.failRequest" : "Fetch.fulfillRequest",
@@ -524,7 +538,7 @@ it.each([
                 accountProfile,
                 account,
                 card.origin + card.path,
-                card.origin,
+                card.source.origin,
               ),
             ]),
         sent(widgetProfile, widgetBody, url, widget),

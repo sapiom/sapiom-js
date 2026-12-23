@@ -17,15 +17,13 @@ export function tokenHandler(rule: TokenRule): PspHandler {
     async recognise(request, ports) {
       if (!targets(rule, request)) return;
       const { frameId } = request;
-      if (
-        frameId &&
-        tokenEvidence(rule, request) &&
-        (await ports.frameInSession(frameId))
-      ) {
+      if (frameId && tokenEvidence(rule, request)) {
+        // The watched context is already session-bound and may be the store's top frame.
         const origin =
           rule.source.kind === "placeholder"
             ? await ports.placeholderOrigin(frameId)
-            : await ports.widgetOrigin?.(frameId);
+            : (await ports.frameInSession(frameId)) &&
+              (await ports.widgetOrigin?.(frameId));
         if (origin === rule.source.origin)
           return {
             environment: rule.environment,
