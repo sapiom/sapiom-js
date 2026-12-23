@@ -61,8 +61,7 @@ guarantee that the change will be accepted.
 
 ### Prerequisites
 
-- Node.js 20.0.0 or higher for full-workspace development and CI. Individual
-  SDK packages may retain Node.js 18 runtime support.
+- Node.js 22.0.0 or higher. CI tests Node 22, 24 and 26.
 - pnpm 10.0.0 or higher (the repository pins pnpm 10.34.3)
 
 ### Setup

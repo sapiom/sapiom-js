@@ -90,7 +90,7 @@ import { openAsBlob } from "node:fs";
 // From a buffer / Uint8Array
 await sandbox.uploadFile("data/snapshot.bin", new Uint8Array(bytes));
 
-// From a file on disk without slurping it into memory (Node 20+)
+// From a file on disk without slurping it into memory
 const blob = await openAsBlob("./huge.parquet");
 await sandbox.uploadFile("datasets/huge.parquet", blob, {
   partSize: 5 * 1024 * 1024,

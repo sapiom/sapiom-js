@@ -164,7 +164,7 @@ export async function check(opts: CheckOptions): Promise<CheckResult> {
         absWorkingDir: sourceDir,
         bundle: true,
         platform: "node",
-        target: "node20",
+        target: "node22",
         format: "esm",
         // A bundled dep that does a dynamic require() — e.g. googleapis →
         // google-auth-library `require('child_process')` — would otherwise hit
