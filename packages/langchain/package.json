@@ -66,8 +66,7 @@
     "langchain": "~1.5.3",
     "prettier": "^3.2.5",
     "ts-jest": "^29.1.2",
-    "typescript": "^5.4.2",
-    "zod": "catalog:"
+    "typescript": "^5.4.2"
   },
   "dependencies": {
     "@sapiom/analytics-core": "workspace:*",

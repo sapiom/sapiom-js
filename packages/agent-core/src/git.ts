@@ -24,9 +24,7 @@ function gitMissingError(err: unknown): AgentOperationError | null {
 
 function git(args: string[], cwd: string, env?: NodeJS.ProcessEnv): string {
   try {
-    // windowsHide: this runs inside console-less GUI processes (the desktop
-    // app and the sapiom-dev MCP server) — a console child would otherwise
-    // open a visible window on Windows.
+    // Avoid opening a console window when an MCP client invokes git on Windows.
     return execFileSync("git", args, {
       cwd,
       encoding: "utf8",

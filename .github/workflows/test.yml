@@ -46,10 +46,7 @@ jobs:
       - name: Verify capability execution subprocesses
         run: pnpm --filter @sapiom/tools test:executions:subprocess
 
-      - name: Verify installed Agent Map package
-        run: pnpm --filter @sapiom/agent-map test:package
-
-      - name: Verify installed MCP host contract
+      - name: Verify installed MCP package
         run: pnpm --filter @sapiom/mcp test:package
 
       # Type-checks the packed @sapiom/agent declarations (skipLibCheck off) and
@@ -67,7 +64,7 @@ jobs:
       - name: Test
         run: pnpm test
 
-  agent-map-node18:
+  mcp-node18:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -80,11 +77,6 @@ jobs:
           node-version: "18.x"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile --filter "@sapiom/mcp..."
-      - run: pnpm --filter "@sapiom/mcp..." build
-      # Vitest 4 needs Node 20+, so agent-map's unit suite runs in the matrix
-      # above; this job proves the packed packages still work on Node 18.
-      - run: pnpm --filter @sapiom/agent-map test:package
-      - run: pnpm --filter @sapiom/mcp test:capabilities
       - run: pnpm --filter @sapiom/mcp test:package
 
   # Template gallery gate. The `examples/` tree lives outside the pnpm workspace,
@@ -113,18 +105,13 @@ jobs:
       - name: Validate examples registry and manifests
         run: pnpm examples:check
 
-      - name: Check Agent Studio visible terminology
-        run: pnpm terminology:check
-
       # Keep literal tenant-key header writes in the shared owner, except for
       # the exact-path exceptions in scripts/credential-header-allowlist.json.
       - name: Check tenant credential headers
         run: pnpm credential-header:check
 
       # Fixture tests for the gate itself: a typo'd declaration field must fail
-      # rather than be silently stripped downstream. This glob also runs the
-      # terminology guard's forbidden-copy, compatibility, and stale-allowlist
-      # fixtures.
+      # rather than be silently stripped downstream.
       - name: Test repository content checks
         run: pnpm examples:check:test
 
@@ -142,16 +129,3 @@ jobs:
 
       - name: Test pull request CI security
         run: pnpm pr-ci-security:check
-
-  # NOTE: the @sapiom/opencode native suite (src/**/*.native.test.ts, which
-  # launches the real pinned OpenCode binary) is excluded from `pnpm test` and
-  # runs in .github/workflows/opencode-native.yml, path-filtered to that
-  # package. Inside this matrix job it shared the runner with every other
-  # package's suite and its cold startups timed out often enough to turn
-  # unrelated PRs red (SAP-3605).
-  #
-  # NOTE: the harness web-e2e (playwright-mock) and desktop packaging
-  # (desktop-smoke) jobs moved to .github/workflows/harness.yml, which is
-  # path-filtered to the harness and its workspace dependencies — they only
-  # exercise the harness, so running them on every PR wasted CI on changes
-  # that can't affect them.

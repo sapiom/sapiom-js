@@ -124,9 +124,7 @@ function resolveHomeDir(): string {
  * (unwritable HOME, permission denied, …) it silently returns `false` so
  * callers can treat the result as best-effort.
  *
- * Intended for one-way migration of a legacy per-install id (e.g.
- * `~/.sapiom/harness/machine-id`) into the canonical analytics identity so
- * the longitudinal join key survives across versions.
+ * Supports a one-way migration from an existing per-install identity.
  */
 export function seedAnalyticsIdentity(anonymousId: string): boolean {
   try {

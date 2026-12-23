@@ -2,17 +2,9 @@
  * install-deps — best-effort `npm install` for a freshly-scaffolded (or
  * freshly-cloned) agent project.
  *
- * Why this is its own module: the Canvas step-graph extraction (`check()`)
- * esbuild-bundles the project's `index.ts` and resolves its imports —
- * `@sapiom/agent`, `zod`, … — from the project's own `node_modules`. A project
- * whose deps were never installed therefore fails its very first Canvas render
- * with "Could not resolve …". Running the install as part of create/seed means
- * a new agent opens with a working Canvas instead of an error the user has to
- * ask their coding agent to fix.
- *
- * Deliberately best-effort and non-fatal: if npm is missing or offline the
- * caller still succeeds, and the Canvas degrades to its existing "run
- * npm install / ask your agent to fix it" prompt (see describeBundleFailure).
+ * Local checks and runs resolve the imports in `index.ts` from the project's
+ * own `node_modules`. If npm is missing or offline the caller can still finish
+ * scaffolding, and the author can run `npm install` later.
  *
  * Async on purpose: this runs on the interactive create path (the
  * `sapiom_dev_agents_scaffold` MCP tool), and the MCP server is a single event

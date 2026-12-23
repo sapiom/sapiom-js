@@ -329,39 +329,65 @@ describe("clone", () => {
     }
   });
 
-  it("preserves Agent Studio's private .sapiom directory while cloning", async () => {
+  it("refuses a target containing only local .sapiom data before forking", async () => {
+    const spy = mockFetch([{ status: 200, body: FORK_BODY }]);
+    const targetDir = makeTmp();
+    mkdirSync(path.join(targetDir, ".sapiom"));
+    try {
+      await expect(
+        clone({ templateId: "web-research-digest", targetDir }, client),
+      ).rejects.toMatchObject({ code: "DIR_NOT_EMPTY" });
+      expect(spy).not.toHaveBeenCalled();
+      expect(readdirSync(targetDir)).toEqual([".sapiom"]);
+    } finally {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects reserved local state in a checkout before moving any files", async () => {
     mockFetch([{ status: 200, body: TOKEN_BODY }]);
     const base = makeTmp();
-    const target = path.join(base, "project");
-    const studioState = path.join(target, ".sapiom");
-    mkdirSync(studioState, { recursive: true });
-    writeFileSync(
-      path.join(studioState, "harness-context.json"),
-      '{"session":"studio"}\n',
-    );
-    let actualCloneTarget = "";
-
     try {
-      await clone(
-        {
-          forkId: "fork-uuid-1",
-          targetDir: target,
-          cloneRepo: (opts) => {
-            actualCloneTarget = opts.targetDir;
-            mkdirSync(opts.targetDir, { recursive: true });
-            mkdirSync(path.join(opts.targetDir, ".git"));
-            writeFileSync(path.join(opts.targetDir, "README.md"), "# cloned\n");
+      await expect(
+        clone(
+          {
+            forkId: "fork-uuid-1",
+            targetDir: path.join(base, "project"),
+            cloneRepo: ({ targetDir }) => {
+              mkdirSync(path.join(targetDir, ".sapiom"));
+              writeFileSync(path.join(targetDir, "README.md"), "cloned");
+            },
           },
-        },
-        client,
-      );
+          client,
+        ),
+      ).rejects.toMatchObject({ code: "RESERVED_DIRECTORY" });
+      expect(readdirSync(base)).toEqual([]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 
-      expect(actualCloneTarget).not.toBe(target);
-      expect(
-        readFileSync(path.join(studioState, "harness-context.json"), "utf8"),
-      ).toBe('{"session":"studio"}\n');
-      expect(readFileSync(path.join(target, "README.md"), "utf8")).toBe(
-        "# cloned\n",
+  it("leaves files added during a staged clone untouched", async () => {
+    mockFetch([{ status: 200, body: TOKEN_BODY }]);
+    const base = makeTmp();
+    const targetDir = path.join(base, "project");
+    mkdirSync(targetDir);
+    try {
+      await expect(
+        clone(
+          {
+            forkId: "fork-uuid-1",
+            targetDir,
+            cloneRepo: (opts) => {
+              writeFileSync(path.join(opts.targetDir, "README.md"), "cloned");
+              writeFileSync(path.join(targetDir, "README.md"), "keep me");
+            },
+          },
+          client,
+        ),
+      ).rejects.toMatchObject({ code: "DIR_NOT_EMPTY" });
+      expect(readFileSync(path.join(targetDir, "README.md"), "utf8")).toBe(
+        "keep me",
       );
       expect(readdirSync(base)).toEqual(["project"]);
     } finally {
@@ -369,13 +395,11 @@ describe("clone", () => {
     }
   });
 
-  it("leaves Agent Studio state untouched when a staged clone fails", async () => {
+  it("leaves an empty target untouched when a staged clone fails", async () => {
     mockFetch([{ status: 200, body: TOKEN_BODY }]);
     const base = makeTmp();
     const target = path.join(base, "project");
-    const studioState = path.join(target, ".sapiom");
-    mkdirSync(studioState, { recursive: true });
-    writeFileSync(path.join(studioState, "session.json"), '{"id":"studio"}\n');
+    mkdirSync(target);
 
     try {
       await expect(
@@ -395,10 +419,7 @@ describe("clone", () => {
         ),
       ).rejects.toThrow("clone failed");
 
-      expect(readFileSync(path.join(studioState, "session.json"), "utf8")).toBe(
-        '{"id":"studio"}\n',
-      );
-      expect(readdirSync(target)).toEqual([".sapiom"]);
+      expect(readdirSync(target)).toEqual([]);
       expect(readdirSync(base)).toEqual(["project"]);
     } finally {
       rmSync(base, { recursive: true, force: true });
