@@ -126,4 +126,4 @@ if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
 else
   echo "All signing + notarization secrets are set."
 fi
-echo "Then tag to ship (see .claude/skills/release-desktop/SKILL.md):  git tag \"v<version>\" origin/main && git push origin \"v<version>\""
+echo "Then tag to ship (see PUBLISHING.md):  git tag \"v<version>\" origin/main && git push origin \"v<version>\""

@@ -45,7 +45,7 @@ checker is prefix-matching and structural, so keep the template's own wording:
 7. **Compatibility and release impact**: both bullets must have a value after
    the colon — `- Breaking or externally visible changes: <something>` and
    `- Changeset: <Added …>` (or `N/A` **with a reason**). A changed published
-   package really does need a `.changeset/*.md` (format: `release-desktop` skill, step 1).
+   package really does need a `.changeset/*.md` (create it with `pnpm changeset`).
 8. **Security**: both checkboxes present and **both checked**.
 9. **AI assistance**: both checkboxes present, **exactly one** checked. If "I
    used AI assistance" is the one, there must be a non-empty description below
