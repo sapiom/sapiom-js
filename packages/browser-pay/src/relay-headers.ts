@@ -96,12 +96,12 @@ export const genericHeader = (key: string) =>
 
 export function invalidRuleHeader(
   headers: Record<string, string>,
-  required: ReadonlySet<string>,
+  required?: ReadonlySet<string>,
 ): string | undefined {
-  for (const name of required) {
+  for (const name of required ?? Object.keys(headers)) {
     const value = headers[name];
     if (
-      !value ||
+      (required && !value) ||
       value.length > MAX_HEADER_VALUE_LENGTH ||
       /[\r\n\0]|\{\{|\{%|%\}|\}\}/.test(value)
     )

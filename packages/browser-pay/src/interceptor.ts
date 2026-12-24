@@ -497,6 +497,8 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
+  // Closing a tab removes its right to relay, not the purchase-wide block on direct orders.
+  private readonly savedRules = new Set<string>();
   private readonly successfulSaves = new Map<string, Set<string>>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -1351,8 +1353,9 @@ class PaymentInterceptor {
         return { action: "fail", reason: "destination_not_allowed" };
       const page = topPageSession(this.sessions, entry.sessionId, "strict");
       if (!page) return { action: "fail", reason: "destination_not_allowed" };
+      if (!this.savedRules.has(after.rule)) return { action: "continue" };
       if (!this.successfulSaves.get(page)?.has(after.rule))
-        return { action: "continue" };
+        return { action: "fail", reason: "destination_not_allowed" };
       const result = await this.connection.send("Page.getFrameTree", {}, page);
       if (
         page !== entry.sessionId ||
@@ -1615,10 +1618,7 @@ class PaymentInterceptor {
     }
     const headers = forwardedHeaders(request.headers, forwarded, tokenMatch);
     if (headers && tokenMatch) {
-      const headerName = invalidRuleHeader(
-        headers,
-        requiredHeaders ?? new Set(Object.keys(headers)),
-      );
+      const headerName = invalidRuleHeader(headers, requiredHeaders);
       if (headerName)
         return { action: "fail", reason: "headers_unrelayable", headerName };
     }
@@ -1677,13 +1677,15 @@ class PaymentInterceptor {
     if (
       saveId &&
       decision.action === "relayed" &&
-      decision.response.status === 200 &&
-      this.sessions.has(page)
+      decision.response.status === 200
     ) {
       // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
-      const saves = this.successfulSaves.get(page) ?? new Set<string>();
-      saves.add(saveId);
-      this.successfulSaves.set(page, saves);
+      if (tokenMatch) this.savedRules.add(saveId);
+      if (this.sessions.has(page)) {
+        const saves = this.successfulSaves.get(page) ?? new Set<string>();
+        saves.add(saveId);
+        this.successfulSaves.set(page, saves);
+      }
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause

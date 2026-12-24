@@ -283,6 +283,7 @@ export function parsePurchaseRules(
     return;
   const rules: TokenRule[] = [];
   const ids = new Set<string>();
+  const unsupportedSaves = new Set<string>();
   const destinations: Destination[] = [];
   const unsupportedDestinations: Destination[] = [];
   for (const raw of plan.rules) {
@@ -293,21 +294,29 @@ export function parsePurchaseRules(
     ids.add(rule.id);
     destinations.push(destination);
     // Skipping an unknown format must not turn its request into a direct or generic send.
-    if ("unsupported" in rule) unsupportedDestinations.push(destination);
-    else {
-      const { source, profileId } = rule;
+    if ("unsupported" in rule) {
+      unsupportedDestinations.push(destination);
       if (
-        source.kind === "after" &&
+        !(isRecord(raw) && isRecord(raw.source) && raw.source.kind === "after")
+      )
+        unsupportedSaves.add(rule.id);
+      continue;
+    }
+    const { source, profileId } = rule;
+    if (source.kind === "after") {
+      if (!source.rule.startsWith(profileId + "/")) return;
+      if (unsupportedSaves.has(source.rule)) {
+        unsupportedDestinations.push(destination);
+        continue;
+      }
+      if (
         !rules.some(
-          (save) =>
-            save.id === source.rule &&
-            save.profileId === profileId &&
-            save.source.kind !== "after",
+          (save) => save.id === source.rule && save.source.kind !== "after",
         )
       )
         return;
-      rules.push(rule);
     }
+    rules.push(rule);
   }
   if (!rules.length) return;
   // Preserve all candidates, including those after the hint, for conflict detection.

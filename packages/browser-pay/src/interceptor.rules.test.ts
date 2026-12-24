@@ -192,6 +192,8 @@ it.each([
   { format: "published", restricted: false },
   { format: "transport", restricted: false },
   { format: "order", restricted: false },
+  { format: "order other tab", restricted: false },
+  { format: "order closed tab", restricted: false },
   { format: "store page", restricted: false },
   { format: "published", restricted: true },
   { format: "new layout", restricted: false },
@@ -271,7 +273,7 @@ it.each([
       query: "fixed",
       fieldNames: ["encrypted_account"],
     };
-    const order = format === "order";
+    const order = format.startsWith("order");
     const saveRule = { ...vault, query: "any", headers: "page" };
     const orderRule = {
       ...saveRule,
@@ -282,14 +284,19 @@ it.each([
       fields: { cvv: { kind: "digits" } },
     };
     let outcome: unknown;
+    const unsupportedOrder = {
+      ...orderRule,
+      id: "other/order/test/token",
+      source: { kind: "after", rule: unsupported.id },
+    };
     let pageOrigin = fixture.merchantOrigin;
     let widgetOrigin = widget;
-    const stub = await startCdpStub(({ method, params }) => {
+    const stub = await startCdpStub(({ method, params, sessionId }) => {
       if (method === "Target.getTargets") return { targetInfos: [] };
       if (method === "Page.getFrameTree")
         return {
           frameTree: {
-            frame: { id: "page" },
+            frame: { id: sessionId === "other" ? "other-page" : "page" },
             childFrames: [
               { frame: { id: "number", securityOrigin: card.origin } },
               { frame: { id: "widget", securityOrigin: widgetOrigin } },
@@ -338,7 +345,7 @@ it.each([
               },
             ]
           : mixed
-            ? [unsupported, futureFormat, card, widgetRule]
+            ? [unsupported, unsupportedOrder, futureFormat, card, widgetRule]
             : [
                 card,
                 widgetRule,
@@ -444,10 +451,11 @@ it.each([
         mediaType: string | null = "application/json",
         resourceType = "XHR",
         changes: Record<string, string | undefined> = {},
+        sessionId = "tab",
       ) => {
         stub.emit({
           method: "Fetch.requestPaused",
-          sessionId: "tab",
+          sessionId,
           params: {
             requestId: id,
             frameId,
@@ -492,6 +500,49 @@ it.each([
         const body = JSON.stringify({ cvv: "123" });
         const direct = "Fetch.continueRequest",
           ok = "Fetch.fulfillRequest";
+        if (format !== "order") {
+          stub.emit({
+            method: "Target.attachedToTarget",
+            params: {
+              sessionId: "other",
+              waitingForDebugger: true,
+              targetInfo: {
+                targetId: "other-page",
+                type: "page",
+                url: pageOrigin,
+              },
+            },
+          });
+          await waitFor(
+            () =>
+              stub.commands.some(
+                (c) =>
+                  c.sessionId === "other" &&
+                  c.method === "Runtime.runIfWaitingForDebugger",
+              ),
+            "other tab ready",
+          );
+          await pause("first save", "widget", save, tokens, ok);
+          if (format === "order closed tab")
+            stub.emit({
+              method: "Target.detachedFromTarget",
+              params: { sessionId: "tab" },
+            });
+          await pause(
+            "other tab order",
+            "other-page",
+            url,
+            body,
+            "Fetch.failRequest",
+            "POST",
+            "application/json",
+            "XHR",
+            {},
+            "other",
+          );
+          expect(posts).toHaveLength(2);
+          return;
+        }
         await pause("before", "page", url, body, direct);
         await pause(
           "number",
@@ -536,7 +587,7 @@ it.each([
           "POST",
           "application/json",
           "XHR",
-          { authorization: "private", "bt-route": "private", "x-new": "yes" },
+          { authorization: "private", "bt-route": "private", "x-new": "" },
         );
         expect(posts).toHaveLength(4);
         const sent = posts[3].body as {
@@ -545,7 +596,7 @@ it.each([
         expect(sent.request.url).toBe(saveUrl);
         expect(sent.request.headers).toMatchObject({
           origin: widget,
-          "x-new": "yes",
+          "x-new": "",
           cookie: "cart=checkout-example",
         });
         for (const name of [
@@ -736,6 +787,7 @@ it.each([
       };
       if (!usesVault) await missingHeader("apikey", { apikey: undefined });
       if (keyed) {
+        await missingHeader("x-widget-id", { "X-Widget-Id": "" });
         await missingHeader("sec-ch-ua", { "Sec-CH-UA": undefined });
         await missingHeader("x-widget-id", { Connection: "X-Widget-Id" });
         await missingHeader("user-agent", { "User-Agent": "u".repeat(8193) });
@@ -755,6 +807,12 @@ it.each([
           "widget",
           unsupported.origin + unsupported.path,
           widgetBody,
+        );
+        await pause(
+          "unsupported order",
+          "page",
+          unsupportedOrder.origin + unsupportedOrder.path,
+          JSON.stringify({ cvv: "123" }),
         );
         await pause(
           "unknown format",

@@ -184,6 +184,26 @@ it.each([
   },
 );
 
+it("reserves an unsupported save and its dependent order without disabling Clover", () => {
+  const save = { ...card, fields: { account: { kind: "future" } } };
+  const order = {
+    ...card,
+    id: "cardconnect/order/test/token",
+    path: "/order",
+    source: { kind: "after", rule: save.id },
+  };
+  const plan = parsePurchaseRules(
+    envelope({ ...fixture, rules: [save, order, clover] }),
+    scope,
+    now,
+  );
+  expect(plan?.rules.map((rule) => rule.id)).toEqual([clover.id]);
+  expect(plan?.unsupportedDestinations.map((route) => route.path)).toEqual([
+    save.path,
+    order.path,
+  ]);
+});
+
 it("accepts 16 query names with bounded exact or changing values", () => {
   const query = Object.fromEntries(
     Array.from({ length: 16 }, (_, i) => [
