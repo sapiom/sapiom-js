@@ -1,5 +1,11 @@
 # @sapiom/analytics-core
 
+## 0.5.0
+
+### Minor Changes
+
+- 7a3ca40: Remove `"harness"` from the TypeScript `EventSource` union. The wire format and delivery behavior are unchanged.
+
 ## 0.4.0
 
 ### Minor Changes

@@ -1,5 +1,12 @@
 # @sapiom/tools
 
+## 0.50.2
+
+### Patch Changes
+
+- Updated dependencies [7a3ca40]
+  - @sapiom/analytics-core@0.5.0
+
 ## 0.50.1
 
 ### Patch Changes
