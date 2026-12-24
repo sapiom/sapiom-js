@@ -67,7 +67,8 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { isPspCandidateUrl, recognisePsp } from "./handler-registry.js";
+import { SummitCheckout } from "./worldpay-eprotect-handler.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -85,10 +86,15 @@ import {
   placeholderHeldOrigin,
 } from "./typed-watch.js";
 
+const DEFAULT_PROFILES: ReadonlySet<string> = new Set(["worldpay-eprotect"]);
+
 export interface AttachOptions {
   /** Restrict held requests to one server-bound, same-origin test checkout. */
   capture?: CheckoutCapture;
-  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  /**
+   * Caller-known released processor/environment pairs. Omitted enables only the handlers that are on
+   * by default (Worldpay eProtect); a list, empty included, enables exactly its pairs.
+   */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
@@ -136,6 +142,7 @@ export type FailureReason =
   | "intercept_unavailable"
   | "unknown_session"
   | "handler_conflict"
+  | "card_shaped_metadata"
   | "unreadable_body"
   | "detached"
   | "page_origin"
@@ -453,8 +460,10 @@ class PaymentInterceptor {
   private requestSequence = 0;
   private readonly inflight = new Map<string, Inflight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
+  private readonly reservedOperations = new Set<string>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   private readonly relayedProfiles = new Map<string, Set<string>>();
+  private readonly summit = new SummitCheckout();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
   /** Every client key Adyen's own requests named: frame URLs and paused requests. */
@@ -488,6 +497,7 @@ class PaymentInterceptor {
   /** Per session, the ids of execution contexts in the watch world. */
   private readonly watchContexts = new Map<string, Set<number>>();
   private readonly processorProfiles: readonly ProcessorProfileSelection[];
+  private readonly explicitProfiles: boolean;
   private readonly handover = new HandoverEvidence();
   private readonly timeoutMs: number;
   private readonly attemptTimeoutMs: number;
@@ -511,6 +521,7 @@ class PaymentInterceptor {
       options.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
     this.transfers = new RelayTransfers(options, this.attemptTimeoutMs);
     this.logger = options.logger ?? silentLogger;
+    this.explicitProfiles = options.processorProfiles !== undefined;
     this.processorProfiles = (options.processorProfiles ?? []).map((pair) => ({
       ...pair,
     }));
@@ -520,6 +531,8 @@ class PaymentInterceptor {
     profileId: string,
     environment: ProcessorEnvironment,
   ): boolean {
+    // The backend's merchant binding decides whether a default handler's request is sent.
+    if (!this.explicitProfiles) return DEFAULT_PROFILES.has(profileId);
     return this.processorProfiles.some(
       (pair) =>
         pair.profileId === profileId && pair.environment === environment,
@@ -1169,6 +1182,7 @@ class PaymentInterceptor {
     this.inflight.set(key, entry);
     if (
       !redirectWatch &&
+      !isPspCandidateUrl(request.url) &&
       canContinueWithoutReading(
         request.method,
         request.url,
@@ -1215,7 +1229,7 @@ class PaymentInterceptor {
       profileRelayed: (profileId) =>
         this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
-      frameInSession: async (frameId) => {
+      frameInSession: async (frameId, includeRoot = false) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
         if (session.type === "iframe" && frameId === session.targetId)
@@ -1229,8 +1243,10 @@ class PaymentInterceptor {
             : undefined;
         return Boolean(
           tree &&
-          Array.isArray(tree.childFrames) &&
-          tree.childFrames.some((child) => frameTreeContains(child, frameId)),
+          frameTreeContains(
+            includeRoot ? tree : { childFrames: tree.childFrames },
+            frameId,
+          ),
         );
       },
       placeholderOrigin: async (frameId) => {
@@ -1273,7 +1289,11 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    const candidate = isPspCandidateUrl(request.url);
+    if (candidate && redirectWatch)
+      return { action: "fail", reason: "handler_conflict" };
     const adyen =
+      !candidate &&
       read.kind === "miss" &&
       adyenHandler.recognise(
         read.body,
@@ -1300,7 +1320,7 @@ class PaymentInterceptor {
           )
         : { kind: "none" as const };
     if (handler.kind === "refused")
-      return { action: "fail", reason: "handler_conflict" };
+      return { action: "fail", reason: handler.reason ?? "handler_conflict" };
     if (
       handler.kind === "matched" &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
@@ -1485,10 +1505,18 @@ class PaymentInterceptor {
     } else {
       route = {};
     }
+    const uncertaintyKey =
+      handler.kind === "matched" && handler.recognised.uncertaintyUrl
+        ? paymentIdempotencyKey(
+            request.method,
+            handler.recognised.uncertaintyUrl,
+            read.body,
+          )
+        : idempotencyKey;
     if (
       this.transfers.isUnknown(idempotencyKey) ||
       (handler.kind === "matched" &&
-        this.handlerUnknownKeys.get(handler.profileId)?.has(idempotencyKey))
+        this.handlerUnknownKeys.get(handler.profileId)?.has(uncertaintyKey))
     ) {
       return { action: "fail", reason: "unknown" };
     }
@@ -1509,6 +1537,33 @@ class PaymentInterceptor {
     }
     // Resolved before the relay answers, while the frame still knows its tab.
     const page = this.pageOf(entry.sessionId);
+    const worldpay =
+      handler.kind === "matched" && handler.profileId === "worldpay-eprotect";
+    if (worldpay) {
+      // The continuation requires both the cookie and Origin. Don't consume a registration for an oversized request.
+      if (
+        request.method === "POST" &&
+        headers.origin === undefined &&
+        Object.keys(headers).length >= MAX_FORWARDED_HEADERS
+      )
+        return { action: "fail", reason: "headers_unrelayable" };
+      const reason = this.summit.reserve(
+        handler.recognised,
+        pageOrigin,
+        request.frameId,
+        request.method,
+        headers,
+        read.body,
+      );
+      if (reason) return { action: "fail", reason };
+    }
+    // A JSONP answer is valid for just one callback in one frame. Reserve before
+    // dispatch so a concurrent tab cannot join a flight or start a second one.
+    if (handler.kind === "matched" && handler.recognised.uncertaintyUrl) {
+      if (this.reservedOperations.has(uncertaintyKey))
+        return { action: "fail", reason: "handler_conflict" };
+      this.reservedOperations.add(uncertaintyKey);
+    }
     const decision = await this.awaitRelay(
       {
         injectionRef: this.options.placeholder.injectionRef,
@@ -1526,26 +1581,35 @@ class PaymentInterceptor {
       entry,
       captureRuleId,
     );
-    if (
-      handler.kind === "matched" &&
+    const uncertain =
       decision.action === "fail" &&
-      ["unknown", "timeout", "network"].includes(decision.reason)
-    ) {
+      ["unknown", "timeout", "network"].includes(decision.reason);
+    if (handler.kind === "matched" && uncertain) {
       const keys =
         this.handlerUnknownKeys.get(handler.profileId) ?? new Set<string>();
-      keys.add(idempotencyKey);
+      keys.add(uncertaintyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
+    }
+    // `already_relayed` means an earlier send got through; every other refusal sent nothing.
+    if (
+      decision.action === "refused" &&
+      decision.refusal.reason !== "already_relayed"
+    ) {
+      this.reservedOperations.delete(uncertaintyKey);
+      if (worldpay) this.summit.release(pageOrigin, request.method);
     }
     if (
       handler.kind === "matched" &&
-      handler.profileId === "wix" &&
-      request.url === WIX_TOKENIZE_URL &&
       decision.action === "relayed" &&
-      decision.response.status === 200
+      decision.response.status === 200 &&
+      ((handler.profileId === "wix" && request.url === WIX_TOKENIZE_URL) ||
+        (worldpay &&
+          request.method === "GET" &&
+          this.summit.register(pageOrigin, request.url, decision.response)))
     ) {
       // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
       const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
-      profiles.add("wix");
+      profiles.add(handler.profileId);
       this.relayedProfiles.set(page, profiles);
     }
     if (challenge && decision.action === "relayed") {
