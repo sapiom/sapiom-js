@@ -4,7 +4,7 @@
 // @sapiom/agent + @sapiom/tools versions and the zod catalog entry, and the
 // offline scaffold fallback can no longer drift.
 export const VERSION_FALLBACK = {
-  agent: "0.14.14",
-  tools: "0.50.1",
+  agent: "0.15.0",
+  tools: "0.50.2",
   zod: "4.6.7",
 } as const;

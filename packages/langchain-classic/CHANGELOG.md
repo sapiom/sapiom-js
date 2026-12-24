@@ -1,5 +1,13 @@
 # @sapiom/langchain-classic
 
+## 0.5.9
+
+### Patch Changes
+
+- Updated dependencies [7a3ca40]
+  - @sapiom/analytics-core@0.5.0
+  - @sapiom/core@0.11.1
+
 ## 0.5.8
 
 ### Patch Changes

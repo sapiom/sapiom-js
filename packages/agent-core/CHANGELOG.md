@@ -1,5 +1,28 @@
 # @sapiom/orchestration-core
 
+## 0.18.0
+
+### Minor Changes
+
+- 7a3ca40: Scaffolding and cloning now require a new or empty destination, including when the only existing entry is `.sapiom/`. Pick a different directory to keep existing local files intact.
+
+  Cloning still rejects repositories containing a reserved `.sapiom/` entry. The error code for this case is now `RESERVED_DIRECTORY`.
+
+### Patch Changes
+
+- bc56d81: Upgrade zod to 4.6.7.
+
+  `@sapiom/sandbox-preview` (`sandboxConfigBodySchema` and the other exported schemas) now exports zod 4 schemas. Their `parse` works whatever zod your project uses. To compose them with your own schemas and keep the types, use zod 4.6.7 or later, so your project and the package share one zod. On an older zod, including zod 3.25 through `import { z } from "zod/v4"`, `parse`, `z.infer` and nesting a schema as an object property type-check, but passing one to `z.array`, `z.union`, `z.record` or a `z.ZodType` parameter does not.
+
+  Projects scaffolded by `sapiom agents init` now pin zod 4.6.7.
+
+- Updated dependencies [bc56d81]
+- Updated dependencies [7a3ca40]
+  - @sapiom/agent@0.15.0
+  - @sapiom/analytics-core@0.5.0
+  - @sapiom/agent-runtime@0.7.4
+  - @sapiom/tools@0.50.2
+
 ## 0.17.0
 
 ### Minor Changes

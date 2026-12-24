@@ -1,5 +1,11 @@
 # @sapiom/axios
 
+## 0.5.9
+
+### Patch Changes
+
+- @sapiom/core@0.11.1
+
 ## 0.5.8
 
 ### Patch Changes

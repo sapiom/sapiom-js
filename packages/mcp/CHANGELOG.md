@@ -1,5 +1,31 @@
 # @sapiom/mcp
 
+## 0.22.0
+
+### Minor Changes
+
+- 7a3ca40: Remove the desktop host handshake and delegated credentials. Use the standard stdio server and call `performBrowserAuth(appURL, apiURL)` for API key login. The standalone `sapiom_dev_map` tool and `@sapiom/mcp/map` exports remain available.
+
+  Refresh the bundled authoring instructions and scaffold guidance. An offline launch after upgrading uses the new snapshot until the server fetches a fresh copy.
+
+### Patch Changes
+
+- 650991e: `@sapiom/mcp` now requires `@modelcontextprotocol/sdk` 1.32.0 or later within
+  1.x, the first release that fixes the SDK's published security advisories.
+- 7a3ca40: Fix the local MCP server failing to start after `sapiom login`. The CLI and the MCP server share `~/.sapiom/credentials.json`; the MCP server now accepts a file that has no `environments` map, and the CLI keeps the MCP server's keys when it saves a login.
+- bc56d81: Upgrade zod to 4.6.7.
+
+  `@sapiom/sandbox-preview` (`sandboxConfigBodySchema` and the other exported schemas) now exports zod 4 schemas. Their `parse` works whatever zod your project uses. To compose them with your own schemas and keep the types, use zod 4.6.7 or later, so your project and the package share one zod. On an older zod, including zod 3.25 through `import { z } from "zod/v4"`, `parse`, `z.infer` and nesting a schema as an object property type-check, but passing one to `z.array`, `z.union`, `z.record` or a `z.ZodType` parameter does not.
+
+  Projects scaffolded by `sapiom agents init` now pin zod 4.6.7.
+
+- Updated dependencies [7a3ca40]
+- Updated dependencies [7a3ca40]
+- Updated dependencies [bc56d81]
+  - @sapiom/analytics-core@0.5.0
+  - @sapiom/agent-core@0.18.0
+  - @sapiom/sandbox-preview@0.2.0
+
 ## 0.21.0
 
 ### Minor Changes

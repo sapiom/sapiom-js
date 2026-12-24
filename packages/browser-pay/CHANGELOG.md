@@ -1,5 +1,13 @@
 # @sapiom/browser-pay
 
+## 0.13.1
+
+### Patch Changes
+
+- aa277bc: Find the Adyen client key when `attachInterceptor` runs after the checkout has loaded (SAP-5954). When Adyen's iframes shared the page's process, the payment failed with `adyen_client_key` unless the page was reloaded. The interceptor now also reads the URLs of already loaded frames from the browser. As before, a key in the page's DOM is never used, and two different keys fail closed.
+- Updated dependencies [7a3ca40]
+  - @sapiom/analytics-core@0.5.0
+
 ## 0.13.0
 
 ### Minor Changes

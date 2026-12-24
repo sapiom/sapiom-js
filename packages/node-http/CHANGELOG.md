@@ -1,5 +1,11 @@
 # @sapiom/node-http
 
+## 0.4.9
+
+### Patch Changes
+
+- @sapiom/core@0.11.1
+
 ## 0.4.8
 
 ### Patch Changes
