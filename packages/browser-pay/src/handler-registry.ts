@@ -1,5 +1,9 @@
-import { cardConnectHandler } from "./cardconnect-handler.js";
-import { cloverHandler } from "./clover-handler.js";
+import { UnprovenTokenRequest } from "./capture/token.js";
+import {
+  cardConnectHandler,
+  cardConnectDestinations,
+} from "./cardconnect-handler.js";
+import { cloverHandler, cloverDestinations } from "./clover-handler.js";
 import { wixHandler } from "./wix-handler.js";
 import type {
   HandlerPorts,
@@ -8,14 +12,29 @@ import type {
   Recognised,
 } from "./psp-handler.js";
 
+export const UNMIGRATED_HANDLERS: readonly PspHandler[] = [wixHandler];
+// A released endpoint missing from a purchase plan must never become a generic payment.
+const tokenizerDestinations = new Set([
+  ...cardConnectDestinations,
+  ...cloverDestinations,
+]);
+export function isTokenizerPost(method: string, url: string): boolean {
+  return (
+    method.toUpperCase() === "POST" &&
+    tokenizerDestinations.has(url.split(/[?#]/, 1)[0])
+  );
+}
+
+// Only callers outside public enrollment can gain a match from local selectors.
 export const PSP_HANDLERS: readonly PspHandler[] = [
   cardConnectHandler,
   cloverHandler,
-  wixHandler,
+  ...UNMIGRATED_HANDLERS,
 ];
 export type HandlerMatch =
   | { kind: "none" }
   | { kind: "refused" }
+  | { kind: "unproven" }
   | { kind: "matched"; profileId: string; recognised: Recognised };
 
 export async function recognisePsp(
@@ -35,7 +54,8 @@ export async function recognisePsp(
       )
         return { kind: "refused" };
       match = { kind: "matched", profileId: handler.profileId, recognised };
-    } catch {
+    } catch (error) {
+      if (error instanceof UnprovenTokenRequest) return { kind: "unproven" };
       return { kind: "refused" };
     }
   }

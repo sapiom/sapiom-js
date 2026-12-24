@@ -1,19 +1,25 @@
 import type { PspHandler } from "./psp-handler.js";
 type CardConnectMode = "test" | "live";
 
+const origins = {
+  test: "https://fts-uat.cardconnect.com",
+  live: "https://fts.cardconnect.com",
+};
+const path = "/cardsecure/api/v1/ccn/tokenize";
+export const cardConnectDestinations = Object.values(origins).map(
+  (origin) => origin + path,
+);
+
 function cardConnectOrigin(
   mode: CardConnectMode | undefined,
   request: { method: string; url: string; resourceType?: string },
   body: string,
 ): string | undefined {
   if (!mode || !["test", "live"].includes(mode)) return undefined;
-  const origin =
-    mode === "test"
-      ? "https://fts-uat.cardconnect.com"
-      : "https://fts.cardconnect.com";
+  const origin = origins[mode];
   if (
     request.method.toUpperCase() !== "POST" ||
-    request.url !== origin + "/cardsecure/api/v1/ccn/tokenize" ||
+    request.url !== origin + path ||
     !["XHR", "Fetch"].includes(request.resourceType ?? "") ||
     body.length > 16384
   )
@@ -57,8 +63,7 @@ export const cardConnectHandler: PspHandler = {
     if ((await ports.placeholderOrigin(request.frameId)) !== origin)
       return undefined;
     return {
-      environment:
-        origin === "https://fts-uat.cardconnect.com" ? "test" : "live",
+      environment: origin === origins.test ? "test" : "live",
       origin,
       forwardHeaders: [
         "accept",

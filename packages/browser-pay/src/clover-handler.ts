@@ -11,6 +11,11 @@ const HOSTS = {
   },
 } as const;
 
+const path = "/v1/tokens";
+export const cloverDestinations = Object.values(HOSTS).map(
+  ({ token }) => token + path,
+);
+
 // The widget sends the request from its own INTERMEDIATE frame, not from the
 // card-number frame that holds the placeholder, so the frame-held check other
 // handlers use cannot apply. The first six and last four digits it sends in
@@ -19,7 +24,7 @@ export const cloverHandler: PspHandler = {
   profileId: "clover",
   async recognise(request, ports) {
     const environment = (["test", "live"] as const).find(
-      (mode) => request.url === HOSTS[mode].token + "/v1/tokens",
+      (mode) => request.url === HOSTS[mode].token + path,
     );
     const digits = request.placeholderDigits?.replace(/\D/g, "");
     if (

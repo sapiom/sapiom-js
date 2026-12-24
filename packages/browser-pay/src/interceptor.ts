@@ -3,9 +3,11 @@ import { ChallengeFlow, type ChallengeRequest } from "./challenge-flow.js";
 import {
   MAX_FORWARDED_HEADERS,
   profileHeader,
+  pageHeader,
   adyenHeader,
   genericHeader,
   forwardedHeaders,
+  invalidRuleHeader,
 } from "./relay-headers.js";
 import {
   type Session,
@@ -18,6 +20,7 @@ import {
   readPageUrl,
   frameTreeContains,
   frameTreeUrls,
+  frameOrigin,
   topPageSession,
   parseAttachedTarget,
   parsePaused,
@@ -34,6 +37,10 @@ import {
   readAttachedSessionId,
 } from "./paused-request.js";
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
+import { targets } from "./capture/request.js";
+import { isCaptureOrigin } from "./capture/match.js";
+import { CaptureRulesError } from "./capture/response.js";
+import { loadRules, type EnrolledRules } from "./capture/attach.js";
 import { heldRule, type CheckoutCapture } from "./capture/held.js";
 import type {
   ProcessorProfileSelection,
@@ -67,7 +74,7 @@ import {
   textHoldsPlaceholderNumber,
   type HeldPlaceholder,
 } from "./detect.js";
-import { recognisePsp } from "./handler-registry.js";
+import { isTokenizerPost, recognisePsp } from "./handler-registry.js";
 import { WIX_TOKENIZE_URL } from "./wix-handler.js";
 import type { HandlerPorts } from "./psp-handler.js";
 import { isRecord } from "./guards.js";
@@ -88,7 +95,28 @@ import {
 export interface AttachOptions {
   /** Restrict held requests to one server-bound, same-origin test checkout. */
   capture?: CheckoutCapture;
-  /** Caller-known released processor/environment pairs. Omitted/empty enables no new handlers. */
+  /**
+   * Enroll this purchase in v2 recognition with the bound store origin and purchase mode.
+   * If supplied, processorProfiles must include a tokenizer and environment in the returned plan.
+   * For a Wix-only, Adyen-only or Shopify-only selection, omit rules rather than expanding the list.
+   * Each attach fetches the request method, URL pattern, body format, browser source and field checks.
+   * New layouts using supported checks need no SDK upgrade. A new browser action still requires SDK support.
+   * GET rules can also match script loads. Navigating form submissions are not matched.
+   * Every explicitly named tokenizer header is required. Page rules forward eligible
+   * headers present on the request, including cookies, plus the verified origin.
+   * A successful save can route a subsequent top-page request to the same processor.
+   * Before a confirmed save, matching orders fail with retryable `save_pending` during
+   * dispatch. Only a pre-send refusal or processor 4xx rules out that save. Uncertain
+   * attempts keep orders blocked with `save_unknown` until a confirmed save.
+   * Only the backend decides whether to send a relayed order.
+   * An unknown check blocks that destination without disabling supported siblings.
+   * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
+   * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
+   * Stop checkout if attach fails. For a retryable CaptureRulesError, call attachInterceptor again before card entry.
+   * The SDK never retries the rules lookup automatically.
+   */
+  rules?: { pageOrigin: string; mode: ProcessorEnvironment };
+  /** Restrict processor/environment pairs. Omission enables only backend-selected rules on enrolled purchases. An empty list permits none. */
   processorProfiles?: readonly ProcessorProfileSelection[];
   /** Add SDK-local request ordinals to events and relay options; never sent in the backend DTO. */
   requestCorrelation?: boolean;
@@ -107,9 +135,10 @@ export interface AttachOptions {
   profileId?: string;
   /**
    * How long to wait for a terminal relay outcome before failing the paused
-   * request. Defaults to 55 seconds. Identical pauses share one poll,
-   * including the backoff. `relay_in_progress`, a per-attempt timeout, a
-   * transport error, and HTTP 502, 503, and 504 are posted again with the
+   * request. Defaults to 55 seconds. Identical pauses share one poll, including
+   * the backoff. Enrolled requests must also match tab, page URL and forwarded headers.
+   * `relay_in_progress`, a per-attempt timeout, a transport error, and HTTP
+   * 502, 503, and 504 are posted again with the
    * same idempotency key until this deadline. Any other refusal fails the
    * request. `outcome: "unknown"` is not sent again. A relay that ignores
    * the abort signal still fails here. One waiter's timeout does not abort
@@ -142,6 +171,8 @@ export type FailureReason =
   | "unknown"
   | "timeout"
   | "network"
+  | "save_pending"
+  | "save_unknown"
   | "response_credential"
   | "headers_unrelayable"
   | "destination_not_allowed"
@@ -202,7 +233,15 @@ export type InterceptorEvent = {
        */
       message?: string;
     }
-  | { type: "failed"; url: string; reason: FailureReason }
+  | {
+      type: "failed";
+      url: string;
+      reason: FailureReason;
+      /** Only for a stopped order while its matching save is pending. */
+      retryable?: true;
+      /** For an unrelayable required tokenizer header, its name only, never its value. */
+      headerName?: string;
+    }
   /**
    * Emitted by `detach()` when the placeholder number was typed into a field
    * and no request was held during the attach, as when a processor's script
@@ -395,7 +434,7 @@ interface OpeningChallenge {
 type Decision =
   | { action: "continue" }
   | { action: "awaitAdyenResult"; challenge: AdyenChallenge }
-  | { action: "fail"; reason: FailureReason }
+  | { action: "fail"; reason: FailureReason; headerName?: string }
   | { action: "refused"; refusal: PublicRefusal }
   | {
       action: "relayed";
@@ -425,6 +464,18 @@ export async function attachInterceptor(
   options: AttachOptions,
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
+  let enrolled: EnrolledRules | undefined;
+  if (options.rules !== undefined) {
+    options = {
+      ...options,
+      placeholder: { ...options.placeholder },
+      rules: { ...options.rules },
+      processorProfiles: options.processorProfiles?.map((pair) => ({
+        ...pair,
+      })),
+    };
+    enrolled = await loadRules(options);
+  }
   if (options.capture !== undefined) {
     // Identical pauses share one flight, so the checkout, placeholder and
     // rule must remain identical even if the caller mutates its options.
@@ -436,7 +487,7 @@ export async function attachInterceptor(
   }
   const connection = await CdpConnection.connect(resolveCdpUrl(target));
   try {
-    return await new PaymentInterceptor(connection, options).start();
+    return await new PaymentInterceptor(connection, options, enrolled).start();
   } catch (error) {
     connection.close();
     throw error;
@@ -454,7 +505,12 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
-  private readonly relayedProfiles = new Map<string, Set<string>>();
+  // Closing a tab removes its right to relay, not the purchase-wide block on direct orders.
+  private readonly saves = new Map<
+    string,
+    { pending: number; unknown: boolean; succeeded: boolean }
+  >();
+  private readonly successfulSaves = new Map<string, Set<string>>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
   /** Every client key Adyen's own requests named: frame URLs and paused requests. */
@@ -499,6 +555,7 @@ class PaymentInterceptor {
   constructor(
     private readonly connection: CdpConnection,
     private readonly options: AttachOptions,
+    private readonly enrolled?: EnrolledRules,
   ) {
     this.challengeFlow = new ChallengeFlow(
       connection,
@@ -544,6 +601,8 @@ class PaymentInterceptor {
       .catch(() => {});
     await this.attachExistingFrames();
     await Promise.all([...this.pendingArms]);
+    if (this.enrolled && Date.now() >= this.enrolled.expiresAt)
+      throw new CaptureRulesError(false);
     this.buffering = false;
     return {
       on: (listener) => this.subscribe(listener),
@@ -640,7 +699,7 @@ class PaymentInterceptor {
       if (watch.sessionId === sessionId) this.adyenDetailsWatches.delete(key);
     }
     this.adyenAwaiting3ds.delete(sessionId);
-    this.relayedProfiles.delete(sessionId);
+    this.successfulSaves.delete(sessionId);
   }
 
   private onTargetInfoChanged(event: CdpEvent): void {
@@ -1174,6 +1233,11 @@ class PaymentInterceptor {
         request.url,
         postDataPlan(request) !== "empty",
         this.number,
+      ) &&
+      // A GET may carry encrypted fields in its query with no clear placeholder.
+      !this.enrolled?.rules.some((rule) => targets(rule, request)) &&
+      !this.enrolled?.unsupportedDestinations.some((route) =>
+        targets(route, request),
       )
     ) {
       void this.settle(entry, "continue");
@@ -1213,8 +1277,18 @@ class PaymentInterceptor {
       profileSelected: (profileId, environment) =>
         this.processorSelected(profileId, environment),
       profileRelayed: (profileId) =>
-        this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
+        this.successfulSaves.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
+      widgetOrigin: async (frameId) => {
+        const result = await this.connection.send(
+          "Page.getFrameTree",
+          {},
+          sessionId,
+        );
+        return isRecord(result)
+          ? frameOrigin(result.frameTree, frameId)
+          : undefined;
+      },
       frameInSession: async (frameId) => {
         const session = this.sessions.get(sessionId);
         if (!session) return false;
@@ -1273,7 +1347,45 @@ class PaymentInterceptor {
     if (read.kind === "unreadable") {
       return { action: "fail", reason: "unreadable_body" };
     }
+    if (
+      this.enrolled?.unsupportedDestinations.some((route) =>
+        targets(route, request),
+      )
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
+    const tokenRule = this.enrolled?.rules.find((rule) =>
+      targets(rule, request),
+    );
+    const after =
+      tokenRule?.source.kind === "after" ? tokenRule.source : undefined;
+    if (after) {
+      // A continuation is never a generic card request, even before the save.
+      if (read.kind === "held" || redirectWatch)
+        return { action: "fail", reason: "destination_not_allowed" };
+      const page = topPageSession(this.sessions, entry.sessionId, "strict");
+      if (!page) return { action: "fail", reason: "destination_not_allowed" };
+      const save = this.saves.get(after.rule);
+      if (!save?.succeeded) {
+        if (save?.unknown) return { action: "fail", reason: "save_unknown" };
+        if (save?.pending) return { action: "fail", reason: "save_pending" };
+        return { action: "continue" };
+      }
+      if (!this.successfulSaves.get(page)?.has(after.rule))
+        return { action: "fail", reason: "destination_not_allowed" };
+      const result = await this.connection.send("Page.getFrameTree", {}, page);
+      if (
+        page !== entry.sessionId ||
+        !request.frameId ||
+        !isRecord(result) ||
+        !isRecord(result.frameTree) ||
+        !isRecord(result.frameTree.frame) ||
+        result.frameTree.frame.id !== request.frameId
+      )
+        return { action: "fail", reason: "destination_not_allowed" };
+    }
+    // A served destination owns its field checks, even for names used by Adyen.
     const adyen =
+      !tokenRule &&
       read.kind === "miss" &&
       adyenHandler.recognise(
         read.body,
@@ -1287,6 +1399,7 @@ class PaymentInterceptor {
               url: request.url,
               method: request.method,
               body: read.body,
+              contentType: headerValue(request.headers, "content-type"),
               frameId: request.frameId,
               resourceType: request.resourceType,
               placeholderDigits: this.number,
@@ -1297,15 +1410,29 @@ class PaymentInterceptor {
               ],
             },
             this.handlerPorts(entry.sessionId),
+            this.enrolled?.handlers,
           )
         : { kind: "none" as const };
+    const tokenMatch =
+      handler.kind === "matched" && tokenRule?.profileId === handler.profileId;
+    if (handler.kind === "unproven" || (after && !tokenMatch))
+      return { action: "fail", reason: "destination_not_allowed" };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
     if (
       handler.kind === "matched" &&
+      !(tokenMatch && this.options.processorProfiles === undefined) &&
       !this.processorSelected(handler.profileId, handler.recognised.environment)
     )
       return { action: "fail", reason: "unsupported_encrypted_checkout" };
+    if (
+      this.enrolled &&
+      handler.kind === "none" &&
+      !adyen &&
+      !redirectWatch &&
+      isTokenizerPost(request.method, request.url)
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
     // A watched redirect already belongs to its original challenge.
     const details =
       read.kind === "miss" &&
@@ -1364,6 +1491,16 @@ class PaymentInterceptor {
         )
       : undefined;
     if (this.closed) return { action: "fail", reason: "detached" };
+    if (
+      tokenMatch &&
+      (!this.enrolled ||
+        Date.now() >= this.enrolled.expiresAt ||
+        pageOrigin !== this.enrolled.merchantOrigin ||
+        !pageSessionId ||
+        topPageSession(this.sessions, entry.sessionId, "strict") !==
+          pageSessionId)
+    )
+      return { action: "fail", reason: "destination_not_allowed" };
     let captureRuleId: string | undefined;
     if (this.options.capture !== undefined) {
       if (
@@ -1400,6 +1537,7 @@ class PaymentInterceptor {
     );
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
+    let requiredHeaders: ReadonlySet<string> | undefined;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
     if (adyen || details) {
       if (adyen && !this.adyenSeen) {
@@ -1474,10 +1612,13 @@ class PaymentInterceptor {
       route = { profileId: handler.profileId };
       if (handler.recognised.forwardHeaders === "request") {
         forwarded = genericHeader;
+      } else if (handler.recognised.forwardHeaders === "page") {
+        forwarded = pageHeader;
       } else {
         const names = new Set(
           handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
         );
+        if (tokenMatch) requiredHeaders = names;
         forwarded = (name) => names.has(name);
       }
     } else if (this.options.profileId) {
@@ -1492,8 +1633,14 @@ class PaymentInterceptor {
     ) {
       return { action: "fail", reason: "unknown" };
     }
-    const headers = forwardedHeaders(request.headers, forwarded);
-    if (headers && handler.kind === "matched" && handler.recognised.origin)
+    const headers = forwardedHeaders(request.headers, forwarded, tokenMatch);
+    if (headers && tokenMatch) {
+      const headerName = invalidRuleHeader(headers, requiredHeaders);
+      if (headerName)
+        return { action: "fail", reason: "headers_unrelayable", headerName };
+    }
+    if (headers && after) headers.origin = pageOrigin;
+    else if (headers && handler.kind === "matched" && handler.recognised.origin)
       headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
@@ -1525,6 +1672,8 @@ class PaymentInterceptor {
       },
       entry,
       captureRuleId,
+      tokenMatch ? page : undefined,
+      tokenMatch && !after ? tokenRule?.id : undefined,
     );
     if (
       handler.kind === "matched" &&
@@ -1537,17 +1686,14 @@ class PaymentInterceptor {
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
     if (
+      !tokenMatch &&
       handler.kind === "matched" &&
       handler.profileId === "wix" &&
       request.url === WIX_TOKENIZE_URL &&
       decision.action === "relayed" &&
       decision.response.status === 200
-    ) {
-      // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
-      const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
-      profiles.add("wix");
-      this.relayedProfiles.set(page, profiles);
-    }
+    )
+      this.noteSuccessfulSave(page, "wix");
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
       // before the fulfil returns.
@@ -1814,29 +1960,73 @@ class PaymentInterceptor {
     return keys;
   }
 
+  private noteSuccessfulSave(page: string, rule: string): void {
+    if (!this.sessions.has(page)) return;
+    const saves = this.successfulSaves.get(page) ?? new Set<string>();
+    saves.add(rule);
+    this.successfulSaves.set(page, saves);
+  }
+
   private async awaitRelay(
     relayRequest: RelayRequest,
     entry: Inflight,
     captureRuleId?: string,
+    checkoutPage?: string,
+    saveRule?: string,
   ): Promise<Decision> {
+    // During enrollment start can still reject without returning a handle. Aborting
+    // a transfer at that point would be too late to retract its first POST.
+    if (this.enrolled && this.buffering)
+      return { action: "fail", reason: "destination_not_allowed" };
     const { idempotencyKey } = relayRequest;
     const flight = this.transfers.acquire(
       relayRequest,
       entry.requestOrdinal,
       captureRuleId,
+      checkoutPage,
     );
+    if (!flight) return { action: "fail", reason: "destination_not_allowed" };
     entry.relayRequestOrdinal = flight.requestOrdinal;
-    let response: RelayResponse;
+    const save = saveRule
+      ? (this.saves.get(saveRule) ?? {
+          pending: 0,
+          unknown: false,
+          succeeded: false,
+        })
+      : undefined;
+    if (save && saveRule) {
+      save.pending++;
+      this.saves.set(saveRule, save);
+    }
+    let response: RelayResponse | undefined;
     try {
       response = await failAfter(flight.promise, this.timeoutMs);
     } catch (error) {
-      flight.release();
       return {
         action: "fail",
         reason: this.closed ? "detached" : failureReason(error),
       };
+    } finally {
+      const last = flight.release();
+      if (save && saveRule && checkoutPage) {
+        // A waiter may time out while another still owns the same send. Only
+        // losing the last answer leaves the processor outcome uncertain.
+        save.pending--;
+        // A later poll's refusal says nothing about an earlier unanswered POST.
+        // Only a processor 4xx (not a relay HTTP error) establishes a negative answer.
+        if (!response) {
+          if (last) save.unknown = true;
+        } else if (response.outcome === "relayed") {
+          const { status } = response.response;
+          if (status === 200) {
+            // Even a response withheld from the page may have saved the card.
+            save.succeeded = true;
+            this.noteSuccessfulSave(checkoutPage, saveRule);
+          } else if (!(status >= 400 && status < 500)) save.unknown = true;
+        } else if (response.outcome === "unknown" || flight.retried)
+          save.unknown = true;
+      }
     }
-    flight.release();
     if (this.closed) return { action: "fail", reason: "detached" };
     return this.decisionForOutcome(response, idempotencyKey);
   }
@@ -1952,6 +2142,8 @@ class PaymentInterceptor {
         type: "failed",
         url,
         reason: decision.reason,
+        ...(decision.reason === "save_pending" && { retryable: true as const }),
+        ...(decision.headerName && { headerName: decision.headerName }),
         ...this.requestCorrelation(entry),
       });
       return;
@@ -2200,6 +2392,17 @@ function assertAttachOptions(options: AttachOptions): void {
     );
   if (typeof options.relay?.relay !== "function") {
     throw new Error("A payment relay is required");
+  }
+  const { rules } = options;
+  if (rules !== undefined) {
+    if (options.capture !== undefined)
+      throw new Error("rules and capture cannot be combined");
+    if (typeof options.relay.captureRules !== "function")
+      throw new Error("rules require a relay with captureRules");
+    if (!isCaptureOrigin(rules?.pageOrigin) || rules.pageOrigin.length > 200)
+      throw new Error("rules.pageOrigin must be an exact HTTPS origin");
+    if (rules.mode !== "test" && rules.mode !== "live")
+      throw new Error("rules.mode must be test or live");
   }
   assertPositiveDuration("timeoutMs", options.timeoutMs);
   assertPositiveDuration("attemptTimeoutMs", options.attemptTimeoutMs);

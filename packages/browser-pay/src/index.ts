@@ -1,3 +1,4 @@
+export { CaptureRulesError } from "./capture/response.js";
 export { attachInterceptor } from "./interceptor.js";
 export type {
   AttachOptions,

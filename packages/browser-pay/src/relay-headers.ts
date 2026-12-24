@@ -25,6 +25,42 @@ export const MAX_FORWARDED_HEADERS = 32;
 const MAX_HEADER_NAME_LENGTH = 128;
 const MAX_HEADER_VALUE_LENGTH = 8192;
 
+const RESERVED_RULE_HEADERS = new Set([
+  ...UNFORWARDED_HEADERS,
+  "proxy-authenticate",
+  "origin",
+  "authorization",
+  "__proto__",
+  "prototype",
+  "constructor",
+]);
+
+const RULE_CLIENT_HINTS = new Set([
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
+]);
+
+export function pageHeader(name: string): boolean {
+  return (
+    name.length <= MAX_HEADER_NAME_LENGTH &&
+    /^[a-z0-9!#$%&'+.^_`|~-]+$/.test(name) &&
+    !RESERVED_RULE_HEADERS.has(name) &&
+    !name.startsWith("sec-fetch-") &&
+    !name.startsWith("bt-") &&
+    (!name.startsWith("sec-ch-") || RULE_CLIENT_HINTS.has(name))
+  );
+}
+
+export function validRuleHeaders(names: unknown): names is string[] {
+  return (
+    Array.isArray(names) &&
+    names.length < MAX_FORWARDED_HEADERS &&
+    new Set(names).size === names.length &&
+    names.every((name) => typeof name === "string" && pageHeader(name))
+  );
+}
+
 const ANALYTICS_COOKIE_NAMES = [
   "_ga",
   "_gid",
@@ -58,6 +94,21 @@ export const genericHeader = (key: string) =>
   !key.startsWith("sec-ch-") &&
   !key.startsWith(":");
 
+export function invalidRuleHeader(
+  headers: Record<string, string>,
+  required?: ReadonlySet<string>,
+): string | undefined {
+  for (const name of required ?? Object.keys(headers)) {
+    const value = headers[name];
+    if (
+      (required && !value) ||
+      value.length > MAX_HEADER_VALUE_LENGTH ||
+      /[\r\n\0]|\{\{|\{%|%\}|\}\}/.test(value)
+    )
+      return name;
+  }
+}
+
 /**
  * The headers relayed with a paused request, or `undefined` when the relay
  * can't take every non-cookie header that should go: past its limits, a header
@@ -68,23 +119,34 @@ export const genericHeader = (key: string) =>
 export function forwardedHeaders(
   raw: unknown,
   forwarded: (key: string) => boolean,
+  ruleHeaders = false,
 ): Record<string, string> | undefined {
   // No prototype: a header named `__proto__` is kept, and one named
   // `constructor` counts toward the limit like any other.
   const out: Record<string, string> = Object.create(null);
+  const connectionOptions: string[] = [];
   let unrelayable = false;
   let cookie: string | undefined;
   const take = (name: string, value: string) => {
     const key = name.toLowerCase();
+    if (ruleHeaders && key === "connection")
+      connectionOptions.push(value.toLowerCase());
     if (!forwarded(key)) return;
+    if (
+      ruleHeaders &&
+      (key in out || (key === "cookie" && cookie !== undefined))
+    )
+      unrelayable = true;
     if (key === "cookie") {
       cookie = value;
       return;
     }
     if (
       key.length > MAX_HEADER_NAME_LENGTH ||
-      value.length > MAX_HEADER_VALUE_LENGTH ||
-      (!(key in out) && Object.keys(out).length >= MAX_FORWARDED_HEADERS)
+      (!ruleHeaders && value.length > MAX_HEADER_VALUE_LENGTH) ||
+      (!ruleHeaders &&
+        !(key in out) &&
+        Object.keys(out).length >= MAX_FORWARDED_HEADERS)
     ) {
       unrelayable = true;
       return;
@@ -112,7 +174,10 @@ export function forwardedHeaders(
     }
   }
   if (unrelayable) return undefined;
-  if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
+  if (
+    cookie !== undefined &&
+    (ruleHeaders || Object.keys(out).length < MAX_FORWARDED_HEADERS)
+  ) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie
         .split(";")
@@ -126,9 +191,15 @@ export function forwardedHeaders(
           );
         })
         .join("; ");
-      if (!cookie) return out;
+      if (!cookie && !ruleHeaders) return out;
     }
-    if (cookie.length <= MAX_HEADER_VALUE_LENGTH) out.cookie = cookie;
+    if (ruleHeaders || cookie.length <= MAX_HEADER_VALUE_LENGTH)
+      out.cookie = cookie;
   }
+  // Cookie is added last, but Connection can nominate it too.
+  for (const line of connectionOptions)
+    for (const option of line.split(",")) delete out[option.trim()];
+  // Count after Connection exclusions, leaving room for the verified origin.
+  if (ruleHeaders && Object.keys(out).length >= MAX_FORWARDED_HEADERS) return;
   return out;
 }
