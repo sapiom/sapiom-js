@@ -1,0 +1,136 @@
+# Dependabot SECURITY updates only, split into batches.
+#
+# Why batches: a job checks every vulnerable package in every one of its
+# directories, and GitHub cancels a job after 55 minutes. A canceled job opens no
+# pull request. Each entry gets its own job, so packages that are only in the root
+# lockfile are not checked again in each example.
+#
+# Rules for this file:
+# - Keep `open-pull-requests-limit: 0` on every entry. It turns off routine
+#   version updates. It does not limit security updates.
+# - Do not set `target-branch`. GitHub then ignores the entry for security updates.
+# - Put a directory in one entry only, and write its full path.
+# - Add each new directory that has dependencies to the entry of its family. Until
+#   then, it uses the repository default for security updates.
+# - If a job gets close to 55 minutes, move some of its directories to a new entry.
+version: 2
+updates:
+  # Root pnpm lockfile, which also holds the dependencies of packages/*.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      root:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Published packages and the templates they ship. The packages use the root
+  # lockfile, so alerts for their indirect dependencies go to the root entry.
+  - package-ecosystem: npm
+    directories:
+      - /packages/agent
+      - /packages/agent-core
+      - /packages/agent-core/templates/coding-pause
+      - /packages/agent-core/templates/default
+      - /packages/agent-runtime
+      - /packages/analytics-core
+      - /packages/axios
+      - /packages/browser-pay
+      - /packages/cli
+      - /packages/cli/templates/default
+      - /packages/core
+      - /packages/fetch
+      - /packages/langchain
+      - /packages/langchain-classic
+      - /packages/mcp
+      - /packages/node-http
+      - /packages/sandbox
+      - /packages/sandbox-preview
+      - /packages/tools
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      packages:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # Examples for the SDK integrations. Most have their own lockfile, so they also
+  # get alerts for indirect dependencies.
+  - package-ecosystem: npm
+    directories:
+      - /examples/axios
+      - /examples/fetch
+      - /examples/langchain
+      - /examples/langchain-classic
+      - /examples/node-http
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      examples-integrations:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # One example app with a manifest for each agent.
+  - package-ecosystem: npm
+    directories:
+      - /examples/support-desk
+      - /examples/support-desk/agents/controller
+      - /examples/support-desk/agents/copilot
+      - /examples/support-desk/agents/digest
+      - /examples/support-desk/agents/escalation
+      - /examples/support-desk/agents/intake
+      - /examples/support-desk/agents/setup
+      - /examples/support-desk/agents/smoke-consume
+      - /examples/support-desk/agents/smoke-ingest
+      - /examples/support-desk/agents/urgent-pager
+      - /examples/support-desk/agents/watchdog
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      examples-support-desk:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # All other examples. They have no lockfile and share a few direct dependencies.
+  - package-ecosystem: npm
+    directories:
+      - /examples/approval-chain
+      - /examples/autonomous-pr
+      - /examples/cold-outreach-engine
+      - /examples/content-repurposing-pipeline
+      - /examples/creative-studio
+      - /examples/dependency-upgrade
+      - /examples/durable-backfill
+      - /examples/error-triage-digest
+      - /examples/eval-gate
+      - /examples/fan-out-and-combine
+      - /examples/fintech-exec-radar
+      - /examples/hello-agent
+      - /examples/human-in-the-loop
+      - /examples/logged-in-screenshots
+      - /examples/managed-loop-with-mcp
+      - /examples/meeting-notes-crm
+      - /examples/newsletter-autopilot
+      - /examples/nl-db-query-endpoint
+      - /examples/personalized-media-at-scale
+      - /examples/pr-review-bot
+      - /examples/proposal-generator
+      - /examples/research-to-microsite
+      - /examples/scene-to-video
+      - /examples/scheduled-compliance-audit
+      - /examples/scheduled-db-insight-report
+      - /examples/slack-notifier
+      - /examples/the-brain
+      - /examples/wait-for-webhook
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      examples-agents:
+        applies-to: security-updates
+        patterns: ["*"]
