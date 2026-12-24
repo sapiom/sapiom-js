@@ -1,11 +1,17 @@
 export const MAX_RULE_BYTES = 65_536;
+
+/** Purchase rule lookup failed before the interceptor was ready for card entry. */
 export class CaptureRulesError extends Error {
-  constructor(readonly retryable: boolean) {
+  /** True for timeouts, network failures and HTTP 5xx. Retry attach, not payment. */
+  readonly retryable: boolean;
+
+  constructor(retryable: boolean) {
     super(
       retryable
         ? "Could not fetch payment rules. No card was sent. Retry connecting before entering the card."
         : "Browser Pay capture rules unavailable",
     );
+    this.retryable = retryable;
     this.name = "CaptureRulesError";
   }
 }

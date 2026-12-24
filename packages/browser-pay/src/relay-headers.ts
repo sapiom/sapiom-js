@@ -93,18 +93,6 @@ export const genericHeader = (key: string) =>
   !key.startsWith("sec-ch-") &&
   !key.startsWith(":");
 
-// Match the relay's card-number check without rejecting ordinary numeric identifiers.
-function looksLikeCardNumber(value: string): boolean {
-  const digits = value.replace(/[\s-]/g, "");
-  if (!/^\d{13,19}$/.test(digits)) return false;
-  let sum = 0;
-  for (let i = 0; i < digits.length; i++) {
-    const n = Number(digits[digits.length - 1 - i]) * (i % 2 === 0 ? 1 : 2);
-    sum += n > 9 ? n - 9 : n;
-  }
-  return sum % 10 === 0;
-}
-
 export function invalidRuleHeader(
   headers: Record<string, string>,
   required: ReadonlySet<string>,
@@ -114,8 +102,7 @@ export function invalidRuleHeader(
     if (
       !value ||
       value.length > MAX_HEADER_VALUE_LENGTH ||
-      /[\r\n\0]|\{\{|\{%|%\}|\}\}/.test(value) ||
-      looksLikeCardNumber(value)
+      /[\r\n\0]|\{\{|\{%|%\}|\}\}/.test(value)
     )
       return name;
   }

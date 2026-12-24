@@ -101,6 +101,7 @@ export interface AttachOptions {
    * Each attach fetches the request method, URL pattern, body format, browser source and field checks.
    * New layouts using supported checks need no SDK upgrade. A new browser action still requires SDK support.
    * GET rules can also match script loads. Navigating form submissions are not matched.
+   * Every header named by a matching tokenizer rule is required before relay.
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
@@ -222,7 +223,13 @@ export type InterceptorEvent = {
        */
       message?: string;
     }
-  | { type: "failed"; url: string; reason: FailureReason; headerName?: string }
+  | {
+      type: "failed";
+      url: string;
+      reason: FailureReason;
+      /** For an unrelayable required tokenizer header, its name only, never its value. */
+      headerName?: string;
+    }
   /**
    * Emitted by `detach()` when the placeholder number was typed into a field
    * and no request was held during the attach, as when a processor's script

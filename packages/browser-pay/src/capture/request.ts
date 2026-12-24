@@ -175,7 +175,7 @@ export function readFields(
     if (
       !query ||
       query.size !== shape.query.size ||
-      /[\s\0]|\{\{|\{%/.test(request.url)
+      /[^\x21-\x7e]|#|\{\{|\{%|%\}|\}\}/.test(request.url)
     )
       return;
     for (const [name, expected] of shape.query) {

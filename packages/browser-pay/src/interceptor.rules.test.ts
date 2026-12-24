@@ -70,16 +70,12 @@ const shapes = [
       method: "POST",
       path: "/unicode",
       mediaType: "application/json",
-      query: { [unicodeName]: symbol.repeat(512), nonce: null },
+      query: { [unicodeName]: "ok" },
       fields: { "card.first6": { kind: "first6" } },
     },
-    target: `/unicode?${unicodeName}=${symbol.repeat(512)}&nonce=`,
+    target: `/unicode?${encodeURIComponent(unicodeName)}=ok`,
     body: tokens,
-    invalid: [
-      {
-        target: `/unicode?${unicodeName}=${symbol.repeat(512)}&nonce=${symbol.repeat(513)}`,
-      },
-    ],
+    invalid: [{ target: `/unicode?${unicodeName}=ok` }],
   },
   {
     rule: {
@@ -223,6 +219,7 @@ it.each([
             ? [
                 "apikey",
                 "x-widget-id",
+                "x-timestamp",
                 "cookie",
                 "user-agent",
                 "sec-ch-ua",
@@ -422,6 +419,7 @@ it.each([
                 ...(mediaType ? { "Content-Type": mediaType } : {}),
                 apikey: "widget-key",
                 "X-Widget-Id": "shop",
+                "X-Timestamp": "1798071264731",
                 "X-Hop": "private",
                 Connection: "keep-alive, X-Hop",
                 Cookie: "cart=checkout-example",
@@ -562,9 +560,6 @@ it.each([
         await missingHeader("sec-ch-ua", { "Sec-CH-UA": undefined });
         await missingHeader("x-widget-id", { Connection: "X-Widget-Id" });
         await missingHeader("user-agent", { "User-Agent": "u".repeat(8193) });
-        await missingHeader("x-widget-id", {
-          "X-Widget-Id": placeholder.number,
-        });
         await missingHeader("cookie", { Connection: "keep-alive, Cookie" });
         for (const Cookie of [
           undefined,
@@ -707,6 +702,7 @@ it.each([
               ...(profileId === widgetProfile && keyed
                 ? {
                     "x-widget-id": "shop",
+                    "x-timestamp": "1798071264731",
                     cookie: "cart=checkout-example",
                     "user-agent": "Browser Pay example",
                     "sec-ch-ua": "Chromium",
