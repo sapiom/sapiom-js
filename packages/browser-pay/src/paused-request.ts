@@ -227,6 +227,17 @@ export function frameTreeContains(tree: unknown, targetId: string): boolean {
   );
 }
 
+export function frameTreeUrls(tree: unknown): string[] {
+  if (!isRecord(tree)) return [];
+  const url = isRecord(tree.frame) ? tree.frame.url : undefined;
+  return [
+    ...(typeof url === "string" ? [url] : []),
+    ...(Array.isArray(tree.childFrames)
+      ? tree.childFrames.flatMap(frameTreeUrls)
+      : []),
+  ];
+}
+
 export function topPageSession(
   sessions: Map<string, Session>,
   sessionId: string,
