@@ -54,7 +54,7 @@ export async function loadDefinition(
         absWorkingDir: path.resolve(sourceDir),
         bundle: true,
         platform: "node",
-        target: "node20",
+        target: "node22",
         format: "esm",
         // A bundled dep that does a dynamic require() — e.g. googleapis →
         // google-auth-library `require('child_process')` — would otherwise hit
