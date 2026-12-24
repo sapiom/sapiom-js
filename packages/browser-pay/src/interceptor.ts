@@ -3,6 +3,7 @@ import { ChallengeFlow, type ChallengeRequest } from "./challenge-flow.js";
 import {
   MAX_FORWARDED_HEADERS,
   profileHeader,
+  pageHeader,
   adyenHeader,
   genericHeader,
   forwardedHeaders,
@@ -101,7 +102,10 @@ export interface AttachOptions {
    * Each attach fetches the request method, URL pattern, body format, browser source and field checks.
    * New layouts using supported checks need no SDK upgrade. A new browser action still requires SDK support.
    * GET rules can also match script loads. Navigating form submissions are not matched.
-   * Every header named by a matching tokenizer rule is required before relay.
+   * Every explicitly named tokenizer header is required. Page rules forward eligible
+   * headers present on the request, including cookies, plus the verified origin.
+   * A successful save can route a subsequent top-page request to the same processor.
+   * Only the backend decides whether to send it.
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
@@ -493,7 +497,7 @@ class PaymentInterceptor {
   private readonly inflight = new Map<string, Inflight>();
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
-  private readonly relayedProfiles = new Map<string, Set<string>>();
+  private readonly successfulSaves = new Map<string, Set<string>>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
   /** Every client key Adyen's own requests named: frame URLs and paused requests. */
@@ -682,7 +686,7 @@ class PaymentInterceptor {
       if (watch.sessionId === sessionId) this.adyenDetailsWatches.delete(key);
     }
     this.adyenAwaiting3ds.delete(sessionId);
-    this.relayedProfiles.delete(sessionId);
+    this.successfulSaves.delete(sessionId);
   }
 
   private onTargetInfoChanged(event: CdpEvent): void {
@@ -1260,7 +1264,7 @@ class PaymentInterceptor {
       profileSelected: (profileId, environment) =>
         this.processorSelected(profileId, environment),
       profileRelayed: (profileId) =>
-        this.relayedProfiles.get(this.pageOf(sessionId))?.has(profileId) ===
+        this.successfulSaves.get(this.pageOf(sessionId))?.has(profileId) ===
         true,
       widgetOrigin: async (frameId) => {
         const result = await this.connection.send(
@@ -1336,7 +1340,32 @@ class PaymentInterceptor {
       )
     )
       return { action: "fail", reason: "destination_not_allowed" };
+    const tokenRule = this.enrolled?.rules.find((rule) =>
+      targets(rule, request),
+    );
+    const after =
+      tokenRule?.source.kind === "after" ? tokenRule.source : undefined;
+    if (after) {
+      // A continuation is never a generic card request, even before the save.
+      if (read.kind === "held" || redirectWatch)
+        return { action: "fail", reason: "destination_not_allowed" };
+      const page = topPageSession(this.sessions, entry.sessionId, "strict");
+      if (!page) return { action: "fail", reason: "destination_not_allowed" };
+      if (!this.successfulSaves.get(page)?.has(after.rule))
+        return { action: "continue" };
+      const result = await this.connection.send("Page.getFrameTree", {}, page);
+      if (
+        page !== entry.sessionId ||
+        !request.frameId ||
+        !isRecord(result) ||
+        !isRecord(result.frameTree) ||
+        !isRecord(result.frameTree.frame) ||
+        result.frameTree.frame.id !== request.frameId
+      )
+        return { action: "fail", reason: "destination_not_allowed" };
+    }
     const adyen =
+      !after &&
       read.kind === "miss" &&
       adyenHandler.recognise(
         read.body,
@@ -1365,9 +1394,8 @@ class PaymentInterceptor {
           )
         : { kind: "none" as const };
     const tokenMatch =
-      handler.kind === "matched" &&
-      this.enrolled?.rules.some((rule) => rule.profileId === handler.profileId);
-    if (handler.kind === "unproven")
+      handler.kind === "matched" && tokenRule?.profileId === handler.profileId;
+    if (handler.kind === "unproven" || (after && !tokenMatch))
       return { action: "fail", reason: "destination_not_allowed" };
     if (handler.kind === "refused")
       return { action: "fail", reason: "handler_conflict" };
@@ -1564,6 +1592,8 @@ class PaymentInterceptor {
       route = { profileId: handler.profileId };
       if (handler.recognised.forwardHeaders === "request") {
         forwarded = genericHeader;
+      } else if (handler.recognised.forwardHeaders === "page") {
+        forwarded = pageHeader;
       } else {
         const names = new Set(
           handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
@@ -1584,12 +1614,16 @@ class PaymentInterceptor {
       return { action: "fail", reason: "unknown" };
     }
     const headers = forwardedHeaders(request.headers, forwarded, tokenMatch);
-    if (headers && requiredHeaders) {
-      const headerName = invalidRuleHeader(headers, requiredHeaders);
+    if (headers && tokenMatch) {
+      const headerName = invalidRuleHeader(
+        headers,
+        requiredHeaders ?? new Set(Object.keys(headers)),
+      );
       if (headerName)
         return { action: "fail", reason: "headers_unrelayable", headerName };
     }
-    if (headers && handler.kind === "matched" && handler.recognised.origin)
+    if (headers && after) headers.origin = pageOrigin;
+    else if (headers && handler.kind === "matched" && handler.recognised.origin)
       headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
     // Adyen checks the Origin a client key is allowed for; CDP can omit it.
@@ -1632,17 +1666,24 @@ class PaymentInterceptor {
       keys.add(idempotencyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
+    const saveId =
+      tokenMatch && !after
+        ? tokenRule?.id
+        : handler.kind === "matched" &&
+            handler.profileId === "wix" &&
+            request.url === WIX_TOKENIZE_URL
+          ? "wix"
+          : undefined;
     if (
-      handler.kind === "matched" &&
-      handler.profileId === "wix" &&
-      request.url === WIX_TOKENIZE_URL &&
+      saveId &&
       decision.action === "relayed" &&
-      decision.response.status === 200
+      decision.response.status === 200 &&
+      this.sessions.has(page)
     ) {
       // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
-      const profiles = this.relayedProfiles.get(page) ?? new Set<string>();
-      profiles.add("wix");
-      this.relayedProfiles.set(page, profiles);
+      const saves = this.successfulSaves.get(page) ?? new Set<string>();
+      saves.add(saveId);
+      this.successfulSaves.set(page, saves);
     }
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause

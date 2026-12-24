@@ -41,22 +41,23 @@ const RULE_CLIENT_HINTS = new Set([
   "sec-ch-ua-platform",
 ]);
 
+export function pageHeader(name: string): boolean {
+  return (
+    name.length <= MAX_HEADER_NAME_LENGTH &&
+    /^[a-z0-9!#$%&'+.^_`|~-]+$/.test(name) &&
+    !RESERVED_RULE_HEADERS.has(name) &&
+    !name.startsWith("sec-fetch-") &&
+    !name.startsWith("bt-") &&
+    (!name.startsWith("sec-ch-") || RULE_CLIENT_HINTS.has(name))
+  );
+}
+
 export function validRuleHeaders(names: unknown): names is string[] {
-  // The verified browser origin occupies the remaining relay slot.
   return (
     Array.isArray(names) &&
     names.length < MAX_FORWARDED_HEADERS &&
     new Set(names).size === names.length &&
-    names.every(
-      (name) =>
-        typeof name === "string" &&
-        name.length <= MAX_HEADER_NAME_LENGTH &&
-        /^[a-z0-9!#$%&'+.^_`|~-]+$/.test(name) &&
-        !RESERVED_RULE_HEADERS.has(name) &&
-        !name.startsWith("sec-fetch-") &&
-        !name.startsWith("bt-") &&
-        (!name.startsWith("sec-ch-") || RULE_CLIENT_HINTS.has(name)),
-    )
+    names.every((name) => typeof name === "string" && pageHeader(name))
   );
 }
 
@@ -131,6 +132,11 @@ export function forwardedHeaders(
     if (ruleHeaders && key === "connection")
       connectionOptions.push(value.toLowerCase());
     if (!forwarded(key)) return;
+    if (
+      ruleHeaders &&
+      (key in out || (key === "cookie" && cookie !== undefined))
+    )
+      unrelayable = true;
     if (key === "cookie") {
       cookie = value;
       return;
@@ -138,7 +144,9 @@ export function forwardedHeaders(
     if (
       key.length > MAX_HEADER_NAME_LENGTH ||
       (!ruleHeaders && value.length > MAX_HEADER_VALUE_LENGTH) ||
-      (!(key in out) && Object.keys(out).length >= MAX_FORWARDED_HEADERS)
+      (!ruleHeaders &&
+        !(key in out) &&
+        Object.keys(out).length >= MAX_FORWARDED_HEADERS)
     ) {
       unrelayable = true;
       return;
@@ -166,7 +174,10 @@ export function forwardedHeaders(
     }
   }
   if (unrelayable) return undefined;
-  if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
+  if (
+    cookie !== undefined &&
+    (ruleHeaders || Object.keys(out).length < MAX_FORWARDED_HEADERS)
+  ) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie
         .split(";")
@@ -180,12 +191,15 @@ export function forwardedHeaders(
           );
         })
         .join("; ");
-      if (!cookie) return out;
+      if (!cookie && !ruleHeaders) return out;
     }
-    if (cookie.length <= MAX_HEADER_VALUE_LENGTH) out.cookie = cookie;
+    if (ruleHeaders || cookie.length <= MAX_HEADER_VALUE_LENGTH)
+      out.cookie = cookie;
   }
   // Cookie is added last, but Connection can nominate it too.
   for (const line of connectionOptions)
     for (const option of line.split(",")) delete out[option.trim()];
+  // Count after Connection exclusions, leaving room for the verified origin.
+  if (ruleHeaders && Object.keys(out).length >= MAX_FORWARDED_HEADERS) return;
   return out;
 }

@@ -110,7 +110,8 @@ it.each([
   },
   { rules: [{ ...clover, capability: "json-fields-v1" }] },
   { rules: [{ ...clover, frame: "bound-child" }] },
-  { rules: [{ ...card, query: "any" }] },
+  { rules: [clover, { ...card, source: { kind: "after", rule: clover.id } }] },
+  { rules: [{ ...card, source: { kind: "after", rule: card.id } }] },
   { rules: [{ ...card, id: "cardconnect/live-tokenizer/live/token" }] },
   {
     rules: Array.from({ length: 33 }, (_, i) => ({

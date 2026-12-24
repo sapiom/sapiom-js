@@ -155,14 +155,17 @@ function matchesPost(
 export const REQUEST_RULE = "request-rule-v1";
 
 export interface TokenRule extends Destination {
+  id: string;
   profileId: string;
   environment: ProcessorEnvironment;
   shape: Shape;
-  source: { kind: "placeholder" | "widget"; origin: string };
+  source:
+    | { kind: "placeholder" | "widget"; origin: string }
+    | { kind: "after"; rule: string };
   checks: ReadonlyMap<string, FieldCheck>;
-  /** All names are required. Browsers such as Safari and Firefox may omit client hints;
+  /** An explicit list requires every name. Browsers such as Safari and Firefox may omit client hints;
    * list them only if the processor would reject the request without them. */
-  headers: readonly string[];
+  headers: readonly string[] | "page";
 }
 
 export interface PurchaseRules {
@@ -175,10 +178,7 @@ export interface PurchaseRules {
 function parseTokenRule(
   value: unknown,
   environment: ProcessorEnvironment,
-):
-  | (TokenRule & { id: string })
-  | { id: string; unsupported: Destination }
-  | undefined {
+): TokenRule | { id: string; unsupported: Destination } | undefined {
   if (!isRecord(value)) return;
   const { id, frame, headers, path, method } = value;
   if (
@@ -216,17 +216,23 @@ function parseTokenRule(
   if (method !== "GET") keys.push("mediaType");
   const shape = requestShape(value);
   if (headers !== undefined) keys.push("headers");
-  if (
-    !isRecord(source) ||
-    (source.kind !== "placeholder" && source.kind !== "widget")
-  )
-    return unsupported;
-  if (!isCaptureOrigin(source.origin)) return;
+  if (!isRecord(source)) return unsupported;
+  let parsedSource: TokenRule["source"];
+  if (source.kind === "after") {
+    if (!exact(source, ["kind", "rule"]) || typeof source.rule !== "string")
+      return unsupported;
+    parsedSource = { kind: "after", rule: source.rule };
+  } else {
+    if (source.kind !== "placeholder" && source.kind !== "widget")
+      return unsupported;
+    if (!isCaptureOrigin(source.origin)) return;
+    if (!exact(source, ["kind", "origin"])) return unsupported;
+    parsedSource = { kind: source.kind, origin: source.origin };
+  }
   if (
     !exact(value, keys) ||
     !shape ||
-    !exact(source, ["kind", "origin"]) ||
-    (headers !== undefined && !validRuleHeaders(headers))
+    (headers !== undefined && headers !== "page" && !validRuleHeaders(headers))
   )
     return unsupported;
   const [profileId] = id.split("/");
@@ -241,7 +247,7 @@ function parseTokenRule(
     environment,
     ...destination,
     shape,
-    source: { kind: source.kind, origin: source.origin },
+    source: parsedSource,
     checks,
     headers: headers ?? [],
   };
@@ -288,7 +294,20 @@ export function parsePurchaseRules(
     destinations.push(destination);
     // Skipping an unknown format must not turn its request into a direct or generic send.
     if ("unsupported" in rule) unsupportedDestinations.push(destination);
-    else rules.push(rule);
+    else {
+      const { source, profileId } = rule;
+      if (
+        source.kind === "after" &&
+        !rules.some(
+          (save) =>
+            save.id === source.rule &&
+            save.profileId === profileId &&
+            save.source.kind !== "after",
+        )
+      )
+        return;
+      rules.push(rule);
+    }
   }
   if (!rules.length) return;
   // Preserve all candidates, including those after the hint, for conflict detection.

@@ -23,6 +23,12 @@ export function tokenHandler(rule: TokenRule): PspHandler {
       if (!targets(rule, request)) return;
       const { frameId } = request;
       if (frameId && tokenEvidence(rule, request)) {
+        // The interceptor checks the top page and successful save before dispatch.
+        if (rule.source.kind === "after")
+          return {
+            environment: rule.environment,
+            forwardHeaders: rule.headers,
+          };
         // The watched context is already session-bound and may be the store's top frame.
         const origin =
           rule.source.kind === "placeholder"

@@ -35,6 +35,6 @@ export interface HandlerPorts {
 }
 export interface Recognised {
   readonly environment: ProcessorEnvironment;
-  readonly forwardHeaders: readonly string[] | "request";
+  readonly forwardHeaders: readonly string[] | "request" | "page";
   readonly origin?: string;
 }

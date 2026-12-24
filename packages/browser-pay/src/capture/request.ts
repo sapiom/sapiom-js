@@ -16,7 +16,7 @@ export type Shape =
         | "application/json"
         | "application/x-www-form-urlencoded"
         | "application/jose";
-      query: "none" | ReadonlyMap<string, string | null>;
+      query: "none" | "any" | ReadonlyMap<string, string | null>;
     };
 
 export function requestShape(
@@ -34,7 +34,7 @@ export function requestShape(
       mediaType !== "application/jose")
   )
     return;
-  if (query === "none") return { method, mediaType, query };
+  if (query === "none" || query === "any") return { method, mediaType, query };
   if (!isRecord(query)) return;
   const pairs = new Map<string, string | null>();
   for (const [name, expected] of Object.entries(query)) {
@@ -106,12 +106,38 @@ function decode(text: string): string {
   return decodeURIComponent(text.replace(/\+/g, " "));
 }
 
+// Unrestricted query names and values must still be safe vault metadata.
+function safeMetadata(text: string): boolean {
+  if (/\{\{|\{%|%\}|\}\}/.test(text)) return false;
+  // Millisecond timestamps can pass Luhn but are not card numbers.
+  if (/^1\d{12}$/.test(text)) return true;
+  const digits = text.replace(/[\s-]/g, "");
+  if (!/^\d{13,19}$/.test(digits)) return true;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    const n = Number(digits[digits.length - 1 - i]) * (i % 2 === 0 ? 1 : 2);
+    sum += n > 9 ? n - 9 : n;
+  }
+  return sum % 10 !== 0;
+}
+
 // URLSearchParams would accept malformed escapes and silently choose one duplicate.
-function pairs(text: string): Map<string, string> | undefined {
+function pairs(
+  text: string,
+  anyQuery = false,
+): Map<string, string> | undefined {
   const values = new Map<string, string>();
   try {
     for (const pair of text.split("&")) {
       const split = pair.indexOf("=");
+      if (anyQuery) {
+        if (
+          !safeMetadata(decode(split < 0 ? pair : pair.slice(0, split))) ||
+          (split >= 0 && !safeMetadata(decode(pair.slice(split + 1))))
+        )
+          return;
+        continue;
+      }
       if (split < 1) return;
       const key = decode(pair.slice(0, split));
       if (values.has(key)) return;
@@ -151,7 +177,7 @@ export function readFields(
   if (
     request.method !== shape.method ||
     request.url.includes("#") ||
-    Buffer.byteLength(request.body) > 16384 ||
+    Buffer.byteLength(request.body, "utf8") > 65_536 ||
     request.url.length > 2048
   )
     return;
@@ -164,20 +190,23 @@ export function readFields(
       .every((part, i) => !part.startsWith(":") || variableValue.test(path[i]))
   )
     return;
-  const query = split < 0 ? undefined : pairs(target.slice(split + 1));
+  const query =
+    split < 0
+      ? undefined
+      : pairs(target.slice(split + 1), shape.query === "any");
   if (shape.method === "GET") {
     if (request.body || !query) return;
     return (name) => query.get(name);
   }
   if (shape.query === "none") {
     if (split >= 0) return;
-  } else {
-    if (
-      !query ||
-      query.size !== shape.query.size ||
-      /[^\x21-\x7e]|#|\{\{|\{%|%\}|\}\}/.test(request.url)
-    )
-      return;
+  } else if (
+    split >= 0 &&
+    (!query || /[^\x21-\x7e]|#|\{\{|\{%|%\}|\}\}/.test(request.url))
+  )
+    return;
+  else if (shape.query !== "any") {
+    if (!query || query.size !== shape.query.size) return;
     for (const [name, expected] of shape.query) {
       const actual = query.get(name);
       // null permits any value, including an empty one, but never a missing name.

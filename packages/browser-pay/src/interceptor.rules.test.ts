@@ -64,7 +64,25 @@ const longQuery =
 const maxTarget = longQuery.padEnd(2048 - releasedCard.origin.length, "d");
 const symbol = "\u{1F512}";
 const unicodeName = symbol.repeat(128);
+// The relay body budget is measured here in UTF-8 bytes, not JS string units.
+const asciiLimit = tokens.padEnd(65_536, " ");
+const multibyte = tokens.replace('"card":', '"city":"Montréal","card":');
 const shapes = [
+  {
+    rule: {
+      method: "POST",
+      path: "/large",
+      mediaType: "application/json",
+      query: "none",
+      fields: { "card.first6": { kind: "first6" } },
+    },
+    target: "/large",
+    body: asciiLimit,
+    invalid: [
+      { body: asciiLimit + " " },
+      { body: multibyte.padEnd(65_536, " ") },
+    ],
+  },
   {
     rule: {
       method: "POST",
@@ -173,6 +191,7 @@ const shapes = [
 it.each([
   { format: "published", restricted: false },
   { format: "transport", restricted: false },
+  { format: "order", restricted: false },
   { format: "store page", restricted: false },
   { format: "published", restricted: true },
   { format: "new layout", restricted: false },
@@ -252,6 +271,17 @@ it.each([
       query: "fixed",
       fieldNames: ["encrypted_account"],
     };
+    const order = format === "order";
+    const saveRule = { ...vault, query: "any", headers: "page" };
+    const orderRule = {
+      ...saveRule,
+      id: `${widgetProfile}/order/test/token`,
+      origin: fixture.merchantOrigin,
+      path: "/order",
+      source: { kind: "after", rule: saveRule.id },
+      fields: { cvv: { kind: "digits" } },
+    };
+    let outcome: unknown;
     let pageOrigin = fixture.merchantOrigin;
     let widgetOrigin = widget;
     const stub = await startCdpStub(({ method, params }) => {
@@ -280,35 +310,45 @@ it.each([
     const posts: { url: string; key: string | null; body: unknown }[] = [];
     const plan = {
       ...fixture,
-      rules: transport
+      rules: order
         ? [
-            ...shapes.map(({ rule }, i) => ({
-              ...card,
-              ...rule,
-              id: `checkout/flow-${i}/test/token`,
-            })),
+            saveRule,
+            orderRule,
             {
-              ...card,
-              id: "unsupported/query/test/token",
-              path: "/disabled/:id",
-              method: "GET",
-              mediaType: undefined,
-              query: "fields",
-              fields: { sealed: { kind: "future-proof" } },
+              ...saveRule,
+              id: `${widgetProfile}/other/test/token`,
+              path: "/other",
             },
           ]
-        : mixed
-          ? [unsupported, futureFormat, card, widgetRule]
-          : [
-              card,
-              widgetRule,
+        : transport
+          ? [
+              ...shapes.map(({ rule }, i) => ({
+                ...card,
+                ...rule,
+                id: `checkout/flow-${i}/test/token`,
+              })),
               {
-                ...widgetRule,
-                id: "other/unsupported/test/token",
-                headers: ["bt-route"],
-                origin: "https://other.example",
+                ...card,
+                id: "unsupported/query/test/token",
+                path: "/disabled/:id",
+                method: "GET",
+                mediaType: undefined,
+                query: "fields",
+                fields: { sealed: { kind: "future-proof" } },
               },
-            ],
+            ]
+          : mixed
+            ? [unsupported, futureFormat, card, widgetRule]
+            : [
+                card,
+                widgetRule,
+                {
+                  ...widgetRule,
+                  id: "other/unsupported/test/token",
+                  headers: ["bt-route"],
+                  origin: "https://other.example",
+                },
+              ],
       expiresAt: Date.now() + 60_000,
     };
     const relay = httpPaymentRelay({
@@ -331,10 +371,10 @@ it.each([
                     savedPsp: widgetProfile,
                   },
                 }
-              : {
+              : (outcome ?? {
                   outcome: "relayed",
                   response: { status: 200, headers: {}, body: "{}" },
-                },
+                }),
           ),
         );
       },
@@ -445,6 +485,145 @@ it.each([
           stub.commands.find((c) => c.params.requestId === id)?.method,
         ).toBe(expected);
       };
+      // A save routes subsequent orders to the backend; it never grants permission to send.
+      if (order) {
+        const save = saveRule.origin + saveRule.path;
+        const url = orderRule.origin + orderRule.path;
+        const body = JSON.stringify({ cvv: "123" });
+        const direct = "Fetch.continueRequest",
+          ok = "Fetch.fulfillRequest";
+        await pause("before", "page", url, body, direct);
+        await pause(
+          "number",
+          "page",
+          url,
+          JSON.stringify({ number: placeholder.number }),
+        );
+        await pause(
+          "other save",
+          "widget",
+          saveRule.origin + "/other",
+          tokens,
+          ok,
+        );
+        await pause("wrong save", "page", url, body, direct);
+        outcome = {
+          outcome: "relayed",
+          response: { status: 201, headers: {}, body: "{}" },
+        };
+        await pause("not 200", "widget", save, tokens, ok);
+        await pause("still unarmed", "page", url, body, direct);
+        outcome = undefined;
+        for (const suffix of [
+          "?n=%ff",
+          "?n=%7B%7Bcard%7D%7D",
+          "?n=4111111111111111",
+          "?n=" + "x".repeat(2048),
+        ])
+          await pause(
+            `unsafe-${suffix.length}`,
+            "widget",
+            save + suffix,
+            tokens,
+          );
+        const saveUrl = save + "?time=1798071264731&new&n=1&n=2";
+        await pause(
+          "save",
+          "widget",
+          saveUrl,
+          tokens,
+          ok,
+          "POST",
+          "application/json",
+          "XHR",
+          { authorization: "private", "bt-route": "private", "x-new": "yes" },
+        );
+        expect(posts).toHaveLength(4);
+        const sent = posts[3].body as {
+          request: { headers: Record<string, string>; url: string };
+        };
+        expect(sent.request.url).toBe(saveUrl);
+        expect(sent.request.headers).toMatchObject({
+          origin: widget,
+          "x-new": "yes",
+          cookie: "cart=checkout-example",
+        });
+        for (const name of [
+          "authorization",
+          "bt-route",
+          "x-hop",
+          "sec-ch-ua-model",
+        ])
+          expect(sent.request.headers).not.toHaveProperty(name);
+        pageOrigin = "https://another-store.example";
+        await pause("different store", "page", url, body);
+        pageOrigin = fixture.merchantOrigin;
+        await pause("wrong frame", "widget", url, body);
+        await pause("missing proof", "page", url, "{}");
+        await pause(
+          "held number",
+          "page",
+          url,
+          JSON.stringify({ cvv: "123", number: placeholder.number }),
+        );
+        await pause(
+          "long cookie",
+          "page",
+          url,
+          body,
+          "Fetch.failRequest",
+          "POST",
+          "application/json",
+          "XHR",
+          { Cookie: "a".repeat(8193) },
+        );
+        // The order already has nine eligible page headers, plus the verified origin.
+        const extraHeaders = Object.fromEntries(
+          Array.from({ length: 22 }, (_, i) => [`x-shop-${i}`, "yes"]),
+        );
+        await pause(
+          "too many headers",
+          "page",
+          url,
+          body,
+          "Fetch.failRequest",
+          "POST",
+          "application/json",
+          "XHR",
+          { ...extraHeaders, "x-extra": "more" },
+        );
+        expect(posts).toHaveLength(4);
+        outcome = { outcome: "refused", reason: "destination_not_allowed" };
+        await pause(
+          "refused",
+          "page",
+          url,
+          body,
+          "Fetch.failRequest",
+          "POST",
+          "application/json",
+          "XHR",
+          extraHeaders,
+        );
+        expect(
+          Object.keys(
+            (posts[4].body as { request: { headers: object } }).request.headers,
+          ),
+        ).toHaveLength(32);
+        outcome = undefined;
+        await pause("after refusal", "page", url, body, ok);
+        expect(posts).toHaveLength(6);
+        outcome = { outcome: "unknown" };
+        await pause("unknown", "page", url + "?n=1", body);
+        await pause("unknown repeat", "page", url + "?n=1", body);
+        expect(posts).toHaveLength(7);
+        for (const post of posts.slice(4))
+          expect(post.body).toMatchObject({
+            profileId: widgetProfile,
+            request: { headers: { origin: pageOrigin } },
+          });
+        return;
+      }
       if (transport) {
         await pause(
           "unsupported GET",
