@@ -105,7 +105,10 @@ export interface AttachOptions {
    * Every explicitly named tokenizer header is required. Page rules forward eligible
    * headers present on the request, including cookies, plus the verified origin.
    * A successful save can route a subsequent top-page request to the same processor.
-   * Only the backend decides whether to send it.
+   * Before a confirmed save, matching orders fail with retryable `save_pending` during
+   * dispatch. Only a pre-send refusal or processor 4xx rules out that save. Uncertain
+   * attempts keep orders blocked with `save_unknown` until a confirmed save.
+   * Only the backend decides whether to send a relayed order.
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
@@ -132,9 +135,10 @@ export interface AttachOptions {
   profileId?: string;
   /**
    * How long to wait for a terminal relay outcome before failing the paused
-   * request. Defaults to 55 seconds. Identical pauses share one poll,
-   * including the backoff. `relay_in_progress`, a per-attempt timeout, a
-   * transport error, and HTTP 502, 503, and 504 are posted again with the
+   * request. Defaults to 55 seconds. Identical pauses share one poll, including
+   * the backoff. Enrolled requests must also match tab, page URL and forwarded headers.
+   * `relay_in_progress`, a per-attempt timeout, a transport error, and HTTP
+   * 502, 503, and 504 are posted again with the
    * same idempotency key until this deadline. Any other refusal fails the
    * request. `outcome: "unknown"` is not sent again. A relay that ignores
    * the abort signal still fails here. One waiter's timeout does not abort
@@ -167,6 +171,8 @@ export type FailureReason =
   | "unknown"
   | "timeout"
   | "network"
+  | "save_pending"
+  | "save_unknown"
   | "response_credential"
   | "headers_unrelayable"
   | "destination_not_allowed"
@@ -231,6 +237,8 @@ export type InterceptorEvent = {
       type: "failed";
       url: string;
       reason: FailureReason;
+      /** Only for a stopped order while its matching save is pending. */
+      retryable?: true;
       /** For an unrelayable required tokenizer header, its name only, never its value. */
       headerName?: string;
     }
@@ -498,7 +506,10 @@ class PaymentInterceptor {
   private readonly watchFrames = new Map<string, Map<number, string>>();
   private readonly handlerUnknownKeys = new Map<string, Set<string>>();
   // Closing a tab removes its right to relay, not the purchase-wide block on direct orders.
-  private readonly savedRules = new Set<string>();
+  private readonly saves = new Map<
+    string,
+    { pending: number; unknown: boolean; succeeded: boolean }
+  >();
   private readonly successfulSaves = new Map<string, Set<string>>();
   private readonly loggedRefusals = new Set<string>();
   private readonly pendingArms = new Set<Promise<void>>();
@@ -1353,7 +1364,12 @@ class PaymentInterceptor {
         return { action: "fail", reason: "destination_not_allowed" };
       const page = topPageSession(this.sessions, entry.sessionId, "strict");
       if (!page) return { action: "fail", reason: "destination_not_allowed" };
-      if (!this.savedRules.has(after.rule)) return { action: "continue" };
+      const save = this.saves.get(after.rule);
+      if (!save?.succeeded) {
+        if (save?.unknown) return { action: "fail", reason: "save_unknown" };
+        if (save?.pending) return { action: "fail", reason: "save_pending" };
+        return { action: "continue" };
+      }
       if (!this.successfulSaves.get(page)?.has(after.rule))
         return { action: "fail", reason: "destination_not_allowed" };
       const result = await this.connection.send("Page.getFrameTree", {}, page);
@@ -1656,7 +1672,8 @@ class PaymentInterceptor {
       },
       entry,
       captureRuleId,
-      tokenMatch && !after ? page : undefined,
+      tokenMatch ? page : undefined,
+      tokenMatch && !after ? tokenRule?.id : undefined,
     );
     if (
       handler.kind === "matched" &&
@@ -1668,27 +1685,15 @@ class PaymentInterceptor {
       keys.add(idempotencyKey);
       this.handlerUnknownKeys.set(handler.profileId, keys);
     }
-    const saveId =
-      tokenMatch && !after
-        ? tokenRule?.id
-        : handler.kind === "matched" &&
-            handler.profileId === "wix" &&
-            request.url === WIX_TOKENIZE_URL
-          ? "wix"
-          : undefined;
     if (
-      saveId &&
+      !tokenMatch &&
+      handler.kind === "matched" &&
+      handler.profileId === "wix" &&
+      request.url === WIX_TOKENIZE_URL &&
       decision.action === "relayed" &&
       decision.response.status === 200
-    ) {
-      // Arm before fulfilment: the page may send the continuation before CDP acknowledges the answer.
-      if (tokenMatch) this.savedRules.add(saveId);
-      if (this.sessions.has(page)) {
-        const saves = this.successfulSaves.get(page) ?? new Set<string>();
-        saves.add(saveId);
-        this.successfulSaves.set(page, saves);
-      }
-    }
+    )
+      this.noteSuccessfulSave(page, "wix");
     if (challenge && decision.action === "relayed") {
       // Counted before the page gets the answer: its details call can pause
       // before the fulfil returns.
@@ -1955,11 +1960,19 @@ class PaymentInterceptor {
     return keys;
   }
 
+  private noteSuccessfulSave(page: string, rule: string): void {
+    if (!this.sessions.has(page)) return;
+    const saves = this.successfulSaves.get(page) ?? new Set<string>();
+    saves.add(rule);
+    this.successfulSaves.set(page, saves);
+  }
+
   private async awaitRelay(
     relayRequest: RelayRequest,
     entry: Inflight,
     captureRuleId?: string,
-    savePage?: string,
+    checkoutPage?: string,
+    saveRule?: string,
   ): Promise<Decision> {
     // During enrollment start can still reject without returning a handle. Aborting
     // a transfer at that point would be too late to retract its first POST.
@@ -1970,21 +1983,50 @@ class PaymentInterceptor {
       relayRequest,
       entry.requestOrdinal,
       captureRuleId,
-      savePage,
+      checkoutPage,
     );
     if (!flight) return { action: "fail", reason: "destination_not_allowed" };
     entry.relayRequestOrdinal = flight.requestOrdinal;
-    let response: RelayResponse;
+    const save = saveRule
+      ? (this.saves.get(saveRule) ?? {
+          pending: 0,
+          unknown: false,
+          succeeded: false,
+        })
+      : undefined;
+    if (save && saveRule) {
+      save.pending++;
+      this.saves.set(saveRule, save);
+    }
+    let response: RelayResponse | undefined;
     try {
       response = await failAfter(flight.promise, this.timeoutMs);
     } catch (error) {
-      flight.release();
       return {
         action: "fail",
         reason: this.closed ? "detached" : failureReason(error),
       };
+    } finally {
+      const last = flight.release();
+      if (save && saveRule && checkoutPage) {
+        // A waiter may time out while another still owns the same send. Only
+        // losing the last answer leaves the processor outcome uncertain.
+        save.pending--;
+        // A later poll's refusal says nothing about an earlier unanswered POST.
+        // Only a processor 4xx (not a relay HTTP error) establishes a negative answer.
+        if (!response) {
+          if (last) save.unknown = true;
+        } else if (response.outcome === "relayed") {
+          const { status } = response.response;
+          if (status === 200) {
+            // Even a response withheld from the page may have saved the card.
+            save.succeeded = true;
+            this.noteSuccessfulSave(checkoutPage, saveRule);
+          } else if (!(status >= 400 && status < 500)) save.unknown = true;
+        } else if (response.outcome === "unknown" || flight.retried)
+          save.unknown = true;
+      }
     }
-    flight.release();
     if (this.closed) return { action: "fail", reason: "detached" };
     return this.decisionForOutcome(response, idempotencyKey);
   }
@@ -2100,6 +2142,7 @@ class PaymentInterceptor {
         type: "failed",
         url,
         reason: decision.reason,
+        ...(decision.reason === "save_pending" && { retryable: true as const }),
         ...(decision.headerName && { headerName: decision.headerName }),
         ...this.requestCorrelation(entry),
       });

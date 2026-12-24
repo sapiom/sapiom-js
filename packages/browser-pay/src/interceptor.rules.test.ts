@@ -208,6 +208,17 @@ it.each([
   { format: "order", restricted: false },
   { format: "order other tab", restricted: false },
   { format: "order overlapping saves", restricted: false },
+  { format: "order pending", restricted: false },
+  { format: "order unknown", restricted: false },
+  { format: "order lost response", restricted: false },
+  { format: "order relay error", restricted: false },
+  { format: "order relay 404", restricted: false },
+  { format: "order retry refused", restricted: false },
+  ...[201, 302, 502].map((status) => ({
+    format: `order processor ${status}`,
+    restricted: false,
+  })),
+  { format: "order unsafe response", restricted: false },
   { format: "order closed tab", restricted: false },
   { format: "store page", restricted: false },
   { format: "published", restricted: true },
@@ -392,6 +403,14 @@ it.each([
           body: JSON.parse(String(init?.body)),
         });
         if (pendingSave) await pendingSave;
+        if (outcome === "lost then refused") {
+          outcome = { outcome: "refused", reason: "injection_expired" };
+          throw new TypeError("connection lost");
+        }
+        if (outcome === "relay 404") return new Response(null, { status: 404 });
+        if (outcome === "lost") throw new TypeError("connection lost");
+        if (outcome === "relay error")
+          return new Response(null, { status: 500 });
         return new Response(
           JSON.stringify(
             String(input) === endpoint + "/rules"
@@ -416,6 +435,7 @@ it.each([
     const warnings = jest.fn();
     const pending = attachInterceptor(stub.url, {
       logger: { warn: warnings },
+      ...(format === "order lost response" ? { timeoutMs: 100 } : {}),
       placeholder,
       rules: { pageOrigin, mode: "test" },
       relay,
@@ -524,6 +544,91 @@ it.each([
         const body = JSON.stringify({ cvv: "123" });
         const direct = "Fetch.continueRequest",
           ok = "Fetch.fulfillRequest";
+        const refused = {
+          outcome: "refused",
+          reason: "destination_not_allowed",
+        };
+        const events: unknown[] = [];
+        handle.on((event) => {
+          if (event.type === "failed") events.push(event);
+        });
+        if (format === "order pending") {
+          let release!: () => void;
+          pendingSave = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          const first = pause("pending save", "widget", save, tokens);
+          try {
+            await waitFor(() => posts.length === 2, "save dispatched");
+            pendingSave = undefined;
+            outcome = refused;
+            await pause(
+              "parallel refusal",
+              "widget",
+              save + "?attempt=2",
+              tokens,
+            );
+            await pause("pending order", "page", url, body);
+            expect(events).toContainEqual(
+              expect.objectContaining({
+                reason: "save_pending",
+                retryable: true,
+              }),
+            );
+            expect(posts).toHaveLength(3);
+          } finally {
+            outcome = refused;
+            release();
+            await first;
+          }
+          await pause("definitive refusal", "page", url, body, direct);
+          return;
+        }
+        const processor = (status: number, text = "{}") => ({
+          outcome: "relayed",
+          response: { status, headers: {}, body: text },
+        });
+        const uncertain = new Map<string, unknown>([
+          ["order unknown", { outcome: "unknown" }],
+          ["order lost response", "lost"],
+          ["order relay error", "relay error"],
+          ["order relay 404", "relay 404"],
+          ["order retry refused", "lost then refused"],
+        ]);
+        const status = format.startsWith("order processor ")
+          ? Number(format.split(" ")[2])
+          : undefined;
+        if (uncertain.has(format) || status) {
+          outcome = status ? processor(status) : uncertain.get(format);
+          await pause(
+            "uncertain save",
+            "widget",
+            save,
+            tokens,
+            status ? ok : "Fetch.failRequest",
+          );
+          const sent = format === "order retry refused" ? 3 : 2;
+          await pause("uncertain order", "page", url, body);
+          expect(events).toContainEqual(
+            expect.objectContaining({ reason: "save_unknown" }),
+          );
+          outcome = refused;
+          await pause("later refusal", "widget", save + "?attempt=2", tokens);
+          await pause("order after refusal", "page", url, body);
+          outcome = processor(422);
+          await pause("later 4xx", "widget", save + "?attempt=3", tokens, ok);
+          await pause("order after 4xx", "page", url, body);
+          expect(posts).toHaveLength(sent + 2);
+          return;
+        }
+        if (format === "order unsafe response") {
+          outcome = processor(200, placeholder.number);
+          await pause("unsafe answer", "widget", save, tokens);
+          outcome = undefined;
+          await pause("order after withheld 200", "page", url, body, ok);
+          expect(posts[2].body).toMatchObject({ profileId: widgetProfile });
+          return;
+        }
         if (format !== "order") {
           stub.emit({
             method: "Target.attachedToTarget",
@@ -583,15 +688,26 @@ it.each([
             const changed = saveFrom("changed", "tab", "Fetch.failRequest", {
               Cookie: "cart=other",
             });
+            let pathChange: Promise<void> | undefined;
             try {
               await waitFor(
                 () => acquisitions.mock.calls.length === 4,
                 "all four saves reach transfer selection",
               );
+              pagePath = "/another-checkout";
+              pathChange = saveFrom(
+                "different path",
+                "tab",
+                "Fetch.failRequest",
+              );
+              await waitFor(
+                () => acquisitions.mock.calls.length === 5,
+                "changed path reaches transfer selection",
+              );
             } finally {
               acquisitions.mockRestore();
               release();
-              await Promise.all([first, same, other, changed]);
+              await Promise.all([first, same, other, changed, pathChange]);
             }
             expect(posts).toHaveLength(2);
             await pause(
@@ -646,11 +762,8 @@ it.each([
           ok,
         );
         await pause("wrong save", "page", url, body, direct);
-        outcome = {
-          outcome: "relayed",
-          response: { status: 201, headers: {}, body: "{}" },
-        };
-        await pause("not 200", "widget", save, tokens, ok);
+        outcome = processor(422);
+        await pause("processor 4xx", "widget", save, tokens, ok);
         await pause("still unarmed", "page", url, body, direct);
         outcome = undefined;
         for (const suffix of [
@@ -762,16 +875,24 @@ it.each([
             },
           },
         });
+        outcome = refused;
+        await pause(
+          "refused save after success",
+          "widget",
+          save + "?attempt=3",
+          tokens,
+        );
+        outcome = undefined;
         await pause("after refusal on review page", "page", url, body, ok);
-        expect(posts[5].body).toMatchObject({
+        expect(posts[6].body).toMatchObject({
           pageUrl: pageOrigin + "/review",
         });
-        expect(posts).toHaveLength(6);
+        expect(posts).toHaveLength(7);
         outcome = { outcome: "unknown" };
         await pause("unknown", "page", url + "?n=1", body);
         await pause("unknown repeat", "page", url + "?n=1", body);
-        expect(posts).toHaveLength(7);
-        for (const post of posts.slice(4))
+        expect(posts).toHaveLength(8);
+        for (const post of [posts[4], posts[6], posts[7]])
           expect(post.body).toMatchObject({
             profileId: widgetProfile,
             request: { headers: { origin: pageOrigin } },

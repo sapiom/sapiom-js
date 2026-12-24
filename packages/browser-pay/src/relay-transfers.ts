@@ -13,7 +13,12 @@ interface Flight {
   promise: Promise<RelayResponse>;
   controller: AbortController;
   waiters: number;
-  save?: { page: string; headers: Record<string, string> };
+  attempts: { retried: boolean };
+  checkout?: {
+    page: string;
+    pageUrl?: string;
+    headers: Record<string, string>;
+  };
 }
 
 function isRelayInProgress(response: RelayResponse): boolean {
@@ -98,25 +103,34 @@ export class RelayTransfers {
     request: RelayRequest,
     ordinal: number,
     captureRuleId?: string,
-    savePage?: string,
+    checkoutPage?: string,
   ) {
     const flight = this.relayOnce(
       request.idempotencyKey,
       ordinal,
-      (signal) => this.pollRelay(request, signal, ordinal, captureRuleId),
-      savePage === undefined
+      (signal, attempts) =>
+        this.pollRelay(request, signal, ordinal, attempts, captureRuleId),
+      checkoutPage === undefined
         ? undefined
-        : { page: savePage, headers: request.request.headers },
+        : {
+            page: checkoutPage,
+            pageUrl: request.pageUrl,
+            headers: { ...request.request.headers },
+          },
     );
     if (!flight) return;
     let released = false;
     return {
       requestOrdinal: flight.requestOrdinal,
       promise: flight.promise,
+      get retried() {
+        return flight.attempts.retried;
+      },
       release: () => {
         if (released) return;
         released = true;
         this.releaseWaiter(flight);
+        return flight.waiters === 0;
       },
     };
   }
@@ -125,6 +139,7 @@ export class RelayTransfers {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    attempts: Flight["attempts"],
     captureRuleId?: string,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
@@ -150,6 +165,7 @@ export class RelayTransfers {
           throw error;
         }
       }
+      attempts.retried = true;
       poll += 1;
       await sleep(relayPollDelayMs(poll), signal);
     }
@@ -191,19 +207,23 @@ export class RelayTransfers {
   private relayOnce(
     key: string,
     requestOrdinal: number,
-    start: (signal: AbortSignal) => Promise<RelayResponse>,
-    save?: Flight["save"],
+    start: (
+      signal: AbortSignal,
+      attempts: Flight["attempts"],
+    ) => Promise<RelayResponse>,
+    checkout?: Flight["checkout"],
   ): Flight | undefined {
     const existing = this.relayFlights.get(key);
     if (existing && !existing.controller.signal.aborted) {
-      // The wire key omits the tab and headers. Sharing a save across either
-      // boundary would credit the wrong checkout with a successful response.
-      if (!isDeepStrictEqual(existing.save, save)) return;
+      // Method, URL and body form the wire key. The attached purchase fixes
+      // the merchant and profile, but its tab, checkout path and headers can vary.
+      if (!isDeepStrictEqual(existing.checkout, checkout)) return;
       existing.waiters += 1;
       return existing;
     }
     const controller = new AbortController();
-    const promise = start(controller.signal).finally(() => {
+    const attempts = { retried: false };
+    const promise = start(controller.signal, attempts).finally(() => {
       const current = this.relayFlights.get(key);
       if (current?.controller === controller) this.relayFlights.delete(key);
     });
@@ -211,9 +231,10 @@ export class RelayTransfers {
     const flight: Flight = {
       controller,
       waiters: 1,
+      attempts,
       promise,
       requestOrdinal,
-      save,
+      checkout,
     };
     this.relayFlights.set(key, flight);
     return flight;
