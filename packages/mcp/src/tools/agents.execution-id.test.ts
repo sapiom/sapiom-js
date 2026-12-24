@@ -15,13 +15,15 @@ const env: ResolvedEnvironment = {
   services: {},
 } as ResolvedEnvironment;
 
-/** Capture the schemas `register` hands to `server.tool(name, desc, schema, handler)`. */
+/** Capture the shapes `register` hands to `server.registerTool(name, { inputSchema }, handler)`. */
 function registeredSchemas(): Map<string, ZodRawShape> {
   const schemas = new Map<string, ZodRawShape>();
   const server = {
-    tool: vi.fn((name: string, _desc: string, schema: ZodRawShape) => {
-      schemas.set(name, schema);
-    }),
+    registerTool: vi.fn(
+      (name: string, { inputSchema }: { inputSchema: z.ZodObject<ZodRawShape> }) => {
+        schemas.set(name, inputSchema.shape);
+      },
+    ),
   } as unknown as McpServer;
   register(server, env);
   return schemas;

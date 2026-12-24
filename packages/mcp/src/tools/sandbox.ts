@@ -53,18 +53,21 @@ const NOT_AUTHED = fail(
 );
 
 export function register(server: McpServer, env: ResolvedEnvironment): void {
-  server.tool(
+  server.registerTool(
     "sapiom_dev_sandbox_configure",
-    "Create or update a sandbox preview resource in the project's sapiom.json. Fill the typed " +
-      "arguments instead of hand-writing JSON — the config is validated and written under " +
-      "resources.<name> (type: \"sandbox\"). Returns the stored config. Use sapiom_dev_sandbox_preview " +
-      "afterwards to deploy it.",
     {
-      dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
-      name: z
-        .string()
-        .describe("Resource name — the sapiom.json `resources` key and the sandbox name (e.g. `web`)."),
-      ...sandboxConfigBodySchema.shape,
+      description:
+        "Create or update a sandbox preview resource in the project's sapiom.json. Fill the typed " +
+        "arguments instead of hand-writing JSON — the config is validated and written under " +
+        "resources.<name> (type: \"sandbox\"). Returns the stored config. Use sapiom_dev_sandbox_preview " +
+        "afterwards to deploy it.",
+      inputSchema: z.strictObject({
+        dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
+        name: z
+          .string()
+          .describe("Resource name — the sapiom.json `resources` key and the sandbox name (e.g. `web`)."),
+        ...sandboxConfigBodySchema.shape,
+      }),
     },
     async ({ dir, name, ...body }) => {
       try {
@@ -76,13 +79,16 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "sapiom_dev_sandbox_check",
-    "Validate the sandbox preview resources in the project's sapiom.json without deploying. " +
-      "Returns { ok, sandboxes, issues }; `issues` lists actionable validation problems to fix " +
-      "before previewing.",
     {
-      dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
+      description:
+        "Validate the sandbox preview resources in the project's sapiom.json without deploying. " +
+        "Returns { ok, sandboxes, issues }; `issues` lists actionable validation problems to fix " +
+        "before previewing.",
+      inputSchema: z.strictObject({
+        dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
+      }),
     },
     async ({ dir }) => {
       try {
@@ -94,17 +100,20 @@ export function register(server: McpServer, env: ResolvedEnvironment): void {
     },
   );
 
-  server.tool(
+  server.registerTool(
     "sapiom_dev_sandbox_preview",
-    "Deploy a web-app preview from the current project to a Sapiom sandbox and get a live URL. " +
-      "Reads sapiom.json (a `type: \"sandbox\"` resource), provisions the sandbox if needed, uploads " +
-      "the local code, builds, starts, and exposes a public URL. Returns { name, url, status, logs }. " +
-      "A `failed` status carries build/start logs (not an error) so you can fix and retry. " +
-      "The URL is TEMPORARY — it expires with the sandbox's `ttl`. For a link that is permanent, " +
-      "shareable, or meant for a teammate, use sapiom_dev_app_publish instead.",
     {
-      dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
-      name: z.string().optional().describe("Which sandbox to deploy, when the project defines more than one."),
+      description:
+        "Deploy a web-app preview from the current project to a Sapiom sandbox and get a live URL. " +
+        "Reads sapiom.json (a `type: \"sandbox\"` resource), provisions the sandbox if needed, uploads " +
+        "the local code, builds, starts, and exposes a public URL. Returns { name, url, status, logs }. " +
+        "A `failed` status carries build/start logs (not an error) so you can fix and retry. " +
+        "The URL is TEMPORARY — it expires with the sandbox's `ttl`. For a link that is permanent, " +
+        "shareable, or meant for a teammate, use sapiom_dev_app_publish instead.",
+      inputSchema: z.strictObject({
+        dir: z.string().optional().describe("Project directory (defaults to the current working directory)."),
+        name: z.string().optional().describe("Which sandbox to deploy, when the project defines more than one."),
+      }),
     },
     async ({ dir, name }) => {
       const creds = await readCredentials(env.name);

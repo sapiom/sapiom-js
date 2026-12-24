@@ -17,14 +17,19 @@ describe("local agent tool contracts", () => {
     const descriptions = new Map<string, string>();
     const schemas = new Map<string, Record<string, { description?: string }>>();
     const server = {
-      tool: vi.fn(
+      registerTool: vi.fn(
         (
           name: string,
-          description: string,
-          schema: Record<string, { description?: string }>,
+          {
+            description,
+            inputSchema,
+          }: {
+            description: string;
+            inputSchema: { shape: Record<string, { description?: string }> };
+          },
         ) => {
           descriptions.set(name, description);
-          schemas.set(name, schema);
+          schemas.set(name, inputSchema.shape);
         },
       ),
     } as unknown as McpServer;
