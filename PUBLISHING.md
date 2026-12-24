@@ -1,185 +1,66 @@
 # Publishing
 
-Publishing is **automated**. The `Publish` workflow
-(`.github/workflows/publish.yml`) runs on every push to `main` and publishes to
-npm via **OIDC Trusted Publishing** — no long-lived `NPM_TOKEN`, no interactive
-2FA in CI. You normally never run a publish command by hand.
+`.github/workflows/publish.yml` publishes to npm from `main` with OIDC Trusted
+Publishing. Its comments explain how it works. This file has the manual steps.
 
-The one exception is the **first-ever publish of a brand-new package**, which
-CI cannot do (see [Bootstrapping a new package](#bootstrapping-a-new-package)).
+## Release
 
-> **`@sapiom/langchain` and `@sapiom/langchain-classic` are no longer
-> maintained and are not published.** Both are `"private": true`, so
-> `changeset publish` skips them (it only considers non-private packages) and
-> `npm`/`pnpm` refuse them outright. They stay in the workspace and are still
-> built and tested by `-r` — this stops them SHIPPING, nothing else. npm keeps
-> serving the last release, 0.5.0.
->
-> This note previously claimed they were "quarantined out of the workspace (see
-> `pnpm-workspace.yaml`)". That was true from 2026-06-16 until 2026-07-08, when
-> the exclusions were removed. For the three weeks after, the two packages were
-> live in the release flow with no Trusted Publisher configured — so every
-> `Publish` run failed on them with `ENEEDAUTH` while this note said they were
-> not published by this flow at all, which is a large part of why a red job went
-> unexamined. If they are ever revived, the fix is to drop `"private"` AND
-> configure a Trusted Publisher for each on npmjs.com; both already exist there,
-> so no manual bootstrap publish is needed.
-
-## The normal flow (automated)
-
-0. **For an `@sapiom/mcp` release, refresh the bundled authoring primer first.**
-   The server's `instructions` on the MCP `initialize` handshake are fetched
-   live, then read from a last-known-good cache, then taken from a snapshot
-   compiled into the package. That snapshot
-   (`packages/mcp/src/instructions.generated.ts`) is generated from the
-   production endpoint, never hand-edited:
+1. For an `@sapiom/mcp` release, refresh the bundled authoring primer and commit
+   the result. The script changes nothing when the file already matches
+   production. Do not wire it into `prepublishOnly`: publishing must not fetch
+   the network.
    ```bash
-   node scripts/mcp-instructions-snapshot.mjs   # or --api-url <url>
+   node scripts/mcp-instructions-snapshot.mjs
    ```
-   Commit the regenerated file (the script is a no-op when it already matches).
-   Do not wire this into `prepublishOnly` — publishing must not fetch the
-   network.
-1. **In your change PR, add a changeset** describing the bump:
+2. Add a changeset to each change PR with `pnpm changeset`. Merging to `main`
+   opens or updates the **"chore: version packages"** PR.
+3. Merge that PR to publish. If GitHub asks for an `npm-publish` approval,
+   approve or reject it before you merge the next version PR: GitHub can cancel
+   the older waiting run, and its versions are then never published.
+
+## First publish of a new package
+
+A Trusted Publisher can only be configured for a package that exists on npm, so
+the first publish is manual. Until then the `publish` job fails with an E404 on
+the new package, after it publishes the others.
+
+1. Merge the version PR, then build from `main`:
    ```bash
-   pnpm changeset        # pick package(s) + bump type, write summary
+   git checkout main && git pull
+   pnpm install --frozen-lockfile && pnpm build
    ```
-   Commit it and merge the PR.
-2. Merging to `main` makes the `Release PR` workflow open (or update) a
-   **"chore: version packages"** PR that applies the changeset: bumps
-   `package.json` versions, updates `CHANGELOG.md`, and deletes the changeset
-   file.
-3. **Merge that "version packages" PR.** The push to `main` triggers the
-   `Publish` workflow; approve its `publish` job when GitHub asks (environment
-   `npm-publish`), and it runs `pnpm changeset publish`. Because it goes
-   through pnpm it resolves `workspace:*` to real version ranges, and it only
-   publishes versions not already on npm — so it's a safe no-op on any push that
-   isn't a version bump.
+2. Pack with `pnpm`, which rewrites `workspace:*` to real versions. A bare
+   `npm publish` from source ships an uninstallable package. Publish
+   dependencies first.
+   ```bash
+   cd packages/<name>
+   pnpm pack
+   npm publish sapiom-<name>-<version>.tgz --access public
+   ```
+   npm requires 2FA: approve in the browser link with a security key, or pass
+   `--otp=<code>`. A new package can return 404 for several minutes after a
+   successful publish.
+3. On npmjs.com, open the package, then **Settings > Trusted Publisher > Add**:
+   GitHub Actions, repository `sapiom/sapiom-js`, workflow `publish.yml`,
+   environment `npm-publish`.
+4. Verify:
+   ```bash
+   npm view @sapiom/<name>@<version> dependencies # no workspace:*
+   cd "$(mktemp -d)" && npm init -y && npm install @sapiom/<name>@<version>
+   ```
 
-That's it. npm generates provenance attestations automatically under trusted
-publishing.
+## Repair a broken version
 
-### Prerequisites (already configured; here for reference)
-
-- **A Trusted Publisher configured PER PACKAGE on npmjs.com**, pointing at repo
-  `sapiom/sapiom-js`, workflow file `publish.yml` and environment `npm-publish`.
-  Exactly one per package: npm accepts a token that matches any of them, so an
-  extra publisher without the environment reopens publishing from any branch. A
-  missing or mismatched trusted publisher is the usual cause of a publish
-  **E404**, and the reason a brand-new package needs a manual first publish.
-- The `publish` job runs in the **`npm-publish` environment** (`main` only,
-  required reviewers). A read-only `check` job runs first; `publish` starts only
-  when a public package version is missing from npm (or on a
-  `publish_mcp_registry` dispatch), so a release push waits for one approval and
-  ordinary pushes ask for none. A run waiting for approval holds the workflow's
-  concurrency group: only the newest later run waits behind it (GitHub cancels
-  older waiting ones), so approve or reject promptly. Approve the waiting
-  publish before merging the next "chore: version packages" PR: a version whose
-  run gets cancelled is never published, because the next run publishes only the
-  versions on `main` at its own commit.
-- Toolchain in the workflow: Node 24 and npm >= 11.5 (OIDC support) + pnpm 10+.
-  `packageManager` in the root `package.json` must stay in sync.
-- The job grants `id-token: write` so the runner can mint the short-lived OIDC
-  token npm trades for publish auth.
-
-## Bootstrapping a new package
-
-OIDC trusted publishing has a catch-22: you can't configure a trusted publisher
-for a package until the package exists on npm, but CI can only publish packages
-that already have one. So the **first** publish of a new package is manual;
-every publish after that is automated.
-
-Symptom you'll see if you skip this: the `Publish` job fails on the new package
-with an **E404**, _after_ successfully publishing the already-configured ones
-(so the run is red but partially published).
-
-### 1. Make sure the version-bump flow has run
-
-The new package should already be versioned on `main` (its changeset merged and
-the "version packages" PR merged), so its `package.json` has the version you
-want to ship and `dist/` is buildable. Be on the merged commit:
+npm versions are immutable. Publish a correct patch, then deprecate the bad one:
 
 ```bash
-git checkout main && git pull
-pnpm install --frozen-lockfile
-pnpm build
-```
-
-### 2. Pack with pnpm, then publish the tarball
-
-**Always pack with `pnpm`** — it rewrites `workspace:*` deps to real version
-ranges in the tarball. A bare `npm publish` from source does **not**, and ships
-an uninstallable package (this is what broke `@sapiom/sandbox@0.8.1`).
-
-```bash
-cd packages/<new-package>
-pnpm pack                         # produces sapiom-<name>-<version>.tgz with deps resolved
-npm publish sapiom-<name>-<version>.tgz --access public
-```
-
-Publish in **dependency order** if several new packages depend on each other
-(a dependency must be on npm before the package that needs it is installable).
-
-#### Authenticating the manual publish
-
-The `@sapiom` org requires 2FA to publish. Pick whichever you have:
-
-- **Security key only (no authenticator app):** run `npm publish` **without**
-  `--otp`. npm prints a browser link (`Authenticate your account at: …`);
-  open it and approve with your security key. The `--otp=` flag does **not**
-  apply — you have no way to type a TOTP code.
-- **TOTP authenticator app (Authy/1Password/etc.):** pass a fresh 6-digit code
-  with `--otp=<code>` (they rotate ~30s; if it expires, npm re-prompts).
-
-> A successful publish prints `+ @sapiom/<name>@<version>`. In the npm debug log
-> the authoritative signal is `http fetch PUT 200 …/@sapiom%2f<name>`. A
-> brand-new package can take **several minutes** to become readable on the
-> public registry (`npm view` / a registry GET returns 404 in the meantime) even
-> though the `PUT 200` means it's committed — that read lag is normal and not a
-> failure.
-
-### 3. Configure the Trusted Publisher (so CI takes over)
-
-Now that the package exists, on npmjs.com → the package → **Settings → Trusted
-Publisher → Add**:
-
-- Provider: **GitHub Actions**
-- Repository: `sapiom/sapiom-js`
-- Workflow filename: `publish.yml`
-- Environment: `npm-publish`
-
-Until the manual first publish lands, every push to `main` finds the new version
-missing and asks for an `npm-publish` approval. Approving publishes any other
-pending versions and fails with E404 on the new package; reject it when nothing
-else is waiting to ship.
-
-From here on, the package publishes automatically via the normal flow.
-
-### 4. Verify
-
-```bash
-npm view @sapiom/<name>@<version> dependencies   # @sapiom/* deps must be real ranges, NOT workspace:*
-npm view @sapiom/<name> dist-tags                # latest -> <version>
-
-# clean-room install (the real test — catches unresolved workspace deps):
-mkdir /tmp/itest && cd /tmp/itest && npm init -y >/dev/null
-npm install @sapiom/<name>@<version>             # must resolve with no EUNSUPPORTEDPROTOCOL / UNMET
-```
-
-## If a broken version slipped out
-
-npm versions are immutable and unpublishing locks the number for 24h, so the fix
-is to publish the next patch correctly and deprecate the bad one:
-
-```bash
-npm deprecate @sapiom/<name>@<bad-version> "Broken: unresolved workspace dependency. Use <good-version>+"
+npm deprecate @sapiom/<name>@<bad-version> "Broken: <reason>. Use <good-version>+"
 ```
 
 ## Manually re-running the Publish workflow
 
-Safe at any time — `changeset publish` only ships versions not already on npm,
-so a re-run is a no-op for everything currently published. Dispatch from `main`
-only: the workflow refuses any other branch, and the `npm-publish` environment
-would refuse it anyway.
+Safe at any time: it only ships versions that are not on npm. Dispatch from
+`main` only.
 
 ```bash
 gh workflow run publish.yml --ref main
@@ -226,7 +107,3 @@ place and recreate them from here if they are ever lost. Reviewer ids come from
    environment `npm-publish` (see above). Optionally set Publishing access to
    "Require two-factor authentication and disallow tokens", which leaves trusted
    publishing working.
-
-Create the protected environment first, then update the workflow to use it.
-Set the npm environment field once the workflow names it so existing tokens
-remain valid during the transition. Remove any repository-level publish token.
