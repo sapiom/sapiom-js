@@ -1,4 +1,5 @@
 import { ApiKeyAPI } from "./ApiKeyAPI.js";
+import { CheckoutAPI } from "./CheckoutAPI.js";
 import { HttpClient, HttpRequestConfig } from "./HttpClient.js";
 import type { RetryConfig } from "./HttpClient.js";
 import type { Credential } from "@sapiom/analytics-core/credential";
@@ -103,6 +104,7 @@ export class SapiomClient {
   private readonly httpClient: HttpClient;
   private readonly vaultHttpClient: HttpClient;
   public readonly apiKeys: ApiKeyAPI;
+  public readonly checkouts: CheckoutAPI;
   public readonly identity: IdentityManager;
   public readonly transactions: TransactionAPI;
   public readonly vault: VaultAPI;
@@ -142,6 +144,7 @@ export class SapiomClient {
 
     // Initialize API modules
     this.apiKeys = new ApiKeyAPI(this.httpClient);
+    this.checkouts = new CheckoutAPI(this.httpClient);
     this.identity = new IdentityManager(this.httpClient, {
       backgroundRefresh: config.backgroundRefresh,
     });

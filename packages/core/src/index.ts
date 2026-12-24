@@ -14,6 +14,7 @@ export type { RetryConfig } from "./client/HttpClient.js";
 export { IdentityManager } from "./client/IdentityManager.js";
 export type { IdentityManagerOptions } from "./client/IdentityManager.js";
 export { ApiKeyAPI } from "./client/ApiKeyAPI.js";
+export { CheckoutAPI, CheckoutHttpError } from "./client/CheckoutAPI.js";
 export { TransactionAPI } from "./client/TransactionAPI.js";
 export { VaultAPI } from "./client/VaultAPI.js";
 
@@ -94,6 +95,18 @@ export type {
   X402ResponseV1,
   X402ResponseV2,
 } from "./types/transaction.js";
+
+// Managed checkout types
+export type {
+  CheckoutBudget,
+  CheckoutFunding,
+  CheckoutLineItem,
+  CheckoutNextAction,
+  CheckoutOrder,
+  CheckoutResponse,
+  CheckoutStatus,
+  CreateCheckoutRequest,
+} from "./types/checkout.js";
 
 // API Key types
 export type {
