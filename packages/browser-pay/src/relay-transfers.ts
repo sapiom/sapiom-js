@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { type RelayRequest, type RelayResponse } from "./contract.js";
 import {
   isRetryableRelayError,
@@ -12,6 +13,7 @@ interface Flight {
   promise: Promise<RelayResponse>;
   controller: AbortController;
   waiters: number;
+  save?: { page: string; headers: Record<string, string> };
 }
 
 function isRelayInProgress(response: RelayResponse): boolean {
@@ -92,10 +94,21 @@ export class RelayTransfers {
     for (const flight of this.relayFlights.values()) flight.controller.abort();
   }
 
-  acquire(request: RelayRequest, ordinal: number, captureRuleId?: string) {
-    const flight = this.relayOnce(request.idempotencyKey, ordinal, (signal) =>
-      this.pollRelay(request, signal, ordinal, captureRuleId),
+  acquire(
+    request: RelayRequest,
+    ordinal: number,
+    captureRuleId?: string,
+    savePage?: string,
+  ) {
+    const flight = this.relayOnce(
+      request.idempotencyKey,
+      ordinal,
+      (signal) => this.pollRelay(request, signal, ordinal, captureRuleId),
+      savePage === undefined
+        ? undefined
+        : { page: savePage, headers: request.request.headers },
     );
+    if (!flight) return;
     let released = false;
     return {
       requestOrdinal: flight.requestOrdinal,
@@ -179,9 +192,13 @@ export class RelayTransfers {
     key: string,
     requestOrdinal: number,
     start: (signal: AbortSignal) => Promise<RelayResponse>,
-  ): Flight {
+    save?: Flight["save"],
+  ): Flight | undefined {
     const existing = this.relayFlights.get(key);
     if (existing && !existing.controller.signal.aborted) {
+      // The wire key omits the tab and headers. Sharing a save across either
+      // boundary would credit the wrong checkout with a successful response.
+      if (!isDeepStrictEqual(existing.save, save)) return;
       existing.waiters += 1;
       return existing;
     }
@@ -191,7 +208,13 @@ export class RelayTransfers {
       if (current?.controller === controller) this.relayFlights.delete(key);
     });
     void promise.catch(() => {});
-    const flight: Flight = { controller, waiters: 1, promise, requestOrdinal };
+    const flight: Flight = {
+      controller,
+      waiters: 1,
+      promise,
+      requestOrdinal,
+      save,
+    };
     this.relayFlights.set(key, flight);
     return flight;
   }

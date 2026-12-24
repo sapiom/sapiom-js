@@ -63,6 +63,7 @@ export async function loadRules(options: AttachOptions) {
       throw new Error();
     return enrolled(plan);
   } catch (error) {
+    if (error instanceof CaptureRulesError) throw error;
     throw new CaptureRulesError(
       isRetryableRelayError(error) ||
         (error instanceof RelayHttpError &&

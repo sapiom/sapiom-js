@@ -290,6 +290,7 @@ export function parsePurchaseRules(
     const rule = parseTokenRule(raw, plan.mode);
     if (!rule || ids.has(rule.id)) return;
     const destination = "unsupported" in rule ? rule.unsupported : rule;
+    // The backend reserves a path across methods, including ones this reader does not know.
     if (destinations.some((other) => overlaps(other, destination))) return;
     ids.add(rule.id);
     destinations.push(destination);

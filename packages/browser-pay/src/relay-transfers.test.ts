@@ -25,6 +25,7 @@ it("keeps a shared send alive until its last distinct waiter leaves", async () =
   const transfers = new RelayTransfers({ relay: { relay } }, 1000);
   const first = transfers.acquire(request, 1);
   const second = transfers.acquire(request, 2);
+  if (!first || !second) throw new Error("unexpected flight conflict");
   expect(second.requestOrdinal).toBe(1);
   first.release();
   first.release();
@@ -42,6 +43,7 @@ it("keeps an unknown key fenced after its last waiter leaves", async () => {
   const transfers = new RelayTransfers({ relay: { relay } }, 1000);
   for (const ordinal of [1, 2]) {
     const flight = transfers.acquire(request, ordinal);
+    if (!flight) throw new Error("unexpected flight conflict");
     expect(await flight.promise).toEqual({ outcome: "unknown" });
     flight.release();
   }

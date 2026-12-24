@@ -109,7 +109,7 @@ export interface AttachOptions {
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
    * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
-   * For a retryable CaptureRulesError, call attachInterceptor again before card entry.
+   * Stop checkout if attach fails. For a retryable CaptureRulesError, call attachInterceptor again before card entry.
    * The SDK never retries the rules lookup automatically.
    */
   rules?: { pageOrigin: string; mode: ProcessorEnvironment };
@@ -1367,8 +1367,9 @@ class PaymentInterceptor {
       )
         return { action: "fail", reason: "destination_not_allowed" };
     }
+    // A served destination owns its field checks, even for names used by Adyen.
     const adyen =
-      !after &&
+      !tokenRule &&
       read.kind === "miss" &&
       adyenHandler.recognise(
         read.body,
@@ -1655,6 +1656,7 @@ class PaymentInterceptor {
       },
       entry,
       captureRuleId,
+      tokenMatch && !after ? page : undefined,
     );
     if (
       handler.kind === "matched" &&
@@ -1957,6 +1959,7 @@ class PaymentInterceptor {
     relayRequest: RelayRequest,
     entry: Inflight,
     captureRuleId?: string,
+    savePage?: string,
   ): Promise<Decision> {
     // During enrollment start can still reject without returning a handle. Aborting
     // a transfer at that point would be too late to retract its first POST.
@@ -1967,7 +1970,9 @@ class PaymentInterceptor {
       relayRequest,
       entry.requestOrdinal,
       captureRuleId,
+      savePage,
     );
+    if (!flight) return { action: "fail", reason: "destination_not_allowed" };
     entry.relayRequestOrdinal = flight.requestOrdinal;
     let response: RelayResponse;
     try {

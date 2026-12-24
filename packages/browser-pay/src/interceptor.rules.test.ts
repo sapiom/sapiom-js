@@ -1,6 +1,7 @@
 import { startCdpStub, waitFor } from "../test/cdp-stub";
 import fixture from "../test/capture/capture-plan.v2.fixture.json";
 import { ADYEN_WATCH_WORLD } from "./adyen-blobs";
+import { RelayTransfers } from "./relay-transfers";
 import { HELD_PLACEHOLDER_ORIGIN } from "./typed-watch";
 import { attachInterceptor, httpPaymentRelay } from "./index";
 
@@ -68,6 +69,19 @@ const unicodeName = symbol.repeat(128);
 const asciiLimit = tokens.padEnd(65_536, " ");
 const multibyte = tokens.replace('"card":', '"city":"Montréal","card":');
 const shapes = [
+  // A field name alone is not evidence that a served destination belongs to Adyen.
+  {
+    rule: {
+      method: "POST",
+      path: "/encrypted",
+      mediaType: "application/json",
+      query: "none",
+      fields: { encryptedCardNumber: { kind: "base64", minBytes: 256 } },
+    },
+    target: "/encrypted",
+    body: JSON.stringify({ encryptedCardNumber: ciphertext }),
+    invalid: [{ body: JSON.stringify({ encryptedCardNumber: "YQ==" }) }],
+  },
   {
     rule: {
       method: "POST",
@@ -110,7 +124,7 @@ const shapes = [
       { target: queryPath.replace("nonce=", "other=") },
       { target: queryPath + "&extra=" },
       { target: queryPath + "&%6Eonce=2" },
-      { target: queryPath.replace("%2A", "abc") },
+      { target: "/save?action=save&timestamp=1770000000&nonce=&appId=abc" },
       { target: queryPath.replace("nonce=", "nonce=%zz") },
       { target: queryPath.replace("nonce=", "nonce=" + "x".repeat(513)) },
     ],
@@ -193,6 +207,7 @@ it.each([
   { format: "transport", restricted: false },
   { format: "order", restricted: false },
   { format: "order other tab", restricted: false },
+  { format: "order overlapping saves", restricted: false },
   { format: "order closed tab", restricted: false },
   { format: "store page", restricted: false },
   { format: "published", restricted: true },
@@ -284,15 +299,23 @@ it.each([
       fields: { cvv: { kind: "digits" } },
     };
     let outcome: unknown;
+    let pendingSave: Promise<void> | undefined;
     const unsupportedOrder = {
       ...orderRule,
       id: "other/order/test/token",
       source: { kind: "after", rule: unsupported.id },
     };
     let pageOrigin = fixture.merchantOrigin;
+    let pagePath = "/checkout";
     let widgetOrigin = widget;
     const stub = await startCdpStub(({ method, params, sessionId }) => {
       if (method === "Target.getTargets") return { targetInfos: [] };
+      if (
+        order &&
+        method === "Runtime.evaluate" &&
+        params.expression === "location.origin + location.pathname"
+      )
+        return { result: { value: pageOrigin + pagePath } };
       if (method === "Page.getFrameTree")
         return {
           frameTree: {
@@ -368,6 +391,7 @@ it.each([
           key: new Headers(init?.headers).get("x-api-key"),
           body: JSON.parse(String(init?.body)),
         });
+        if (pendingSave) await pendingSave;
         return new Response(
           JSON.stringify(
             String(input) === endpoint + "/rules"
@@ -522,6 +546,70 @@ it.each([
               ),
             "other tab ready",
           );
+          if (format === "order overlapping saves") {
+            let release!: () => void;
+            pendingSave = new Promise<void>((resolve) => {
+              release = resolve;
+            });
+            const acquisitions = jest.spyOn(
+              RelayTransfers.prototype,
+              "acquire",
+            );
+            const first = pause("first save", "widget", save, tokens, ok);
+            await waitFor(
+              () => posts.length === 2,
+              "first save reaches the relay",
+            );
+            const same = pause("same page", "widget", save, tokens, ok);
+            const saveFrom = (
+              id: string,
+              session: string,
+              expected: string,
+              changes: Record<string, string> = {},
+            ) =>
+              pause(
+                id,
+                "widget",
+                save,
+                tokens,
+                expected,
+                "POST",
+                "application/json",
+                "XHR",
+                changes,
+                session,
+              );
+            const other = saveFrom("overlap", "other", "Fetch.failRequest");
+            const changed = saveFrom("changed", "tab", "Fetch.failRequest", {
+              Cookie: "cart=other",
+            });
+            try {
+              await waitFor(
+                () => acquisitions.mock.calls.length === 4,
+                "all four saves reach transfer selection",
+              );
+            } finally {
+              acquisitions.mockRestore();
+              release();
+              await Promise.all([first, same, other, changed]);
+            }
+            expect(posts).toHaveLength(2);
+            await pause(
+              "unarmed other tab",
+              "other-page",
+              url,
+              body,
+              "Fetch.failRequest",
+              "POST",
+              "application/json",
+              "XHR",
+              {},
+              "other",
+            );
+            await saveFrom("later", "other", ok);
+            expect(posts).toHaveLength(3);
+            return;
+          }
           await pause("first save", "widget", save, tokens, ok);
           if (format === "order closed tab")
             stub.emit({
@@ -662,7 +750,22 @@ it.each([
           ),
         ).toHaveLength(32);
         outcome = undefined;
-        await pause("after refusal", "page", url, body, ok);
+        pagePath = "/review";
+        stub.emit({
+          method: "Page.frameNavigated",
+          sessionId: "tab",
+          params: {
+            frame: {
+              id: "page",
+              url: pageOrigin + pagePath,
+              loaderId: "review",
+            },
+          },
+        });
+        await pause("after refusal on review page", "page", url, body, ok);
+        expect(posts[5].body).toMatchObject({
+          pageUrl: pageOrigin + "/review",
+        });
         expect(posts).toHaveLength(6);
         outcome = { outcome: "unknown" };
         await pause("unknown", "page", url + "?n=1", body);

@@ -29,7 +29,7 @@ export function tokenHandler(rule: TokenRule): PspHandler {
             environment: rule.environment,
             forwardHeaders: rule.headers,
           };
-        // The watched context is already session-bound and may be the store's top frame.
+        // A watched placeholder can be on the store page itself. Widgets require an embedded frame.
         const origin =
           rule.source.kind === "placeholder"
             ? await ports.placeholderOrigin(frameId)

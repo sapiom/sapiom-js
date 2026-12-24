@@ -273,7 +273,7 @@ function attach(
 }
 const unavailable = "Browser Pay capture rules unavailable";
 it.each([
-  "disabled",
+  "404 on fresh attach",
   "oversize",
   "wrong echo",
   "empty list",
@@ -291,7 +291,7 @@ it.each([
   const fetchImpl = jest.fn(
     async () =>
       new Response(reason === "invalid UTF-8" ? Uint8Array.of(255) : text, {
-        status: reason === "disabled" ? 404 : 200,
+        status: reason === "404 on fresh attach" ? 404 : 200,
       }),
   );
   await expect(
@@ -310,6 +310,27 @@ it.each([
   });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
+it("preserves a custom relay’s retryable rule lookup failure", async () => {
+  const failure = new CaptureRulesError(true);
+  await expect(
+    attachInterceptor("ws://127.0.0.1:1", {
+      placeholder: {
+        number: "4242424242424242",
+        injectionRef: fixture.revision,
+      },
+      rules: { pageOrigin: fixture.merchantOrigin, mode: "test" },
+      relay: {
+        captureRules: async () => {
+          throw failure;
+        },
+        relay: async () => {
+          throw new Error("unexpected payment");
+        },
+      },
+    }),
+  ).rejects.toBe(failure);
+});
+
 // A new attach is the caller’s decision; a failed fetch must never submit a payment.
 it.each(["timeout", "network", 500, 503] as const)(
   "reports a retryable %s lookup failure without retrying",
