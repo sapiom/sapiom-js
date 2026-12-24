@@ -91,6 +91,12 @@ try {
 
 If the script stops after it clicks pay, do not run it again. [Read the purchase](https://docs.sapiom.ai/transactions/confirm-and-recover) to see whether the card was sent.
 
+## Attach with purchase rules
+
+To opt in, pass `rules: { pageOrigin, mode }` to `attachInterceptor` with the exact HTTPS store origin and `"test"` or `"live"`. Wait for it to resolve before entering the card. If you also pass `processorProfiles`, at least one tokenizer and environment must match the returned rules. A matching rule names the tokenizer’s required request headers, including cookies. A missing or unsafe header stops the request before relay. The `headers_unrelayable` failure reports the header name in `headerName`, never its value. Only require client hints if the processor needs them: some browsers do not supply them.
+
+Each call looks up the rules once. If it throws `CaptureRulesError` with `retryable === true` (timeout, network failure or HTTP 5xx), the SDK has not sent a card. Call `attachInterceptor` again on the same checkout **before card entry**. Invalid or refused rules are not retryable. The SDK does not retry the lookup itself. This is not permission to submit a payment again.
+
 ## Report how checkout ended
 
 Keep the original `placeholder.injectionRef` or the payment attempt's `paymentTransactionId`. Pass exactly one to `reportOutcome()`. Use `placed` for a visible order confirmation and include the order number when available. Use `not_placed` for a definite stop. Only request `finalize: true` if the checkout stopped before submission and you want to cancel it.

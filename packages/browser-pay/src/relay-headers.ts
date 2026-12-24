@@ -29,11 +29,16 @@ const RESERVED_RULE_HEADERS = new Set([
   ...UNFORWARDED_HEADERS,
   "proxy-authenticate",
   "origin",
-  "cookie",
   "authorization",
   "__proto__",
   "prototype",
   "constructor",
+]);
+
+const RULE_CLIENT_HINTS = new Set([
+  "sec-ch-ua",
+  "sec-ch-ua-mobile",
+  "sec-ch-ua-platform",
 ]);
 
 export function validRuleHeaders(names: unknown): names is string[] {
@@ -49,7 +54,8 @@ export function validRuleHeaders(names: unknown): names is string[] {
         /^[a-z0-9!#$%&'+.^_`|~-]+$/.test(name) &&
         !RESERVED_RULE_HEADERS.has(name) &&
         !name.startsWith("sec-fetch-") &&
-        !name.startsWith("sec-ch-"),
+        !name.startsWith("bt-") &&
+        (!name.startsWith("sec-ch-") || RULE_CLIENT_HINTS.has(name)),
     )
   );
 }
@@ -87,6 +93,34 @@ export const genericHeader = (key: string) =>
   !key.startsWith("sec-ch-") &&
   !key.startsWith(":");
 
+// Match the relay's card-number check without rejecting ordinary numeric identifiers.
+function looksLikeCardNumber(value: string): boolean {
+  const digits = value.replace(/[\s-]/g, "");
+  if (!/^\d{13,19}$/.test(digits)) return false;
+  let sum = 0;
+  for (let i = 0; i < digits.length; i++) {
+    const n = Number(digits[digits.length - 1 - i]) * (i % 2 === 0 ? 1 : 2);
+    sum += n > 9 ? n - 9 : n;
+  }
+  return sum % 10 === 0;
+}
+
+export function invalidRuleHeader(
+  headers: Record<string, string>,
+  required: ReadonlySet<string>,
+): string | undefined {
+  for (const name of required) {
+    const value = headers[name];
+    if (
+      !value ||
+      value.length > MAX_HEADER_VALUE_LENGTH ||
+      /[\r\n\0]|\{\{|\{%|%\}|\}\}/.test(value) ||
+      looksLikeCardNumber(value)
+    )
+      return name;
+  }
+}
+
 /**
  * The headers relayed with a paused request, or `undefined` when the relay
  * can't take every non-cookie header that should go: past its limits, a header
@@ -97,7 +131,7 @@ export const genericHeader = (key: string) =>
 export function forwardedHeaders(
   raw: unknown,
   forwarded: (key: string) => boolean,
-  excludeConnectionOptions = false,
+  ruleHeaders = false,
 ): Record<string, string> | undefined {
   // No prototype: a header named `__proto__` is kept, and one named
   // `constructor` counts toward the limit like any other.
@@ -107,7 +141,7 @@ export function forwardedHeaders(
   let cookie: string | undefined;
   const take = (name: string, value: string) => {
     const key = name.toLowerCase();
-    if (excludeConnectionOptions && key === "connection")
+    if (ruleHeaders && key === "connection")
       connectionOptions.push(value.toLowerCase());
     if (!forwarded(key)) return;
     if (key === "cookie") {
@@ -116,7 +150,7 @@ export function forwardedHeaders(
     }
     if (
       key.length > MAX_HEADER_NAME_LENGTH ||
-      value.length > MAX_HEADER_VALUE_LENGTH ||
+      (!ruleHeaders && value.length > MAX_HEADER_VALUE_LENGTH) ||
       (!(key in out) && Object.keys(out).length >= MAX_FORWARDED_HEADERS)
     ) {
       unrelayable = true;
@@ -145,8 +179,6 @@ export function forwardedHeaders(
     }
   }
   if (unrelayable) return undefined;
-  for (const line of connectionOptions)
-    for (const option of line.split(",")) delete out[option.trim()];
   if (cookie !== undefined && Object.keys(out).length < MAX_FORWARDED_HEADERS) {
     if (cookie.length > MAX_HEADER_VALUE_LENGTH) {
       cookie = cookie
@@ -165,5 +197,8 @@ export function forwardedHeaders(
     }
     if (cookie.length <= MAX_HEADER_VALUE_LENGTH) out.cookie = cookie;
   }
+  // Cookie is added last, but Connection can nominate it too.
+  for (const line of connectionOptions)
+    for (const option of line.split(",")) delete out[option.trim()];
   return out;
 }

@@ -1,4 +1,4 @@
-import { readRulesText } from "./capture/response.js";
+import { CaptureRulesError, readRulesText } from "./capture/response.js";
 import { isRecord } from "./guards.js";
 import {
   prepareOrderScreenshot,
@@ -242,6 +242,7 @@ async function postTransaction(
           : await response.text(),
     };
   } catch (error) {
+    if (error instanceof CaptureRulesError) throw error;
     throw transportError(error, signal);
   }
 }

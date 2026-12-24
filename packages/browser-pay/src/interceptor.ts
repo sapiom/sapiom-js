@@ -6,6 +6,7 @@ import {
   adyenHeader,
   genericHeader,
   forwardedHeaders,
+  invalidRuleHeader,
 } from "./relay-headers.js";
 import {
   type Session,
@@ -37,7 +38,7 @@ import {
 import { RelayTransfers, failAfter } from "./relay-transfers.js";
 import { targets } from "./capture/request.js";
 import { isCaptureOrigin } from "./capture/match.js";
-import { RULES_UNAVAILABLE } from "./capture/response.js";
+import { CaptureRulesError } from "./capture/response.js";
 import { loadRules, type EnrolledRules } from "./capture/attach.js";
 import { heldRule, type CheckoutCapture } from "./capture/held.js";
 import type {
@@ -102,7 +103,9 @@ export interface AttachOptions {
    * GET rules can also match script loads. Navigating form submissions are not matched.
    * An unknown check blocks that destination without disabling supported siblings.
    * Attach shortly before card entry: rules last at most five minutes and expired token requests fail with `destination_not_allowed`.
-   * Wait for attach to resolve before submitting payment. Relay attempts during enrollment fail closed.
+   * Wait for attach to resolve before entering the card. Relay attempts during enrollment fail closed.
+   * For a retryable CaptureRulesError, call attachInterceptor again before card entry.
+   * The SDK never retries the rules lookup automatically.
    */
   rules?: { pageOrigin: string; mode: ProcessorEnvironment };
   /** Restrict processor/environment pairs. Omission enables only backend-selected rules on enrolled purchases. An empty list permits none. */
@@ -219,7 +222,7 @@ export type InterceptorEvent = {
        */
       message?: string;
     }
-  | { type: "failed"; url: string; reason: FailureReason }
+  | { type: "failed"; url: string; reason: FailureReason; headerName?: string }
   /**
    * Emitted by `detach()` when the placeholder number was typed into a field
    * and no request was held during the attach, as when a processor's script
@@ -412,7 +415,7 @@ interface OpeningChallenge {
 type Decision =
   | { action: "continue" }
   | { action: "awaitAdyenResult"; challenge: AdyenChallenge }
-  | { action: "fail"; reason: FailureReason }
+  | { action: "fail"; reason: FailureReason; headerName?: string }
   | { action: "refused"; refusal: PublicRefusal }
   | {
       action: "relayed";
@@ -575,7 +578,7 @@ class PaymentInterceptor {
     await this.attachExistingFrames();
     await Promise.all([...this.pendingArms]);
     if (this.enrolled && Date.now() >= this.enrolled.expiresAt)
-      throw new Error(RULES_UNAVAILABLE);
+      throw new CaptureRulesError(false);
     this.buffering = false;
     return {
       on: (listener) => this.subscribe(listener),
@@ -1479,6 +1482,7 @@ class PaymentInterceptor {
     );
     let challenge = details?.challenge;
     let route: Pick<RelayRequest, "profileId" | "adyen">;
+    let requiredHeaders: ReadonlySet<string> | undefined;
     let forwarded = this.options.profileId ? profileHeader : genericHeader;
     if (adyen || details) {
       if (adyen && !this.adyenSeen) {
@@ -1557,6 +1561,7 @@ class PaymentInterceptor {
         const names = new Set(
           handler.recognised.forwardHeaders.map((name) => name.toLowerCase()),
         );
+        if (tokenMatch) requiredHeaders = names;
         forwarded = (name) => names.has(name);
       }
     } else if (this.options.profileId) {
@@ -1572,6 +1577,11 @@ class PaymentInterceptor {
       return { action: "fail", reason: "unknown" };
     }
     const headers = forwardedHeaders(request.headers, forwarded, tokenMatch);
+    if (headers && requiredHeaders) {
+      const headerName = invalidRuleHeader(headers, requiredHeaders);
+      if (headerName)
+        return { action: "fail", reason: "headers_unrelayable", headerName };
+    }
     if (headers && handler.kind === "matched" && handler.recognised.origin)
       headers.origin = handler.recognised.origin;
     if (!headers) return { action: "fail", reason: "headers_unrelayable" };
@@ -2035,6 +2045,7 @@ class PaymentInterceptor {
         type: "failed",
         url,
         reason: decision.reason,
+        ...(decision.headerName && { headerName: decision.headerName }),
         ...this.requestCorrelation(entry),
       });
       return;

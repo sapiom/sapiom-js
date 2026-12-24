@@ -1,6 +1,7 @@
 import fixture from "../../test/capture/capture-plan.v2.fixture.json";
 import {
   attachInterceptor,
+  CaptureRulesError,
   httpPaymentRelay,
   type AttachOptions,
 } from "../index";
@@ -65,7 +66,7 @@ it.each([
   { rules: [{ ...card, path: "/../token" }] },
   { rules: [{ ...card, method: "DELETE" }] },
   { rules: [{ ...card, method: "GET", query: "fields" }] },
-  { rules: [{ ...clover, headers: ["cookie"] }] },
+  { rules: [{ ...clover, headers: ["authorization"] }] },
   {
     rules: [
       card,
@@ -131,11 +132,21 @@ it.each([
   { source: { kind: "future" } },
   { mediaType: "application/xml" },
   { query: "future" },
+  { query: {} },
+  { query: { "": null } },
+  { query: { ["n".repeat(129)]: null } },
+  { query: { n: "v".repeat(513) } },
+  { query: { n: false } },
+  {
+    query: Object.fromEntries(
+      Array.from({ length: 17 }, (_, i) => [String(i), null]),
+    ),
+  },
   { extra: true },
   { source: { ...clover.source, kind: "future" } },
   { fields: { "card.first6": { kind: "first6", prefix: 4 } } },
   ...[
-    "cookie",
+    "bt-route",
     "authorization",
     "connection",
     "proxy-authenticate",
@@ -145,7 +156,9 @@ it.each([
     "constructor",
     "prototype",
     "sec-fetch-site",
-    "sec-ch-ua",
+    "sec-ch-ua-model",
+    "sec-ch-ua-platform-version",
+    "sec-ch-device-memory",
     "X-Upper",
     "*",
     "x*",
@@ -169,6 +182,22 @@ it.each([
     ]);
   },
 );
+
+it("accepts 16 query names with bounded exact or changing values", () => {
+  const query = Object.fromEntries(
+    Array.from({ length: 16 }, (_, i) => [
+      String(i).padStart(128, "n"),
+      i === 0 ? "a".repeat(512) : null,
+    ]),
+  );
+  expect(
+    parsePurchaseRules(
+      envelope({ ...fixture, rules: [{ ...clover, query }] }),
+      scope,
+      now,
+    )?.rules[0].profileId,
+  ).toBe("clover");
+});
 
 it("accepts 32 general rules with 31 exact header names, leaving one slot for origin", () => {
   const headers = [
@@ -229,6 +258,7 @@ it.each([
   "empty list",
   "opposite mode",
   "invalid JSON",
+  "invalid UTF-8",
 ])("stops before connecting to CDP: %s", async (reason) => {
   const response = envelope({ ...fixture, expiresAt: Date.now() + 60_000 });
   if (reason === "wrong echo") response.data.injectionRef = fixture.checkoutId;
@@ -239,7 +269,9 @@ it.each([
         (reason === "oversize" ? " ".repeat(65536) : "");
   const fetchImpl = jest.fn(
     async () =>
-      new Response(text, { status: reason === "disabled" ? 404 : 200 }),
+      new Response(reason === "invalid UTF-8" ? Uint8Array.of(255) : text, {
+        status: reason === "disabled" ? 404 : 200,
+      }),
   );
   await expect(
     attach(
@@ -250,28 +282,51 @@ it.each([
           ? [{ profileId: "clover", environment: "live" }]
           : undefined,
     ),
-  ).rejects.toThrow(unavailable);
+  ).rejects.toMatchObject({
+    name: "CaptureRulesError",
+    retryable: false,
+    message: unavailable,
+  });
   expect(fetchImpl).toHaveBeenCalledTimes(1);
 });
-it("aborts a stalled lookup after one second even if transport ignores cancellation", async () => {
-  jest.useFakeTimers();
-  try {
-    let signal: AbortSignal | null | undefined;
-    const result = expect(
-      attach(async (_, init) => {
-        signal = init?.signal;
-        return new Promise<Response>(() => {});
-      }),
-    ).rejects.toThrow(unavailable);
-    await jest.advanceTimersByTimeAsync(999);
-    expect(signal?.aborted).toBe(false);
-    await jest.advanceTimersByTimeAsync(1);
-    await result;
-    expect(signal?.aborted).toBe(true);
-  } finally {
-    jest.useRealTimers();
-  }
-});
+// A new attach is the caller’s decision; a failed fetch must never submit a payment.
+it.each(["timeout", "network", 500, 503] as const)(
+  "reports a retryable %s lookup failure without retrying",
+  async (failure) => {
+    jest.useFakeTimers();
+    try {
+      let signal: AbortSignal | null | undefined;
+      const fetchImpl = jest.fn(
+        async (_input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+          signal = init?.signal;
+          if (failure === "timeout") return new Promise<Response>(() => {});
+          if (failure === "network") throw new TypeError("network unavailable");
+          return new Response(null, { status: failure });
+        },
+      );
+      const result = attach(fetchImpl).catch((error: unknown) => error);
+      if (failure === "timeout") {
+        await jest.advanceTimersByTimeAsync(999);
+        expect(signal?.aborted).toBe(false);
+        await jest.advanceTimersByTimeAsync(1);
+      }
+      const error = await result;
+      expect(error).toBeInstanceOf(CaptureRulesError);
+      expect(error).toMatchObject({
+        retryable: true,
+        message:
+          "Could not fetch payment rules. No card was sent. Retry connecting before entering the card.",
+      });
+      expect(signal?.aborted).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(String(fetchImpl.mock.calls[0][0])).toMatch(
+        /\/payment\/relay\/rules$/,
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  },
+);
 
 it.each([
   ["origin", "rules.pageOrigin must be an exact HTTPS origin"],

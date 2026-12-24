@@ -7,7 +7,12 @@ import {
 } from "./match.js";
 import { tokenHandler } from "./token.js";
 import { UNMIGRATED_HANDLERS } from "../handler-registry.js";
-import { MAX_RULE_BYTES, RULES_UNAVAILABLE } from "./response.js";
+import {
+  RelayHttpError,
+  RelayTimeoutError,
+  isRetryableRelayError,
+} from "../relay.js";
+import { MAX_RULE_BYTES, CaptureRulesError } from "./response.js";
 
 export async function loadRules(options: AttachOptions) {
   const { rules, relay, placeholder, processorProfiles } = options;
@@ -27,11 +32,11 @@ export async function loadRules(options: AttachOptions) {
       relay.captureRules(payload, controller.signal),
       1000,
     );
+    if (Date.now() >= deadline) throw new RelayTimeoutError();
     if (
       typeof text !== "string" ||
       Buffer.byteLength(text) > MAX_RULE_BYTES ||
-      !transactionId ||
-      Date.now() >= deadline
+      !transactionId
     )
       throw new Error();
     const plan = parsePurchaseRules(
@@ -57,8 +62,13 @@ export async function loadRules(options: AttachOptions) {
     )
       throw new Error();
     return enrolled(plan);
-  } catch {
-    throw new Error(RULES_UNAVAILABLE);
+  } catch (error) {
+    throw new CaptureRulesError(
+      isRetryableRelayError(error) ||
+        (error instanceof RelayHttpError &&
+          error.status >= 500 &&
+          error.status < 600),
+    );
   } finally {
     controller.abort();
   }

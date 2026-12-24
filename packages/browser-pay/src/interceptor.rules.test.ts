@@ -52,7 +52,67 @@ const compact = (kid?: string) =>
     "YWJj",
     Buffer.alloc(16, 2).toString("base64url"),
   ].join(".");
+const queryPath = "/save?action=save&timestamp=1770000000&nonce=&appId=%2A";
+const longQuery =
+  "/batch?a=" +
+  "a".repeat(512) +
+  "&b=" +
+  "b".repeat(512) +
+  "&c=" +
+  "c".repeat(512) +
+  "&d=";
+const maxTarget = longQuery.padEnd(2048 - releasedCard.origin.length, "d");
+const symbol = "\u{1F512}";
+const unicodeName = symbol.repeat(128);
 const shapes = [
+  {
+    rule: {
+      method: "POST",
+      path: "/unicode",
+      mediaType: "application/json",
+      query: { [unicodeName]: symbol.repeat(512), nonce: null },
+      fields: { "card.first6": { kind: "first6" } },
+    },
+    target: `/unicode?${unicodeName}=${symbol.repeat(512)}&nonce=`,
+    body: tokens,
+    invalid: [
+      {
+        target: `/unicode?${unicodeName}=${symbol.repeat(512)}&nonce=${symbol.repeat(513)}`,
+      },
+    ],
+  },
+  {
+    rule: {
+      method: "POST",
+      path: "/save",
+      mediaType: "application/json",
+      query: { action: "save", timestamp: null, nonce: null, appId: "*" },
+      fields: { "card.first6": { kind: "first6" } },
+    },
+    target: queryPath,
+    body: tokens,
+    invalid: [
+      { target: queryPath.replace("nonce=&", "") },
+      { target: queryPath.replace("nonce=", "other=") },
+      { target: queryPath + "&extra=" },
+      { target: queryPath + "&%6Eonce=2" },
+      { target: queryPath.replace("%2A", "abc") },
+      { target: queryPath.replace("nonce=", "nonce=%zz") },
+      { target: queryPath.replace("nonce=", "nonce=" + "x".repeat(513)) },
+    ],
+  },
+  {
+    rule: {
+      method: "POST",
+      path: "/batch",
+      mediaType: "application/json",
+      query: { a: null, b: null, c: null, d: null },
+      fields: { "card.first6": { kind: "first6" } },
+    },
+    target: maxTarget,
+    body: tokens,
+    invalid: [{ target: maxTarget + "d" }],
+  },
   {
     rule: {
       method: "PUT",
@@ -159,7 +219,17 @@ it.each([
       ? releasedWidget
       : {
           ...vault,
-          headers: keyed ? ["apikey", "x-widget-id", "x-hop"] : undefined,
+          headers: keyed
+            ? [
+                "apikey",
+                "x-widget-id",
+                "cookie",
+                "user-agent",
+                "sec-ch-ua",
+                "sec-ch-ua-mobile",
+                "sec-ch-ua-platform",
+              ]
+            : undefined,
           fields: layout ? newLayout : changed ? required : vault.fields,
         };
     const widgetBody = layout
@@ -232,7 +302,16 @@ it.each([
           ]
         : mixed
           ? [unsupported, futureFormat, card, widgetRule]
-          : [card, widgetRule],
+          : [
+              card,
+              widgetRule,
+              {
+                ...widgetRule,
+                id: "other/unsupported/test/token",
+                headers: ["bt-route"],
+                origin: "https://other.example",
+              },
+            ],
       expiresAt: Date.now() + 60_000,
     };
     const relay = httpPaymentRelay({
@@ -266,7 +345,9 @@ it.each([
     const profiles = [
       { profileId: widgetProfile, environment: "test" as const },
     ];
+    const warnings = jest.fn();
     const pending = attachInterceptor(stub.url, {
+      logger: { warn: warnings },
       placeholder,
       rules: { pageOrigin, mode: "test" },
       relay,
@@ -325,6 +406,7 @@ it.each([
         method = "POST",
         mediaType: string | null = "application/json",
         resourceType = "XHR",
+        changes: Record<string, string | undefined> = {},
       ) => {
         stub.emit({
           method: "Fetch.requestPaused",
@@ -342,7 +424,13 @@ it.each([
                 "X-Widget-Id": "shop",
                 "X-Hop": "private",
                 Connection: "keep-alive, X-Hop",
-                Cookie: "private",
+                Cookie: "cart=checkout-example",
+                "User-Agent": "Browser Pay example",
+                "Sec-CH-UA": "Chromium",
+                "Sec-CH-UA-Mobile": "?0",
+                "Sec-CH-UA-Platform": "macOS",
+                "Sec-CH-UA-Model": "unlisted",
+                ...changes,
               },
               ...(postData ? { postData } : {}),
             },
@@ -437,11 +525,56 @@ it.each([
         expect(posts).toHaveLength(shapes.length + 2);
         return;
       }
+      const failures: unknown[] = [];
       const refusals: string[] = [];
       handle.on((event) => {
-        if (event.type === "failed") refusals.push(event.reason);
+        if (event.type === "failed") {
+          refusals.push(event.reason);
+          failures.push(event);
+        }
       });
       const url = widgetRule.origin + widgetRule.path;
+      // Every header requested by a backend tokenizer is mandatory, including browser hints.
+      const missingHeader = async (
+        name: string,
+        changes: Record<string, string | undefined>,
+      ) => {
+        const before = posts.length;
+        await pause(
+          `header-${failures.length}`,
+          "widget",
+          url,
+          widgetBody,
+          "Fetch.failRequest",
+          "POST",
+          "application/json",
+          "XHR",
+          changes,
+        );
+        expect(posts).toHaveLength(before);
+        expect(failures[failures.length - 1]).toMatchObject({
+          reason: "headers_unrelayable",
+          headerName: name,
+        });
+      };
+      if (!usesVault) await missingHeader("apikey", { apikey: undefined });
+      if (keyed) {
+        await missingHeader("sec-ch-ua", { "Sec-CH-UA": undefined });
+        await missingHeader("x-widget-id", { Connection: "X-Widget-Id" });
+        await missingHeader("user-agent", { "User-Agent": "u".repeat(8193) });
+        await missingHeader("x-widget-id", {
+          "X-Widget-Id": placeholder.number,
+        });
+        await missingHeader("cookie", { Connection: "keep-alive, Cookie" });
+        for (const Cookie of [
+          undefined,
+          "",
+          "cart=checkout-example\r\n",
+          "cart={{private}}",
+          "x=" + "a".repeat(8191),
+        ])
+          await missingHeader("cookie", { Cookie });
+      }
       if (mixed) {
         await pause(
           "unsupported kind",
@@ -481,6 +614,12 @@ it.each([
       }
       if (layout) await pause("old layout", "widget", url, tokens);
       if (!usesVault) {
+        await pause(
+          "unsupported header beside Clover",
+          "widget",
+          "https://other.example" + widgetRule.path,
+          widgetBody,
+        );
         await pause(
           "wrong first six",
           "widget",
@@ -566,7 +705,14 @@ it.each([
             headers: {
               origin,
               ...(profileId === widgetProfile && keyed
-                ? { "x-widget-id": "shop" }
+                ? {
+                    "x-widget-id": "shop",
+                    cookie: "cart=checkout-example",
+                    "user-agent": "Browser Pay example",
+                    "sec-ch-ua": "Chromium",
+                    "sec-ch-ua-mobile": "?0",
+                    "sec-ch-ua-platform": "macOS",
+                  }
                 : {}),
               ...(profileId === widgetProfile && (!usesVault || keyed)
                 ? { apikey: "widget-key" }
@@ -595,6 +741,11 @@ it.each([
         clock.mockRestore();
       }
       expect(posts).toHaveLength(restricted ? 2 : 3);
+      expect(
+        JSON.stringify([warnings.mock.calls, failures]).includes(
+          "cart=checkout-example",
+        ),
+      ).toBe(false);
     } finally {
       await handle.detach();
       await stub.close();

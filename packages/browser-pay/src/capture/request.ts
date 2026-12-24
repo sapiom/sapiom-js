@@ -16,7 +16,7 @@ export type Shape =
         | "application/json"
         | "application/x-www-form-urlencoded"
         | "application/jose";
-      query: "none" | ReadonlyMap<string, string>;
+      query: "none" | ReadonlyMap<string, string | null>;
     };
 
 export function requestShape(
@@ -36,9 +36,16 @@ export function requestShape(
     return;
   if (query === "none") return { method, mediaType, query };
   if (!isRecord(query)) return;
-  const pairs = new Map<string, string>();
+  const pairs = new Map<string, string | null>();
   for (const [name, expected] of Object.entries(query)) {
-    if (!name || typeof expected !== "string") return;
+    if (
+      !name ||
+      [...name].length > 128 ||
+      pairs.size >= 16 ||
+      (expected !== null &&
+        (typeof expected !== "string" || [...expected].length > 512))
+    )
+      return;
     pairs.set(name, expected);
   }
   if (pairs.size) return { method, mediaType, query: pairs };
@@ -145,7 +152,7 @@ export function readFields(
     request.method !== shape.method ||
     request.url.includes("#") ||
     Buffer.byteLength(request.body) > 16384 ||
-    Buffer.byteLength(request.url) > 16384
+    request.url.length > 2048
   )
     return;
   const target = request.url.slice(route.origin.length);
@@ -165,9 +172,22 @@ export function readFields(
   if (shape.query === "none") {
     if (split >= 0) return;
   } else {
-    if (!query || query.size !== shape.query.size) return;
-    for (const [name, expected] of shape.query)
-      if (query.get(name) !== expected) return;
+    if (
+      !query ||
+      query.size !== shape.query.size ||
+      /[\s\0]|\{\{|\{%/.test(request.url)
+    )
+      return;
+    for (const [name, expected] of shape.query) {
+      const actual = query.get(name);
+      // null permits any value, including an empty one, but never a missing name.
+      if (
+        actual === undefined ||
+        [...actual].length > 512 ||
+        (expected !== null && expected !== actual)
+      )
+        return;
+    }
   }
   const media = request.contentType
     ?.trim()

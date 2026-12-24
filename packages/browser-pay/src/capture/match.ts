@@ -160,6 +160,8 @@ export interface TokenRule extends Destination {
   shape: Shape;
   source: { kind: "placeholder" | "widget"; origin: string };
   checks: ReadonlyMap<string, FieldCheck>;
+  /** All names are required. Browsers such as Safari and Firefox may omit client hints;
+   * list them only if the processor would reject the request without them. */
   headers: readonly string[];
 }
 
