@@ -15,10 +15,47 @@ concurrency:
   group: test-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# The jobs run in parallel, so a run takes as long as its slowest job. Keep
+# each job to one kind of work: a new slow step belongs in the job it matches,
+# or in a new job, not at the end of an existing one.
 jobs:
-  test:
+  # Type check and lint read the same sources and the same lockfile on every
+  # Node version, so they run once.
+  static:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        # pnpm version comes from package.json `packageManager` (pnpm 10+)
+
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.x"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Type check resolves workspace imports through each package's built
+      # declarations.
+      - name: Build
+        run: pnpm build
+
+      - name: Type check
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+  # Checks of the packed packages, on each supported Node version.
+  packages:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       matrix:
         node-version: [20.x, 22.x]
@@ -55,14 +92,69 @@ jobs:
       - name: Verify installed Agent package on each supported zod
         run: pnpm --filter @sapiom/agent test:package
 
-      - name: Type check
-        run: pnpm typecheck
+  # Unit tests of every package except @sapiom/browser-pay, which has its own
+  # job below.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        node-version: [20.x, 22.x]
 
-      - name: Lint
-        run: pnpm lint
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        # pnpm version comes from package.json `packageManager` (pnpm 10+)
+
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm build
 
       - name: Test
-        run: pnpm test
+        run: pnpm -r --filter='./packages/*' --filter='!@sapiom/browser-pay' test
+
+  # @sapiom/browser-pay is the slowest suite by a wide margin, so it does not
+  # share a runner with the others.
+  browser-pay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        node-version: [20.x, 22.x]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        # pnpm version comes from package.json `packageManager` (pnpm 10+)
+
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the package and its workspace dependencies
+        run: pnpm --filter "@sapiom/browser-pay..." build
+
+      - name: Test
+        run: pnpm --filter @sapiom/browser-pay test
 
   mcp-node18:
     runs-on: ubuntu-latest
@@ -115,17 +207,52 @@ jobs:
       - name: Test repository content checks
         run: pnpm examples:check:test
 
+      - name: Test pull request classification
+        run: pnpm pr-labeler:check
+
+      - name: Test pull request CI security
+        run: pnpm pr-ci-security:check
+
+  # Each template's own suite, split across runners.
+  templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        shard: [0, 1]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        # pnpm version comes from package.json `packageManager` (pnpm 10+)
+
+      - name: Use Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.x"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
       # Each template's own suite. `examples/` is outside the pnpm workspace, so
       # these can't ride the matrix job's `pnpm test` — the runner installs each
       # template from the published ranges its package.json pins, exactly as a
       # customer's project would, and then runs its tests. This is where the
       # per-template "an unparseable model reply must not produce a
       # plausible-looking deliverable" coverage lives (SAP-2892).
+      #
+      # Every template directory lands in exactly one shard: the list is read
+      # from the tree and split by position, so a new template needs no change
+      # here.
       - name: Test templates
-        run: pnpm examples:test
-
-      - name: Test pull request classification
-        run: pnpm pr-labeler:check
-
-      - name: Test pull request CI security
-        run: pnpm pr-ci-security:check
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          ids=$(ls -d examples/*/package.json | xargs -n1 dirname | xargs -n1 basename | sort | awk -v s="$SHARD" -v n="$SHARDS" 'NR % n == s')
+          test -n "$ids"
+          pnpm examples:test $ids
