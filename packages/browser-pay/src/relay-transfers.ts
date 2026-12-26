@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { type RelayRequest, type RelayResponse } from "./contract.js";
 import {
   isRetryableRelayError,
@@ -12,6 +13,12 @@ interface Flight {
   promise: Promise<RelayResponse>;
   controller: AbortController;
   waiters: number;
+  attempts: { retried: boolean };
+  checkout?: {
+    page: string;
+    pageUrl?: string;
+    headers: Record<string, string>;
+  };
 }
 
 function isRelayInProgress(response: RelayResponse): boolean {
@@ -92,18 +99,38 @@ export class RelayTransfers {
     for (const flight of this.relayFlights.values()) flight.controller.abort();
   }
 
-  acquire(request: RelayRequest, ordinal: number, captureRuleId?: string) {
-    const flight = this.relayOnce(request.idempotencyKey, ordinal, (signal) =>
-      this.pollRelay(request, signal, ordinal, captureRuleId),
+  acquire(
+    request: RelayRequest,
+    ordinal: number,
+    captureRuleId?: string,
+    checkoutPage?: string,
+  ) {
+    const flight = this.relayOnce(
+      request.idempotencyKey,
+      ordinal,
+      (signal, attempts) =>
+        this.pollRelay(request, signal, ordinal, attempts, captureRuleId),
+      checkoutPage === undefined
+        ? undefined
+        : {
+            page: checkoutPage,
+            pageUrl: request.pageUrl,
+            headers: { ...request.request.headers },
+          },
     );
+    if (!flight) return;
     let released = false;
     return {
       requestOrdinal: flight.requestOrdinal,
       promise: flight.promise,
+      get retried() {
+        return flight.attempts.retried;
+      },
       release: () => {
         if (released) return;
         released = true;
         this.releaseWaiter(flight);
+        return flight.waiters === 0;
       },
     };
   }
@@ -112,6 +139,7 @@ export class RelayTransfers {
     relayRequest: RelayRequest,
     signal: AbortSignal,
     requestOrdinal: number,
+    attempts: Flight["attempts"],
     captureRuleId?: string,
   ): Promise<RelayResponse> {
     const { idempotencyKey } = relayRequest;
@@ -137,6 +165,7 @@ export class RelayTransfers {
           throw error;
         }
       }
+      attempts.retried = true;
       poll += 1;
       await sleep(relayPollDelayMs(poll), signal);
     }
@@ -178,20 +207,35 @@ export class RelayTransfers {
   private relayOnce(
     key: string,
     requestOrdinal: number,
-    start: (signal: AbortSignal) => Promise<RelayResponse>,
-  ): Flight {
+    start: (
+      signal: AbortSignal,
+      attempts: Flight["attempts"],
+    ) => Promise<RelayResponse>,
+    checkout?: Flight["checkout"],
+  ): Flight | undefined {
     const existing = this.relayFlights.get(key);
     if (existing && !existing.controller.signal.aborted) {
+      // Method, URL and body form the wire key. The attached purchase fixes
+      // the merchant and profile, but its tab, checkout path and headers can vary.
+      if (!isDeepStrictEqual(existing.checkout, checkout)) return;
       existing.waiters += 1;
       return existing;
     }
     const controller = new AbortController();
-    const promise = start(controller.signal).finally(() => {
+    const attempts = { retried: false };
+    const promise = start(controller.signal, attempts).finally(() => {
       const current = this.relayFlights.get(key);
       if (current?.controller === controller) this.relayFlights.delete(key);
     });
     void promise.catch(() => {});
-    const flight: Flight = { controller, waiters: 1, promise, requestOrdinal };
+    const flight: Flight = {
+      controller,
+      waiters: 1,
+      attempts,
+      promise,
+      requestOrdinal,
+      checkout,
+    };
     this.relayFlights.set(key, flight);
     return flight;
   }

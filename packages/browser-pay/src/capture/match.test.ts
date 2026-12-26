@@ -52,7 +52,8 @@ it.each([
   { method: "GET" },
   { capability: "unsupported" },
   { frame: "any" },
-  { headers: ["cookie"] },
+  // Managed v1 has no header selection, even for names permitted by public v2.
+  { headers: ["user-agent"] },
 ])("rejects unsafe rule %j", (patch) => {
   expect(
     observeCapture({ ...plan, rules: [{ ...rule, ...patch }] }, scope, req, now)

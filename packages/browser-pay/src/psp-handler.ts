@@ -16,6 +16,7 @@ export interface HeldRequest {
   readonly url: string;
   readonly method: string;
   readonly body: string;
+  readonly contentType?: string;
   readonly frameId: string | undefined;
   readonly resourceType: string | undefined;
   readonly observedHashes: Iterable<string>;
@@ -28,11 +29,12 @@ export interface HandlerPorts {
     environment: ProcessorEnvironment,
   ): boolean;
   profileRelayed?(profileId: string): boolean;
+  widgetOrigin?(frameId: string): Promise<string | undefined>;
   frameInSession(frameId: string): Promise<boolean>;
   placeholderOrigin(frameId: string): Promise<string | undefined>;
 }
 export interface Recognised {
   readonly environment: ProcessorEnvironment;
-  readonly forwardHeaders: readonly string[] | "request";
+  readonly forwardHeaders: readonly string[] | "request" | "page";
   readonly origin?: string;
 }

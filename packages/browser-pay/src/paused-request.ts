@@ -218,6 +218,25 @@ async function originFromSession(
   }
 }
 
+export function frameOrigin(
+  tree: unknown,
+  frameId: string,
+): string | undefined {
+  if (!isRecord(tree)) return;
+  if (
+    isRecord(tree.frame) &&
+    tree.frame.id === frameId &&
+    typeof tree.frame.securityOrigin === "string"
+  )
+    return tree.frame.securityOrigin;
+  if (Array.isArray(tree.childFrames))
+    for (const child of tree.childFrames) {
+      const origin = frameOrigin(child, frameId);
+      if (origin) return origin;
+    }
+  return;
+}
+
 export function frameTreeContains(tree: unknown, targetId: string): boolean {
   if (!isRecord(tree)) return false;
   if (isRecord(tree.frame) && tree.frame.id === targetId) return true;
