@@ -33,8 +33,8 @@ function createMockServer(): {
 } {
   let captured: ToolHandler | null = null;
   const server = {
-    tool: vi.fn(
-      (_name: string, _desc: string, _schema: any, handler: ToolHandler) => {
+    registerTool: vi.fn(
+      (_name: string, _config: unknown, handler: ToolHandler) => {
         captured = handler;
       },
     ),
@@ -64,12 +64,14 @@ describe("sapiom_authenticate tool", () => {
   it("should register the tool with correct name", () => {
     const { server } = createMockServer();
     register(server, env);
-    expect(server.tool).toHaveBeenCalledWith(
+    expect(server.registerTool).toHaveBeenCalledWith(
       "sapiom_authenticate",
-      expect.any(String),
-      {},
+      expect.objectContaining({ description: expect.any(String) }),
       expect.any(Function),
     );
+    const [, config] = vi.mocked(server.registerTool).mock
+      .calls[0] as unknown as [string, { inputSchema: { shape: object } }];
+    expect(config.inputSchema.shape).toEqual({});
   });
 
   it("should return already-authenticated message when credentials exist", async () => {

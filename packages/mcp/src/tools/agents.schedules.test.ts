@@ -47,13 +47,22 @@ function createMockServer(): {
 } {
   const handlers = new Map<string, ToolHandler>();
   const server = {
-    tool: vi.fn(
-      (_name: string, _desc: string, _schema: any, handler: ToolHandler) => {
+    registerTool: vi.fn(
+      (_name: string, _config: unknown, handler: ToolHandler) => {
         handlers.set(_name, handler);
       },
     ),
   } as unknown as McpServer;
   return { server, handlers };
+}
+
+/** The `registerTool(name, config)` arguments each tool was registered with. */
+function registrations(
+  server: McpServer,
+): Array<[name: string, config: { description: string; inputSchema: unknown }]> {
+  return vi.mocked(server.registerTool).mock.calls as unknown as Array<
+    [string, { description: string; inputSchema: unknown }]
+  >;
 }
 
 const env: ResolvedEnvironment = {
@@ -137,13 +146,14 @@ describe("agent schedule MCP tools", () => {
     // inbound POST concluded nothing listens and proposed hand-building a server.
     const { server } = createMockServer();
     register(server, env);
-    const call = vi
-      .mocked(server.tool)
-      .mock.calls.find((c) => c[0] === "sapiom_dev_agents_schedule")!;
-    const schema = call[2] as unknown as {
-      kind: { options: string[] };
-      eventType: unknown;
-    };
+    const call = registrations(server).find(
+      (c) => c[0] === "sapiom_dev_agents_schedule",
+    )!;
+    const schema = (
+      call[1].inputSchema as unknown as {
+        shape: { kind: { options: string[] }; eventType: unknown };
+      }
+    ).shape;
     expect(schema.kind.options).toEqual([
       "schedule_cron",
       "schedule_once",
@@ -151,8 +161,8 @@ describe("agent schedule MCP tools", () => {
       "webhook",
     ]);
     expect(schema.eventType).toBeDefined();
-    expect(call[1]).toContain("webhook");
-    expect(call[1]).toContain("App Link");
+    expect(call[1].description).toContain("webhook");
+    expect(call[1].description).toContain("App Link");
   });
 
   it("event trigger create forwards eventType and hints at the emit route", async () => {
@@ -266,21 +276,25 @@ describe("agent schedule MCP tools", () => {
   it("schedule tool text says sapiom.* is a subscribable platform namespace", () => {
     const { server } = createMockServer();
     register(server, env);
-    const call = vi
-      .mocked(server.tool)
-      .mock.calls.find((c) => c[0] === "sapiom_dev_agents_schedule")!;
-    const schema = call[2] as unknown as {
-      kind: { description: string };
-      eventType: { description: string };
-    };
+    const call = registrations(server).find(
+      (c) => c[0] === "sapiom_dev_agents_schedule",
+    )!;
+    const schema = (
+      call[1].inputSchema as unknown as {
+        shape: {
+          kind: { description: string };
+          eventType: { description: string };
+        };
+      }
+    ).shape;
     const eventTypeDoc = schema.eventType.description;
     expect(eventTypeDoc).toContain("'sapiom.*' types are platform events");
     expect(eventTypeDoc).toContain("never emit");
     expect(eventTypeDoc).toContain("'Triggers'");
     // The list lives in the served primer, so the tool names no platform type.
     expect(eventTypeDoc).not.toContain("sapiom.run.failed");
-    expect(call[1]).toContain("platform emits a 'sapiom.*' event");
-    expect(call[1]).toContain("'Triggers'");
+    expect(call[1].description).toContain("platform emits a 'sapiom.*' event");
+    expect(call[1].description).toContain("'Triggers'");
     expect(schema.kind.description).toContain("platform 'sapiom.*' event");
   });
 

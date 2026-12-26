@@ -37,7 +37,7 @@ const PAYOUTS = path.join(path.dirname(fileURLToPath(import.meta.url)), "../map/
 function mapTool(): ToolHandler {
   const handlers = new Map<string, ToolHandler>();
   const server = {
-    tool: vi.fn((name: string, _desc: string, _schema: unknown, handler: ToolHandler) => {
+    registerTool: vi.fn((name: string, _config: unknown, handler: ToolHandler) => {
       handlers.set(name, handler);
     }),
   } as unknown as McpServer;

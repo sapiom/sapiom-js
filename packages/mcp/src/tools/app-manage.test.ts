@@ -37,14 +37,24 @@ function createMockServer(): {
 } {
   const registrations = new Map<string, Registration>();
   const server = {
-    tool: vi.fn(
+    registerTool: vi.fn(
       (
         name: string,
-        description: string,
-        schema: Record<string, z.ZodTypeAny>,
+        {
+          description,
+          inputSchema,
+        }: {
+          description: string;
+          inputSchema: z.ZodObject<Record<string, z.ZodTypeAny>>;
+        },
         handler: ToolHandler,
       ) => {
-        registrations.set(name, { name, description, schema, handler });
+        registrations.set(name, {
+          name,
+          description,
+          schema: inputSchema.shape,
+          handler,
+        });
       },
     ),
   } as unknown as McpServer;
