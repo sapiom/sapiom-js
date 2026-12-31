@@ -84,6 +84,24 @@ function parseCdpMessage(value: unknown):
 const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const MAX_DISCOVERY_BYTES = 64 * 1024;
 
+/** Checks that a CDP URL can be used, without contacting it. */
+export function parseCdpUrl(url: string): URL {
+  let target: URL;
+  try {
+    target = new URL(url);
+  } catch {
+    throw new Error("CDP websocket URL is invalid");
+  }
+  // Only wss: and https: get TLS, so any other scheme would go out as plain
+  // HTTP, query token included.
+  if (!["ws:", "wss:", "http:", "https:"].includes(target.protocol)) {
+    throw new Error(
+      "CDP URL must start with ws://, wss://, http:// or https://",
+    );
+  }
+  return target;
+}
+
 /**
  * Treats an http: or https: URL as a DevTools discovery endpoint, the way
  * Playwright's `connectOverCDP` does. One addition keeps URLs that worked
@@ -91,19 +109,13 @@ const MAX_DISCOVERY_BYTES = 64 * 1024;
  * path, `/devtools/browser/<id>` or `/devtools/page/<id>` (also behind a
  * reverse-proxy prefix), is connected directly. A discovery URL whose path
  * merely contains `devtools`, such as `/proxy/devtools/`, still uses
- * discovery. Other URLs pass through unchanged; `WebSocketClient.connect`
- * refuses any scheme but ws: and wss:.
+ * discovery. A ws: or wss: URL passes through unchanged.
  */
 async function resolveWebSocketUrl(
   url: string,
   timeoutMs: number,
 ): Promise<URL> {
-  let target: URL;
-  try {
-    target = new URL(url);
-  } catch {
-    throw new Error("CDP websocket URL is invalid");
-  }
+  const target = parseCdpUrl(url);
   if (target.protocol !== "http:" && target.protocol !== "https:") {
     return target;
   }
@@ -212,16 +224,6 @@ class WebSocketClient {
 
   static connect(target: URL, timeoutMs: number): Promise<WebSocketClient> {
     return new Promise((resolve, reject) => {
-      // Only wss: gets TLS below, so any other scheme would go out as plain
-      // HTTP: an https:// URL, query token included, would reach port 80.
-      if (target.protocol !== "ws:" && target.protocol !== "wss:") {
-        reject(
-          new Error(
-            "CDP URL must start with ws://, wss://, http:// or https://",
-          ),
-        );
-        return;
-      }
       const key = crypto.randomBytes(16).toString("base64");
       const transport = target.protocol === "wss:" ? https : http;
       const request = transport.request({

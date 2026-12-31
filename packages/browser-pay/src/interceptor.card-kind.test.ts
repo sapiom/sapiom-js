@@ -132,11 +132,21 @@ describe("attachInterceptor by placeholder kind", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("still refuses a target without a CDP URL for a network token", async () => {
-    await expect(
-      attachInterceptor("", options({ kind: "network_token" })),
-    ).rejects.toThrow("A CDP websocket URL is required");
-  });
+  it.each([
+    ["", "A CDP websocket URL is required"],
+    ["not-a-url", "CDP websocket URL is invalid"],
+    [
+      "file:///tmp/browser",
+      "CDP URL must start with ws://, wss://, http:// or https://",
+    ],
+  ])(
+    "refuses the unusable CDP URL %j for a network token",
+    async (url, message) => {
+      await expect(
+        attachInterceptor(url, options({ kind: "network_token" })),
+      ).rejects.toThrow(message);
+    },
+  );
 
   it("keeps the card out of a network token's option errors", async () => {
     const error = await rejection(

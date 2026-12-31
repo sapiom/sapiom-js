@@ -549,14 +549,17 @@ if (!chromeBin) {
         try {
           await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
           await page.setContent(
-            `<form method="post" action="${origin}/charge"><input name="number"><input name="cvc"><button>Pay</button></form>`,
+            `<form onsubmit="event.preventDefault(); fetch('${origin}/charge', { method: 'POST', body: new URLSearchParams(new FormData(this)) }).then((r) => r.text()).then((text) => { document.querySelector('output').textContent = text; })"><input name="number"><input name="cvc"><button>Pay</button></form><output></output>`,
           );
           await page.fill("[name=number]", NUMBER);
           await page.fill("[name=cvc]", CVC);
           await page.click("button");
-          await page.waitForURL(`${origin}/charge`);
-          expect(await page.textContent("body")).toContain(
-            relayed ? "relayed" : '"via":"server"',
+          expect(
+            await page
+              .locator("output:not(:empty)")
+              .innerText({ timeout: 10_000 }),
+          ).toBe(
+            relayed ? "relayed" : JSON.stringify({ ok: true, via: "server" }),
           );
         } finally {
           await page.close().catch(() => {});

@@ -85,6 +85,9 @@ async function main(): Promise<void> {
     process.on("SIGINT", () => {
       void shutdown().finally(() => process.exit(0));
     });
+    // A network token's handle holds no connection, so nothing else keeps the
+    // process running until SIGINT closes the browser session.
+    setInterval(() => {}, 60_000);
   } catch (error) {
     await shutdown();
     throw error;

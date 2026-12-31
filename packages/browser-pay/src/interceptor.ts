@@ -47,7 +47,12 @@ import {
   type AdyenEncryptedField,
 } from "./adyen-blobs.js";
 import { adyenHandler } from "./adyen-handler.js";
-import { CdpCommandError, CdpConnection, type CdpEvent } from "./cdp.js";
+import {
+  CdpCommandError,
+  CdpConnection,
+  parseCdpUrl,
+  type CdpEvent,
+} from "./cdp.js";
 import {
   isAdyenActionResult,
   paymentIdempotencyKey,
@@ -426,7 +431,10 @@ export async function attachInterceptor(
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
   const cdpUrl = resolveCdpUrl(target);
-  if (options.placeholder.kind === "network_token") return idleHandle();
+  if (options.placeholder.kind === "network_token") {
+    parseCdpUrl(cdpUrl);
+    return idleHandle();
+  }
   if (options.capture !== undefined) {
     // Identical pauses share one flight, so the checkout, placeholder and
     // rule must remain identical even if the caller mutates its options.
