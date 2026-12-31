@@ -13,7 +13,7 @@ Fetch API integration for Sapiom SDK providing automatic payment handling (402 e
 npm install @sapiom/fetch
 ```
 
-**Note:** Requires Node.js 18+ (native fetch).
+**Note:** Requires Node.js 22+.
 
 ## Quick Start
 

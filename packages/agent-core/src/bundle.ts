@@ -60,7 +60,7 @@ export async function bundleForDeploy(
         absWorkingDir: projectDir,
         bundle: true,
         platform: "node",
-        target: "node20",
+        target: "node22",
         format: "esm",
         // Inline relative/local code; keep every npm package import external so the
         // server install (not this bundle) provides them.

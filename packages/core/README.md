@@ -15,7 +15,7 @@ Core SDK for Sapiom API providing HTTP client adapters, transaction management, 
 - ✅ **Pre-emptive authorization** - Protect endpoints before access
 - ✅ **TypeScript native** - Full type safety
 - ✅ **Tree-shakeable** - Only bundle what you use
-- ✅ **Node.js 18+** - Uses native fetch
+- ✅ **Node.js 22+** - Uses native fetch
 
 ## Installation
 
