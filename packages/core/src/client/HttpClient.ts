@@ -21,6 +21,12 @@ export interface HttpRequestConfig {
   timeoutMs?: number;
   /** Disable automatic replay when an operation can have an uncertain remote outcome. */
   retry?: false;
+  /** Use only an explicitly supplied request key, never a default or generated one. */
+  autoIdempotencyKey?: false;
+  /** Refuse to forward sensitive bodies or replay writes on redirects. */
+  redirect?: "manual";
+  /** For operations where acceptance and completion have different meanings. */
+  expectedStatus?: number;
   signal?: AbortSignal;
   /** Require JSON on a successful response, rejecting malformed bodies. */
   responseType?: "json";
@@ -35,11 +41,19 @@ export interface RetryConfig {
 }
 
 export class HttpResponseError extends Error {
+  readonly #body: unknown;
+
   constructor(
     public readonly status: number,
     body: unknown,
   ) {
     super(`Request failed with status ${status}: ${JSON.stringify(body)}`);
+    this.#body = body;
+  }
+
+  /** Keep response data out of enumerable error properties. */
+  get body(): unknown {
+    return this.#body;
   }
 }
 
@@ -160,7 +174,7 @@ export class HttpClient {
 
     // Generate idempotency key once, reuse across retries
     const headers = { ...config.headers };
-    if (needsIdempotencyKey) {
+    if (needsIdempotencyKey && config.autoIdempotencyKey !== false) {
       const hasKey = Object.keys(headers).some((k) =>
         IDEMPOTENCY_KEY_HEADERS.includes(k.toLowerCase()),
       );
@@ -230,12 +244,14 @@ export class HttpClient {
    * request carries an idempotency key, a default key under either spelling is
    * dropped: the request's key wins, and the API refuses two different keys.
    */
-  private mergeableDefaults(
-    requestHeaders: Record<string, string> | undefined,
-  ): Record<string, string> {
+  private mergeableDefaults(config: HttpRequestConfig): Record<string, string> {
     const isKey = (k: string) =>
       IDEMPOTENCY_KEY_HEADERS.includes(k.toLowerCase());
-    if (!Object.keys(requestHeaders ?? {}).some(isKey)) return this.headers;
+    if (
+      config.autoIdempotencyKey !== false &&
+      !Object.keys(config.headers ?? {}).some(isKey)
+    )
+      return this.headers;
     return Object.fromEntries(
       Object.entries(this.headers).filter(([k]) => !isKey(k)),
     );
@@ -250,7 +266,7 @@ export class HttpClient {
   private async executeRequest<T = any>(config: HttpRequestConfig): Promise<T> {
     const url = this.buildUrl(config.url, config.params);
     const headers = {
-      ...this.mergeableDefaults(config.headers),
+      ...this.mergeableDefaults(config),
       ...config.headers,
     };
 
@@ -271,6 +287,7 @@ export class HttpClient {
           headers,
           body: this.prepareRequestBody(config.body),
           signal: controller.signal,
+          ...(config.redirect && { redirect: config.redirect }),
         },
         this.credential,
         this.policy,
@@ -280,6 +297,13 @@ export class HttpClient {
       if (!response.ok) {
         const errorData = await this.parseResponse(response);
         throw new HttpResponseError(response.status, errorData);
+      }
+      if (
+        config.expectedStatus !== undefined &&
+        response.status !== config.expectedStatus
+      ) {
+        await response.body?.cancel();
+        throw new HttpResponseError(response.status, {});
       }
 
       const responseData =

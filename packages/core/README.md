@@ -148,6 +148,86 @@ The API key only travels over `https://`, or plain `http://` to a loopback host 
 
 #### Methods
 
+##### Managed checkout
+
+For organizations with `managed-checkouts` enabled, `client.checkouts` lets
+Sapiom handle the cart, approval, payment and order confirmation. Access and
+store support are gated separately. Use a server-side API key with
+`org.transactions.write` to create or cancel and `org.transactions.read` to
+read. A disabled organization gets a 404.
+
+Save a unique key and the exact request securely **before** calling `create`.
+The key identifies one intended purchase. The SDK sends it only as the
+`Idempotency-Key` header (1–255 characters after trimming).
+
+```typescript
+import { SapiomClient, type CreateCheckoutRequest } from "@sapiom/core";
+
+const client = new SapiomClient({ apiKey: process.env.SAPIOM_API_KEY! });
+
+async function startCheckout(savedKey: string) {
+  const request: CreateCheckoutRequest = {
+    idempotencyKey: savedKey,
+    merchant: { origin: "https://shop.example" },
+    lineItems: [{ url: "https://shop.example/products/pen", quantity: 1 }],
+    buyer: { email: "buyer@example.com", first_name: "Alex", last_name: "Lee" },
+    fulfillment: {
+      address: {
+        street_address: "1 Example St",
+        address_locality: "San Francisco",
+        address_region: "CA",
+        postal_code: "94105",
+        address_country: "US",
+      },
+    },
+    limits: { maxTotal: { amount: "15.00", currency: "USD" } },
+    funding: { source: "external_card" },
+  };
+  return client.checkouts.create(request);
+}
+
+async function readOrder(checkoutId: string) {
+  const checkout = await client.checkouts.get(checkoutId);
+  const { order } = checkout;
+  if (
+    checkout.status === "completed" &&
+    order?.outcome === "confirmed" &&
+    order.id?.trim()
+  ) {
+    return { orderId: order.id };
+  }
+  return { checkout };
+}
+```
+
+Include 1–64 items, each with either a product `url` or a `merchantItemId`.
+The USD limit includes tax and shipping. Funding can reference a saved `paymentMethodId`
+or use `source: "external_card"` with an optional `paymentCardId`. Never send
+raw card details. Keep personal data and secrets out of `metadata`, which
+anyone who can read the checkout can see.
+
+All three methods return a `CheckoutResponse` from the REST `data` field.
+Creation is asynchronous (HTTP 202). Save `checkout.id` for subsequent calls.
+
+- For `nextAction.type === "wait"`, wait `retryAfterSeconds` before reading
+  again. For `approval` or `buyer_security_code`, share the hosted link, if
+  present, only with the indicated person. Keep these links out of logs.
+- For `closed`, inspect `nextAction.reason` and `message`. Even a `completed`
+  checkout can have an unknown order. Only count a purchase as successful
+  when it is completed with a confirmed order and a nonempty order ID.
+  Investigate uncertain outcomes with the merchant. **Never pay again to
+  obtain confirmation.**
+- To cancel before payment starts, call `await client.checkouts.cancel(checkoutId)`.
+  A successful cancellation returns `closed` with reason `purchase_canceled`.
+  Canceling again returns the same result. A 409 `payment_started` or
+  `checkout_ended` means cancellation was refused. Read the same checkout.
+
+The SDK never automatically retries either write. If the create response
+is lost and you have no ID, recover with the **identical request and key**.
+Reusing the key with different terms returns 409 `idempotency_conflict`.
+HTTP refusals throw `CheckoutHttpError` with `status` and, when provided,
+`code`, `field`, `requestId`, `cardReason` or `budget`.
+
 ##### transactions.create()
 
 ```typescript
