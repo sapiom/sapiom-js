@@ -67,6 +67,9 @@ export function ok(data: unknown): ToolResult {
 /** Best-effort deep copy that replaces any node which throws on access or
  *  serialization with a marker, so a single bad value can't sink the response. */
 function sanitize(value: unknown, seen = new WeakSet<object>()): unknown {
+  // A bigint is a primitive JSON.stringify refuses, so returning it unchanged
+  // would make the fallback serialization throw the same error again.
+  if (typeof value === "bigint") return `[unserializable: ${value}n]`;
   if (value === null || typeof value !== "object") return value;
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
