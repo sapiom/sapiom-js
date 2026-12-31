@@ -1344,8 +1344,14 @@ describe("interceptor on Adyen secured-fields checkouts", () => {
   it("refuses encrypted payments without any Adyen signal and warns once per attach", async () => {
     harness = await arm({});
     for (const id of ["req-unsupported", "req-retry"]) {
+      const before = harness.events.length;
       pause(harness.stub, id, ADVANCED);
       expect((await settle(harness.stub, id)).method).toBe("Fetch.failRequest");
+      // Receiving the CDP command precedes acknowledgement and the failure event.
+      await waitFor(
+        () => harness!.events.length === before + 2,
+        "refusal reported",
+      );
     }
     expect(harness.relayCalls).toHaveLength(0);
     await waitFor(() => harness!.events.length === 4, "four events");
