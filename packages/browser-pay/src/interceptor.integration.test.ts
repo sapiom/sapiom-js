@@ -338,6 +338,7 @@ if (!chromeBin) {
       bodies: { ping: string; other?: string; mismatch?: string; card: string },
       timeoutMs = 5_000,
       pagePath = "/",
+      placeholder: HeldPlaceholder = PLACEHOLDER,
     ) {
       const events: InterceptorEvent[] = [];
       const calls: RelayRequest[] = [];
@@ -349,7 +350,7 @@ if (!chromeBin) {
       };
       const handle = await attachInterceptor(cdpUrl, {
         relay: wrapped,
-        placeholder: PLACEHOLDER,
+        placeholder,
         profileId: "shopify-card-vault",
         timeoutMs,
       });
@@ -480,6 +481,105 @@ if (!chromeBin) {
       ]);
       expect(JSON.stringify(events)).not.toContain(PLACEHOLDER.number);
     }, 60_000);
+
+    it("leaves a network token's card request from an iframe to the page", async () => {
+      const { events, calls, result } = await drive(
+        stubPaymentRelay(async () => ({
+          outcome: "refused",
+          reason: "agent_typed_card",
+        })),
+        { ping: PING, other: UNRELATED, mismatch: MISMATCH, card: CARD },
+        5_000,
+        "/",
+        { ...PLACEHOLDER, kind: "network_token" },
+      );
+
+      const server = {
+        status: 200,
+        text: JSON.stringify({ ok: true, via: "server" }),
+      };
+      expect(result).toEqual({
+        ping: server,
+        unrelated: server,
+        mismatch: server,
+        card: server,
+      });
+      expect(
+        hits.filter((hit) => hit.path === "/sessions").map((hit) => hit.body),
+      ).toEqual([MISMATCH, CARD]);
+      expect(calls).toEqual([]);
+      expect(events).toEqual([]);
+    }, 60_000);
+
+    it.each([
+      { kind: undefined, relayed: true },
+      { kind: "placeholder", relayed: true },
+      { kind: "network_token", relayed: false },
+    ] as const)(
+      "submits a typed plain card form for kind $kind (relayed: $relayed)",
+      async ({ kind, relayed }) => {
+        const calls: RelayRequest[] = [];
+        const events: InterceptorEvent[] = [];
+        const handoverReport = jest.fn(async () => ({ recorded: true }));
+        const handle = await attachInterceptor(cdpUrl, {
+          relay: {
+            relay: async (request) => {
+              calls.push(request);
+              return {
+                outcome: "relayed",
+                response: {
+                  status: 200,
+                  headers: { "content-type": "text/plain" },
+                  body: "relayed",
+                },
+              };
+            },
+            handoverReport,
+          },
+          placeholder: { ...PLACEHOLDER, kind },
+          timeoutMs: 5_000,
+        });
+        handle.on((event) => events.push(event));
+        const { chromium } = await import("playwright");
+        const browser = await chromium.connectOverCDP(cdpUrl);
+        const context = browser.contexts()[0];
+        const page = context.pages()[0] ?? (await context.newPage());
+        const origin = `http://127.0.0.1:${card.port}`;
+        const body = `number=${NUMBER}&cvc=${CVC}`;
+        try {
+          await page.goto(`${origin}/`, { waitUntil: "domcontentloaded" });
+          await page.setContent(
+            `<form onsubmit="event.preventDefault(); fetch('${origin}/charge', { method: 'POST', body: new URLSearchParams(new FormData(this)) }).then((r) => r.text()).then((text) => { document.querySelector('output').textContent = text; })"><input name="number"><input name="cvc"><button>Pay</button></form><output></output>`,
+          );
+          await page.fill("[name=number]", NUMBER);
+          await page.fill("[name=cvc]", CVC);
+          await page.click("button");
+          expect(
+            await page
+              .locator("output:not(:empty)")
+              .innerText({ timeout: 10_000 }),
+          ).toBe(
+            relayed ? "relayed" : JSON.stringify({ ok: true, via: "server" }),
+          );
+        } finally {
+          await page.close().catch(() => {});
+          await handle.detach();
+          void browser;
+        }
+
+        expect(
+          hits.filter((hit) => hit.path === "/charge").map((hit) => hit.body),
+        ).toEqual(relayed ? [] : [body]);
+        expect(calls.map((call) => call.request.body)).toEqual(
+          relayed ? [body] : [],
+        );
+        expect(events.map((event) => event.type)).toEqual(
+          relayed ? ["paused", "relayed"] : [],
+        );
+        expect(handoverReport).not.toHaveBeenCalled();
+      },
+      60_000,
+    );
 
     it("sends the top page's origin and path as pageUrl when the card iframe pays", async () => {
       const message = "Cancel this purchase and create a new one.";

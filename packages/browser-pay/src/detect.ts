@@ -6,6 +6,14 @@ import { isRecord } from "./guards.js";
 export interface HeldPlaceholder {
   number: string;
   injectionRef: string;
+  /**
+   * Pass `kind` through from `payment.placeholder`. Missing means
+   * `placeholder`: the interceptor pauses the request that carries the number
+   * and relays it. A `network_token` is a working card number issued for this
+   * purchase, so the page sends it itself: the interceptor pauses, relays and
+   * reports nothing, and emits no events.
+   */
+  kind?: "placeholder" | "network_token";
 }
 
 function placeholderDigits(number: string): string | undefined {

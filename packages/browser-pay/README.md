@@ -54,6 +54,7 @@ const handle = await attachInterceptor(cdpUrl, {
   placeholder: {
     number: placeholder.number,
     injectionRef: placeholder.injectionRef,
+    kind: placeholder.kind,
   },
 });
 handle.on((event) => console.log("Sapiom Browser Pay:", event.type));
@@ -90,6 +91,19 @@ try {
 ```
 
 If the script stops after it clicks pay, do not run it again. [Read the purchase](https://docs.sapiom.ai/transactions/confirm-and-recover) to see whether the card was sent.
+
+## Cards the page sends itself
+
+Always pass `placeholder.kind` to `attachInterceptor()`. The rest of your code is the same for every kind:
+
+| `kind`                   | What the agent types                           | What Browser Pay does                                 |
+| ------------------------ | ---------------------------------------------- | ----------------------------------------------------- |
+| Missing or `placeholder` | A placeholder                                  | Pauses the request that carries it and relays it      |
+| `network_token`          | A working card number issued for this purchase | Nothing. The page sends the card to its own processor |
+
+For `network_token`, the handle emits no events, `submitChallengeCode()` returns `false`, and `detach()` has nothing to undo. Read the result from the page and call `reportOutcome()` as usual. Type the number and security code only into this store's card form, and never log them or show them to the user.
+
+Any other `kind` throws an error that asks you to update the package.
 
 ## Report how checkout ended
 
