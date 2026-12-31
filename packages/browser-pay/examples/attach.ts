@@ -8,13 +8,15 @@
  *   npx tsx examples/attach.ts
  *
  * Set PROFILE_ID=shopify-card-vault for a Shopify checkout; leave it unset for
- * any other checkout.
+ * any other checkout. Set PLACEHOLDER_KIND to the purchase's
+ * `payment.placeholder.kind` when it has one.
  */
 import { randomUUID } from "node:crypto";
 import { createClient } from "@sapiom/tools";
 import {
   attachInterceptor,
   httpPaymentRelay,
+  type HeldPlaceholder,
   type InterceptorHandle,
 } from "../src/index.js";
 
@@ -33,6 +35,8 @@ async function main(): Promise<void> {
   const transactionId = process.env.TRANSACTION_ID;
   const injectionRef = process.env.INJECTION_REF;
   const number = process.env.PLACEHOLDER_NUMBER;
+  const kind = (process.env.PLACEHOLDER_KIND ||
+    undefined) as HeldPlaceholder["kind"];
   const profileId = process.env.PROFILE_ID || undefined;
   if (!transactionId || !injectionRef || !number) {
     throw new Error(
@@ -64,11 +68,11 @@ async function main(): Promise<void> {
       placeholder: {
         number,
         injectionRef,
+        kind,
       },
       logger: log,
     });
-    const last4 = number.replace(/\D/g, "").slice(-4);
-    log.info("interceptor attached", { last4 });
+    log.info("interceptor attached", { kind: kind ?? "placeholder" });
     handle.on((event) => {
       if (event.type === "relayed")
         log.info("relayed", { status: event.status });

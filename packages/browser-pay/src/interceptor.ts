@@ -425,6 +425,8 @@ export async function attachInterceptor(
   options: AttachOptions,
 ): Promise<InterceptorHandle> {
   assertAttachOptions(options);
+  const cdpUrl = resolveCdpUrl(target);
+  if (options.placeholder.kind === "network_token") return idleHandle();
   if (options.capture !== undefined) {
     // Identical pauses share one flight, so the checkout, placeholder and
     // rule must remain identical even if the caller mutates its options.
@@ -434,13 +436,21 @@ export async function attachInterceptor(
       capture: structuredClone(options.capture),
     };
   }
-  const connection = await CdpConnection.connect(resolveCdpUrl(target));
+  const connection = await CdpConnection.connect(cdpUrl);
   try {
     return await new PaymentInterceptor(connection, options).start();
   } catch (error) {
     connection.close();
     throw error;
   }
+}
+
+function idleHandle(): InterceptorHandle {
+  return {
+    on: () => () => {},
+    detach: async () => {},
+    submitChallengeCode: async () => false,
+  };
 }
 
 class PaymentInterceptor {
@@ -2205,6 +2215,16 @@ function assertAttachOptions(options: AttachOptions): void {
   assertPositiveDuration("attemptTimeoutMs", options.attemptTimeoutMs);
   if (options.profileId !== undefined && options.profileId.length === 0) {
     throw new Error("profileId must not be empty");
+  }
+  const kind: unknown = options.placeholder?.kind;
+  if (
+    kind !== undefined &&
+    kind !== "placeholder" &&
+    kind !== "network_token"
+  ) {
+    throw new Error(
+      "This version of @sapiom/browser-pay does not support this placeholder.kind. Update @sapiom/browser-pay to the latest version.",
+    );
   }
   const digits = options.placeholder?.number?.replace(/\D/g, "") ?? "";
   if (!options.placeholder?.injectionRef || digits.length === 0) {
