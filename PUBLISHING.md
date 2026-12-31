@@ -185,8 +185,9 @@ would refuse it anyway.
 gh workflow run publish.yml --ref main
 ```
 
-If npm publication succeeded but the MCP registry step failed, fix the registry
-metadata on `main`, then explicitly retry registration of the current MCP version:
+The MCP registry step waits up to 10 minutes for npm to serve the new version. If
+it still fails after npm publication succeeded, fix any registry metadata error on
+`main`, then explicitly retry registration of the current MCP version:
 
 ```bash
 gh workflow run publish.yml --ref main -f publish_mcp_registry=true

@@ -158,11 +158,8 @@ jobs:
           echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
           tar xzf mcp-publisher.tar.gz mcp-publisher
 
-      - name: Authenticate to MCP Registry
-        if: steps.publish.outputs.mcp-changed == 'true'
-        run: ./mcp-publisher login github-oidc
-
+      # npm can take minutes to serve a version it has just accepted, and the
+      # registry refuses a version it cannot find there. The script waits for it.
       - name: Publish MCP server to registry
         if: steps.publish.outputs.mcp-changed == 'true'
-        working-directory: packages/mcp
-        run: ../../mcp-publisher publish
+        run: node scripts/publish-mcp-registry.mjs ./mcp-publisher
