@@ -18,7 +18,7 @@ overrides:
   "body-parser@2": ^2.4.0
   "brace-expansion@1": ^1.1.21
   "brace-expansion@2": ^2.1.7
-  "brace-expansion@5": ^5.0.12
+  "brace-expansion@5": ^5.1.6
   "browserslist@4": ^4.28.7
   "cross-spawn@7": ^7.1.1
   "dompurify@3": ^3.5.0
@@ -33,8 +33,8 @@ overrides:
   "langsmith@0.3": ^0.6.0
   # No minimatch 9.x or 10.x release has the fixes. These two development tools
   # work with 11. Keep the keys scoped: ESLint 8 and glob 7 need minimatch 3.
-  "@stryker-mutator/core@9>minimatch": ^11.0.10
-  "@typescript-eslint/typescript-estree@7>minimatch": ^11.0.10
+  "@stryker-mutator/core@9>minimatch": ^11.0.25
+  "@typescript-eslint/typescript-estree@7>minimatch": ^11.0.25
   "postcss@8": ^8.5.23
   "proxy-addr@2": ^2.0.8
   "qs@6": ^6.16.1
@@ -42,7 +42,7 @@ overrides:
   "uuid@9": ^11.1.1
   "uuid@10": ^11.1.1
   "vite@6": ^6.4.6
-  "ws@8": ^8.23.0
+  "ws@8": ^8.23.4
   # Transitive deps pin or range below the catalog (exact pins, zod 3 ranges);
   # forcing the catalog keeps every resolved zod at or above it.
   zod: "catalog:"
