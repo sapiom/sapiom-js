@@ -9,7 +9,7 @@ overrides:
   body-parser@2: ^2.4.0
   brace-expansion@1: ^1.1.21
   brace-expansion@2: ^2.1.7
-  brace-expansion@5: ^5.0.12
+  brace-expansion@5: ^5.1.6
   browserslist@4: ^4.28.7
   cross-spawn@7: ^7.1.1
   dompurify@3: ^3.5.0
@@ -22,8 +22,8 @@ overrides:
   js-yaml@3: ^3.15.2
   js-yaml@4: ^4.3.2
   langsmith@0.3: ^0.6.0
-  '@stryker-mutator/core@9>minimatch': ^11.0.10
-  '@typescript-eslint/typescript-estree@7>minimatch': ^11.0.10
+  '@stryker-mutator/core@9>minimatch': ^11.0.25
+  '@typescript-eslint/typescript-estree@7>minimatch': ^11.0.25
   postcss@8: ^8.5.23
   proxy-addr@2: ^2.0.8
   qs@6: ^6.16.1
@@ -31,7 +31,7 @@ overrides:
   uuid@9: ^11.1.1
   uuid@10: ^11.1.1
   vite@6: ^6.4.6
-  ws@8: ^8.23.0
+  ws@8: ^8.23.4
   zod: ^4.6.7
 
 importers:
@@ -427,7 +427,7 @@ importers:
     devDependencies:
       '@langchain/core':
         specifier: ~1.2.1
-        version: 1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+        version: 1.2.1(openai@6.45.0(zod@4.6.7))
       '@types/jest':
         specifier: ^29.5.14
         version: 29.5.14
@@ -448,7 +448,7 @@ importers:
         version: 29.7.0(@types/node@20.19.43)
       langchain:
         specifier: ~1.5.3
-        version: 1.5.3(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(ws@8.23.1)
+        version: 1.5.3(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(openai@6.45.0(zod@4.6.7))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       prettier:
         specifier: ^3.2.5
         version: 3.8.4
@@ -470,16 +470,16 @@ importers:
     devDependencies:
       '@langchain/anthropic':
         specifier: ^0.3.30
-        version: 0.3.34(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(zod@4.6.7)
+        version: 0.3.34(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(zod@4.6.7)
       '@langchain/core':
         specifier: ^0.3.78
-        version: 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+        version: 0.3.80(openai@6.45.0(zod@4.6.7))
       '@langchain/langgraph':
         specifier: ^0.3.12
-        version: 0.3.12(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod-to-json-schema@3.25.2(zod@4.6.7))
+        version: 0.3.12(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod-to-json-schema@3.25.2(zod@4.6.7))
       '@langchain/openai':
         specifier: ~1.1.0
-        version: 1.1.3(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(ws@8.23.1)
+        version: 1.1.3(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))
       '@types/jest':
         specifier: ^29.5.14
         version: 29.5.14
@@ -1503,8 +1503,8 @@ packages:
       '@types/node':
         optional: true
 
-  '@isaacs/nonrecursive-glob-match@1.1.9':
-    resolution: {integrity: sha512-uXuV6TxU6czn7KUFnzIMwFCv4WJjOQWFViuBHIagewb5IVG4wvziEE6PIecZ68onEFrvfIRFoI1CqsQrKnC3tA==}
+  '@isaacs/nonrecursive-glob-match@1.1.13':
+    resolution: {integrity: sha512-ap2HdFYRGVOtvlEWco4U6rroKG8eFIjVCZPggbCBzctGQ/b/U6AFpfYiQazEkpo7aHxf6e7rJjjuRttbcgCylQ==}
 
   '@istanbuljs/load-nyc-config@1.1.0':
     resolution: {integrity: sha512-VjeHSlIzpv/NyD3N0YuHfXOPDIixcA1q2ZV98wsMqcYlPmv2n3Yb2lYP9XMElnaFVXg5A7YLTeLu6V84uQDjmQ==}
@@ -2210,8 +2210,8 @@ packages:
   brace-expansion@1.1.22:
     resolution: {integrity: sha512-CKLDTuSsN0+r1ThM0WkzzBI7dnPI6xEGfa/JnVYIK9JNBA1N1NyPwXVHor//NKD/y3sDxp764sZdLhFK7pH8XQ==}
 
-  brace-expansion@5.1.4:
-    resolution: {integrity: sha512-67xbBmHsLUybwUsV3GakzDq/IcaE7bdwqj3BVasf47RkxthHS8jWUTDVydoODGiIUJbsgqDlII9SAIA83YlfHQ==}
+  brace-expansion@5.1.6:
+    resolution: {integrity: sha512-5lEFQ+l0ycwynRkc7f9Cny32Pe2tmBvE2G7qtlXR+bFo270j9N0v5pUDuJQDzbzFPwVjEEijs70FMeAnv4bsSw==}
     engines: {node: 20 || >=22}
 
   braces@3.0.3:
@@ -3228,7 +3228,7 @@ packages:
       '@opentelemetry/exporter-trace-otlp-proto': '*'
       '@opentelemetry/sdk-trace-base': '*'
       openai: '*'
-      ws: ^8.23.0
+      ws: ^8.23.4
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
@@ -3248,7 +3248,7 @@ packages:
       '@opentelemetry/exporter-trace-otlp-proto': '*'
       '@opentelemetry/sdk-trace-base': '*'
       openai: '*'
-      ws: ^8.23.0
+      ws: ^8.23.4
     peerDependenciesMeta:
       '@opentelemetry/api':
         optional: true
@@ -3354,8 +3354,8 @@ packages:
   minimalistic-assert@1.0.1:
     resolution: {integrity: sha512-UtJcAD4yEaGtjPezWuO9wC4nwUnVH/8/Im3yEHQP4b67cXlD/Qr9hdITCU1xDbSEXg2XKNaP8jsReV7vQd00/A==}
 
-  minimatch@11.0.10:
-    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
+  minimatch@11.0.25:
+    resolution: {integrity: sha512-Oru0C4Ixg+f5WOkcNlaA3a3ZSsLFuCcAlQ0WLA38XtPK55REJF5HwH2nU/c2uCwdDf4vpzrXsYQ/Bx4oigVlVA==}
     engines: {node: 20 || >=22}
 
   minimatch@3.1.5:
@@ -3468,7 +3468,7 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      ws: ^8.23.0
+      ws: ^8.23.4
       zod: ^4.6.7
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -4228,18 +4228,6 @@ packages:
   write-file-atomic@4.0.2:
     resolution: {integrity: sha512-7KxauUdBmSdWnmpaGFg+ppNjKF8uNLry8LyzjauQDOVONfFLNKrKvQOxZ/VuTIcS/gge/YNahf5RIIQWTSarlg==}
     engines: {node: ^12.13.0 || ^14.15.0 || >=16.0.0}
-
-  ws@8.23.1:
-    resolution: {integrity: sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==}
-    engines: {node: '>=10.0.0'}
-    peerDependencies:
-      bufferutil: ^4.0.1
-      utf-8-validate: '>=5.0.2'
-    peerDependenciesMeta:
-      bufferutil:
-        optional: true
-      utf-8-validate:
-        optional: true
 
   xml-naming@0.3.1:
     resolution: {integrity: sha512-EJ9yNAfjrIz2z7chbVlj4CD3HkPxXNPD6U6LzhKEfIFlRmEHtl7CN6C0qdPGL4hplTuj2wePPgIZN8aklE/2Og==}
@@ -5056,7 +5044,7 @@ snapshots:
     optionalDependencies:
       '@types/node': 20.19.43
 
-  '@isaacs/nonrecursive-glob-match@1.1.9': {}
+  '@isaacs/nonrecursive-glob-match@1.1.13': {}
 
   '@istanbuljs/load-nyc-config@1.1.0':
     dependencies:
@@ -5249,22 +5237,22 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.5.5
 
-  '@langchain/anthropic@0.3.34(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(zod@4.6.7)':
+  '@langchain/anthropic@0.3.34(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.65.0(zod@4.6.7)
-      '@langchain/core': 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 0.3.80(openai@6.45.0(zod@4.6.7))
       fast-xml-parser: 5.12.1
     transitivePeerDependencies:
       - zod
 
-  '@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)':
+  '@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7))':
     dependencies:
       '@cfworker/json-schema': 4.1.1
       ansi-styles: 5.2.0
       camelcase: 6.3.0
       decamelize: 1.2.0
       js-tiktoken: 1.0.21
-      langsmith: 0.6.3(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      langsmith: 0.6.3(openai@6.45.0(zod@4.6.7))
       mustache: 4.2.0
       p-queue: 6.6.2
       p-retry: 4.6.2
@@ -5278,12 +5266,12 @@ snapshots:
       - openai
       - ws
 
-  '@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)':
+  '@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7))':
     dependencies:
       '@cfworker/json-schema': 4.1.1
       '@standard-schema/spec': 1.1.0
       js-tiktoken: 1.0.21
-      langsmith: 0.8.0(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      langsmith: 0.8.0(openai@6.45.0(zod@4.6.7))
       mustache: 4.2.0
       p-queue: 6.6.2
       zod: 4.6.7
@@ -5294,29 +5282,29 @@ snapshots:
       - openai
       - ws
 
-  '@langchain/langgraph-checkpoint@0.0.18(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))':
+  '@langchain/langgraph-checkpoint@0.0.18(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 0.3.80(openai@6.45.0(zod@4.6.7))
       uuid: 11.1.1
 
-  '@langchain/langgraph-checkpoint@1.1.3(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))':
+  '@langchain/langgraph-checkpoint@1.1.3(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 1.2.1(openai@6.45.0(zod@4.6.7))
 
-  '@langchain/langgraph-sdk@0.0.112(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@langchain/langgraph-sdk@0.0.112(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
       '@types/json-schema': 7.0.15
       p-queue: 6.6.2
       p-retry: 4.6.2
       uuid: 11.1.1
     optionalDependencies:
-      '@langchain/core': 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 0.3.80(openai@6.45.0(zod@4.6.7))
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@langchain/langgraph-sdk@1.9.25(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
+  '@langchain/langgraph-sdk@1.9.25(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)':
     dependencies:
-      '@langchain/core': 1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 1.2.1(openai@6.45.0(zod@4.6.7))
       '@langchain/protocol': 0.0.18
       '@types/json-schema': 7.0.15
       p-queue: 9.3.1
@@ -5325,11 +5313,11 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  '@langchain/langgraph@0.3.12(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod-to-json-schema@3.25.2(zod@4.6.7))':
+  '@langchain/langgraph@0.3.12(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod-to-json-schema@3.25.2(zod@4.6.7))':
     dependencies:
-      '@langchain/core': 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
-      '@langchain/langgraph-checkpoint': 0.0.18(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))
-      '@langchain/langgraph-sdk': 0.0.112(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      '@langchain/core': 0.3.80(openai@6.45.0(zod@4.6.7))
+      '@langchain/langgraph-checkpoint': 0.0.18(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))
+      '@langchain/langgraph-sdk': 0.0.112(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       uuid: 11.1.1
       zod: 4.6.7
     optionalDependencies:
@@ -5338,11 +5326,11 @@ snapshots:
       - react
       - react-dom
 
-  '@langchain/langgraph@1.4.7(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)':
+  '@langchain/langgraph@1.4.7(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)':
     dependencies:
-      '@langchain/core': 1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
-      '@langchain/langgraph-checkpoint': 1.1.3(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))
-      '@langchain/langgraph-sdk': 1.9.25(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      '@langchain/core': 1.2.1(openai@6.45.0(zod@4.6.7))
+      '@langchain/langgraph-checkpoint': 1.1.3(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))
+      '@langchain/langgraph-sdk': 1.9.25(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       '@langchain/protocol': 0.0.18
       '@standard-schema/spec': 1.1.0
       zod: 4.6.7
@@ -5352,11 +5340,11 @@ snapshots:
       - svelte
       - vue
 
-  '@langchain/openai@1.1.3(@langchain/core@0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(ws@8.23.1)':
+  '@langchain/openai@1.1.3(@langchain/core@0.3.80(openai@6.45.0(zod@4.6.7)))':
     dependencies:
-      '@langchain/core': 0.3.80(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 0.3.80(openai@6.45.0(zod@4.6.7))
       js-tiktoken: 1.0.21
-      openai: 6.45.0(ws@8.23.1)(zod@4.6.7)
+      openai: 6.45.0(zod@4.6.7)
       zod: 4.6.7
     transitivePeerDependencies:
       - '@aws-sdk/credential-provider-node'
@@ -5553,7 +5541,7 @@ snapshots:
       execa: 9.6.1
       json-rpc-2.0: 1.7.1
       lodash.groupby: 4.6.0
-      minimatch: 11.0.10
+      minimatch: 11.0.25
       mutation-server-protocol: 0.4.1
       mutation-testing-elements: 3.7.3
       mutation-testing-metrics: 3.7.3
@@ -5726,7 +5714,7 @@ snapshots:
       debug: 4.4.3
       globby: 11.1.0
       is-glob: 4.0.3
-      minimatch: 11.0.10
+      minimatch: 11.0.25
       semver: 7.8.6
       ts-api-utils: 1.4.3(typescript@5.9.3)
     optionalDependencies:
@@ -5975,7 +5963,7 @@ snapshots:
       balanced-match: 1.0.2
       concat-map: 0.0.1
 
-  brace-expansion@5.1.4:
+  brace-expansion@5.1.6:
     dependencies:
       balanced-match: 4.0.4
 
@@ -7225,12 +7213,12 @@ snapshots:
 
   kleur@3.0.3: {}
 
-  langchain@1.5.3(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(ws@8.23.1):
+  langchain@1.5.3(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(openai@6.45.0(zod@4.6.7))(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
     dependencies:
-      '@langchain/core': 1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
-      '@langchain/langgraph': 1.4.7(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
-      '@langchain/langgraph-checkpoint': 1.1.3(@langchain/core@1.2.1(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1))
-      langsmith: 0.8.0(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1)
+      '@langchain/core': 1.2.1(openai@6.45.0(zod@4.6.7))
+      '@langchain/langgraph': 1.4.7(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))(react-dom@19.2.7(react@19.2.7))(react@19.2.7)(zod@4.6.7)
+      '@langchain/langgraph-checkpoint': 1.1.3(@langchain/core@1.2.1(openai@6.45.0(zod@4.6.7)))
+      langsmith: 0.8.0(openai@6.45.0(zod@4.6.7))
       zod: 4.6.7
     transitivePeerDependencies:
       - '@opentelemetry/api'
@@ -7243,19 +7231,17 @@ snapshots:
       - vue
       - ws
 
-  langsmith@0.6.3(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1):
+  langsmith@0.6.3(openai@6.45.0(zod@4.6.7)):
     dependencies:
       p-queue: 6.6.2
     optionalDependencies:
-      openai: 6.45.0(ws@8.23.1)(zod@4.6.7)
-      ws: 8.23.1
+      openai: 6.45.0(zod@4.6.7)
 
-  langsmith@0.8.0(openai@6.45.0(ws@8.23.1)(zod@4.6.7))(ws@8.23.1):
+  langsmith@0.8.0(openai@6.45.0(zod@4.6.7)):
     dependencies:
       p-queue: 6.6.2
     optionalDependencies:
-      openai: 6.45.0(ws@8.23.1)(zod@4.6.7)
-      ws: 8.23.1
+      openai: 6.45.0(zod@4.6.7)
 
   leven@3.1.0: {}
 
@@ -7331,10 +7317,10 @@ snapshots:
 
   minimalistic-assert@1.0.1: {}
 
-  minimatch@11.0.10:
+  minimatch@11.0.25:
     dependencies:
-      '@isaacs/nonrecursive-glob-match': 1.1.9
-      brace-expansion: 5.1.4
+      '@isaacs/nonrecursive-glob-match': 1.1.13
+      brace-expansion: 5.1.6
 
   minimatch@3.1.5:
     dependencies:
@@ -7417,9 +7403,8 @@ snapshots:
     dependencies:
       mimic-fn: 2.1.0
 
-  openai@6.45.0(ws@8.23.1)(zod@4.6.7):
+  openai@6.45.0(zod@4.6.7):
     optionalDependencies:
-      ws: 8.23.1
       zod: 4.6.7
 
   optionator@0.9.4:
@@ -8062,9 +8047,6 @@ snapshots:
     dependencies:
       imurmurhash: 0.1.4
       signal-exit: 3.0.7
-
-  ws@8.23.1:
-    optional: true
 
   xml-naming@0.3.1: {}
 
